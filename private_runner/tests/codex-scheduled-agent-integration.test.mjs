@@ -21,6 +21,7 @@ process.env.ACP_SESSION_STORE_PATH = agentStorePath;
 const { __TESTING__ } = await import("../src/server-runtime.mjs");
 
 test.after(async () => {
+  for (const socket of upstream.clients) socket.terminate();
   await new Promise((resolve) => upstream.close(resolve));
   await new Promise((resolve) => setTimeout(resolve, 20));
   await fs.rm(agentStoreRoot, { recursive: true, force: true });

@@ -131,3 +131,67 @@ test("a failed raw turn never emits per-turn completion notifications for partia
     assert.equal(completions.length, 0);
   } finally { runtime.turnCompletionNotifier.notifyTurnCompleted = original; }
 });
+
+test("managed session sockets scope auth leases and usage to each operation", async () => {
+  for (const client of clients) client.close();
+  activeAccount = "account-a";
+  await codexAuthService.setActiveAuthId("a");
+  const connection = new Promise((resolve) => wsServer.once("connection", resolve));
+  const rpc = runtime.createCodexRpcClient({ upstreamUrl: `ws://127.0.0.1:${wsServer.address().port}`, sessionScoped: true });
+  clients.push(rpc);
+  await rpc.openPromise;
+  const socket = await connection;
+  const send = (usedPercent) => socket.send(JSON.stringify({ method: "account/rateLimits/updated", params: {
+    rateLimits: { primary: { usedPercent, windowDurationMins: 300, resetsAt: 4202444800 } },
+  } }));
+  assert.equal(codexAuthService.gateSnapshot().leases, 0);
+  const operationA = rpc.acquireOperation();
+  assert.equal(codexAuthService.gateSnapshot().leases, 1);
+  assert.throws(() => rpc.acquireOperation(), /active operation/);
+  send(21);
+  await settled("account-a", (state) => state?.rateLimits?.some((window) => window.usedPercent === 21));
+  let drained = false;
+  const drain = codexAuthService.closeAndDrain().then(() => { drained = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(drained, false);
+  operationA.release();
+  operationA.release();
+  await drain;
+  assert.equal(codexAuthService.gateSnapshot().leases, 0);
+  assert.throws(() => rpc.acquireOperation(), /auth gate unavailable/);
+  activeAccount = "account-b";
+  await codexAuthService.setActiveAuthId("b");
+  codexAuthService.openGate();
+  const previousA = await usage.snapshot("account-a");
+  const previousB = await usage.snapshot("account-b");
+  send(33);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(await usage.snapshot("account-a"), previousA);
+  assert.deepEqual(await usage.snapshot("account-b"), previousB);
+  const operationB = rpc.acquireOperation();
+  send(42);
+  await settled("account-b", (state) => state?.rateLimits?.some((window) => window.usedPercent === 42));
+  assert.deepEqual(await usage.snapshot("account-a"), previousA);
+  const currentB = await usage.snapshot("account-b");
+  socket.send(JSON.stringify({ method: "error", params: { threadId: "old-thread", turnId: "old-turn",
+    error: { codexErrorInfo: "usageLimitExceeded" } } }));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(await usage.snapshot("account-b"), currentB);
+  operationB.observeNotification("error", { threadId: "current-thread", turnId: "current-turn",
+    error: { codexErrorInfo: "usageLimitExceeded" } });
+  await settled("account-b", (state) => state?.usageLimitReached && state.fetchedAt !== currentB.fetchedAt);
+  rpc.close();
+  assert.equal(codexAuthService.gateSnapshot().leases, 0);
+  operationB.release();
+  assert.equal(codexAuthService.gateSnapshot().leases, 0);
+});
+
+test("failed managed operation setup releases its auth lease", async () => {
+  const rpc = runtime.createCodexRpcClient({ upstreamUrl: `ws://127.0.0.1:${wsServer.address().port}`, sessionScoped: true });
+  clients.push(rpc);
+  await rpc.openPromise;
+  rpc.addNotificationListener = () => { throw new Error("listener setup failed"); };
+  assert.throws(() => rpc.acquireOperation(), /listener setup failed/);
+  assert.equal(codexAuthService.gateSnapshot().leases, 0);
+  rpc.close();
+});
