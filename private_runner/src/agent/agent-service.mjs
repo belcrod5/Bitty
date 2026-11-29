@@ -683,6 +683,11 @@ export function createAgentService({
         // selection immediately before native start so a later queued turn does not win early.
         await persistRunSettings(run, run.sessionRef);
       }
+      if (run.cancelRequested) {
+        await finish(run, "interrupted");
+        return;
+      }
+      run.appControl?.activate?.();
       const backendResult = await backend.startTurn({
         ...request,
         runId: run.runId,
@@ -906,9 +911,9 @@ export function createAgentService({
         completion,
         resolveCompletion,
       };
-      run.appControl = !isSubagent && !queuedForCompact && typeof context.acceptAppControl === "function"
+      run.appControl = !isSubagent && typeof context.acceptAppControl === "function"
         ? context.acceptAppControl({ target: { kind: "session", sessionRef: request.sessionRef
-          || { backendId: request.backendId, nativeSessionId: null }, cwd: canonicalCwd }, callerOperationId: request.clientOperationId, subjectId })
+          || { backendId: request.backendId, nativeSessionId: null }, cwd: canonicalCwd }, callerOperationId: request.clientOperationId, subjectId, deferActivation: queuedForCompact })
         : null;
       runs.set(run.runId, run);
       if (run.sessionKey) {

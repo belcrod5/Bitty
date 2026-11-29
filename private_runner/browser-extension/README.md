@@ -19,7 +19,7 @@
 
 ## 接続と引き継ぎ
 
-AI側の接続と同じタブを特定し、ユーザーへ引き継ぐ手順は [bitty-browser-control スキル](../../skills/bitty-browser-control/SKILL.md#identify-and-hand-off-the-same-tab) を参照してください。Playwrightの接続ごとのタブ一覧と、Chrome全体のタブ一覧は一致しない場合があります。操作パネルを出すためのPlaywright再接続は不要です。AI操作を再開する際の接続復旧と、ユーザー向けパネルの準備を区別します。
+AI側の接続と同じタブを特定し、ユーザーへ引き継ぐ手順は [bitty-browser-control スキル](../../skills/bitty-browser-control/SKILL.md#identify-and-hand-off-the-same-tab) を参照してください。Playwrightの接続ごとのタブ一覧と、Chrome全体のタブ一覧は一致しない場合があります。操作パネルを出すためのPlaywright再接続は不要です。同じサイトの複数タブは、元のブラウザツールが既に観測した完全URLを `discover --origin <origin> --url <URL>` に指定して絞り込めます。URLの指紋だけを送信し、拡張内で照合するため、他のタブのURL・タイトル・内容は返しません。同じ完全URLも複数ある場合は実際のタブIDで照合し、特定できなければ推測せず停止します。URL絞り込みを使うには更新後のRunnerとBitty拡張が必要です。AI操作を再開する際の接続復旧と、ユーザー向けパネルの準備を区別します。
 
 最初はカード情報だけを作成し、iPhoneで「ブラウザを開く」を押すと、そのタブへの接続・画面転送を始めます。画面や入力はAIの応答、履歴、ログへ返しません。Wi-Fi切り替えやアプリの背景化では私的な表示・入力を破棄し、同じカードを開き直せます。ChromeやNative Messagingホストが再接続した場合は、古いブラウザIDで別プロファイルへ接続せず、同じタブを検出してカードを作り直します。
 

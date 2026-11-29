@@ -1,4 +1,5 @@
 import test from "node:test";
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { promises as fs } from "node:fs";
@@ -95,5 +96,24 @@ test("extension discovery returns bounded origin-filtered IDs and requests the s
   assert.equal((discovery.stdout + requested.stdout).includes("PRIVATE"), false);
   await assert.rejects(run("discover", "--origin", "https://example.com"), (error) => error.stderr.includes("browser_extension_not_connected") && !error.stderr.includes("PRIVATE"));
   for (const args of [["request", "--context", "ctx_current", "--browser-id", browserId, "--origin", "https://example.com", "--label", "Continue"], ["discover", "--origin", "https://example.com", "--value", "PRIVATE"]]) await assert.rejects(run(...args));
+  assert.equal(calls, 3);
+});
+
+test("exact observed URL discovery sends only its fingerprint, checks filter support and strips the echo", async (t) => {
+  const browserId = "ca06417e-159e-4929-a97d-17ca1c189e01", url = "https://example.com/account?PRIVATE=1#private";
+  const urlHash = createHash("sha256").update(url).digest("hex");
+  let calls = 0;
+  const run = await fixture(t, (req, res) => {
+    calls++;
+    assert.equal(req.url, `/browser-control/targets?origin=https%3A%2F%2Fexample.com&urlHash=${urlHash}`);
+    assert.equal(req.url.includes("PRIVATE"), false);
+    res.end(JSON.stringify({ browserId, targets: [{ targetId: "PAGE", tabId: 12, origin: "https://example.com" }],
+      ...(calls === 1 ? { urlHash } : calls === 2 ? {} : { urlHash: "0".repeat(64) }) }));
+  });
+  const args = ["discover", "--origin", "https://example.com", "--url", url];
+  assert.deepEqual(JSON.parse((await run(...args)).stdout), { browserId, targets: [{ targetId: "PAGE", tabId: 12, origin: "https://example.com" }] });
+  for (let n = 0; n < 2; n++) await assert.rejects(run(...args), (error) => error.stderr.includes("browser_extension_update_required") && !error.stderr.includes("PRIVATE"));
+  for (const invalid of ["https://other.example/account", "file:///private", "invalid"])
+    await assert.rejects(run("discover", "--origin", "https://example.com", "--url", invalid));
   assert.equal(calls, 3);
 });

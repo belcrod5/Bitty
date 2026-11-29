@@ -216,3 +216,19 @@ test("deadline returns a pending validation POST and late validation never dispa
   assert.equal(f.sent.filter((message) => message.op === "app.control.execute").length, 0);
   assert.equal(f.service.getResult("owner", body.operationId).status, "operation_status_unknown");
 });
+
+test("a delayed older caller cannot revoke or regain control after a newer chat reuses its surface", (t) => {
+  const f = fixture(); t.after(() => f.service.close());
+  const queued = f.service.acceptTurn(f.ws, { clientInstanceId: "phone", connectionGeneration: f.connectionGeneration,
+    surfaceId: "panel", ownerGeneration: 4, target: source },
+    { subjectId: "owner", callerOperationId: "queued", target: source, deferActivation: true });
+  f.snapshot(5, target);
+  const newer = f.service.acceptTurn(f.ws, { clientInstanceId: "phone", connectionGeneration: f.connectionGeneration,
+    surfaceId: "panel", ownerGeneration: 5, target },
+    { subjectId: "owner", callerOperationId: "newer", target });
+  queued.activate();
+  assert.equal(f.service.getContext("owner", f.contextId(newer)).status, "ready");
+  assert.equal(f.service.getContext("owner", f.contextId(queued)).status, "context_expired");
+  f.snapshot(4); queued.activate(); // Returning to the old surface must not revive the old caller.
+  assert.equal(f.service.getContext("owner", f.contextId(queued)).status, "context_expired");
+});

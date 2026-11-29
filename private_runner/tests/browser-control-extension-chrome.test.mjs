@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { promises as fs } from "node:fs";
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import path from "node:path";
@@ -80,6 +81,16 @@ test("isolated Chrome hands the same live tab through the installed extension an
   const discover = () => broker.discover("isolated-owner", origin);
   const discovery = await eventually(async () => { try { return await discover(); } catch { return null; } });
   assert.equal(discovery.targets.length, 1); assert.equal(discovery.targets[0].targetId, tab.id);
+  await call(chromeSocket, "Target.createTarget", { url: `${origin}/other` });
+  await call(chromeSocket, "Target.createTarget", { url: `${origin}/third` });
+  await eventually(async () => (await discover()).targets.length === 3);
+  const urlHash = createHash("sha256").update(`${origin}/test`).digest("hex");
+  const filtered = await broker.discover("isolated-owner", origin, urlHash);
+  assert.deepEqual(filtered.targets.map((target) => target.targetId), [tab.id]);
+  assert.equal(JSON.stringify(filtered).includes("/test"), false);
+  const duplicate = await call(chromeSocket, "Target.createTarget", { url: `${origin}/test` });
+  await eventually(async () => (await broker.discover("isolated-owner", origin, urlHash)).targets.length === 2);
+  await call(chromeSocket, "Target.closeTarget", { targetId: duplicate.targetId });
   const target = { browserId: discovery.browserId, targetId: tab.id, origin, label: "Isolated test" }, focuses = [], invalidated = [];
   let frame;
   const options = { connectExtension: (target) => broker.open("isolated-owner", target), onFrame: (next) => { frame = next; void browser?.ack(next.frameId).catch(() => {}); }, onFocus: (next) => focuses.push(next), onInvalidated: (reason) => invalidated.push(reason) };
@@ -99,7 +110,7 @@ test("isolated Chrome hands the same live tab through the installed extension an
   for (const socket of native.clients) socket.terminate();
   await eventually(() => invalidated.includes("connection_closed"));
   const rediscovered = await eventually(async () => { if (nativeConnections <= previousConnections) return null; try { return await discover(); } catch { return null; } });
-  assert.notEqual(rediscovered.browserId, target.browserId); assert.equal(rediscovered.targets[0].targetId, tab.id);
+  assert.notEqual(rediscovered.browserId, target.browserId); assert.ok(rediscovered.targets.some((target) => target.targetId === tab.id));
   assert.throws(() => broker.open("isolated-owner", target), { code: "browser_extension_connection_changed" });
   frame = null; browser = await prepareBrowserControl({ ...target, browserId: rediscovered.browserId }, options); await browser.start(); await eventually(() => frame);
   assert.equal(await state(), true); browser.close(); browser = null;

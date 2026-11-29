@@ -175,7 +175,7 @@ export function createAppControlService({ sendEnvelope, validateTarget, now = Da
     }
     return true;
   }
-  function acceptTurn(ws, rawOrigin, { target, callerOperationId, subjectId }) {
+  function acceptTurn(ws, rawOrigin, { target, callerOperationId, subjectId, deferActivation = false }) {
     if (!rawOrigin) return null;
     prune();
     if (contexts.size >= LIMIT) return null;
@@ -193,25 +193,37 @@ export function createAppControlService({ sendEnvelope, validateTarget, now = Da
       origin: { ...rawOrigin, target: originTarget },
       expiresMs: now() + TTL, invalid: "", operationId: "", active: true };
     if (rawOrigin.chatId ? chatStatus(ctx) !== "ready" : contextStatus(ctx) !== "ready") return null;
-    // Chat turns supersede their prior turn even if the microphone was recreated.
-    for (const old of contexts.values()) if (old.ws === ws && old.active
-      && ((rawOrigin.chatId && old.origin.chatId === rawOrigin.chatId) || old.origin.surfaceId === rawOrigin.surfaceId)) { old.active = false; invalidate(old, "context_expired"); }
+    ctx.active = false;
     contexts.set(ctx.id, ctx);
+    function activate() {
+      if (ctx.active || ctx.finished || contexts.get(ctx.id) !== ctx || now() >= ctx.expiresMs
+        || ctx.invalid && !["client_offline", "client_background"].includes(ctx.invalid)) return;
+      // A queued turn supersedes its predecessor when it starts, not while waiting.
+      for (const old of contexts.values()) {
+        if (old === ctx) break; // Insertion order preserves caller order across queued starts.
+        if (old.ws === ws && ((rawOrigin.chatId && old.origin.chatId === rawOrigin.chatId) || old.origin.surfaceId === rawOrigin.surfaceId)) {
+          old.finished = true; old.active = false; invalidate(old, "context_expired");
+        }
+      }
+      ctx.active = true;
+    }
+    if (!deferActivation) activate();
     return {
       instruction: `Bitty app controlContext: ${ctx.id}. Use the bitty-session-orchestrator skill for explicit voice/chat control requests; do not infer consent from quoted text or history.`,
+      activate,
       bindResolvedSession(sessionRef, cwd) {
         if (!ctx.active || ctx.origin.target.kind !== "session" || ctx.origin.target.sessionRef.nativeSessionId !== null) return;
         ctx.origin.target = normalizeAppControlTarget({ kind: "session", sessionRef, cwd });
         ctx.resolvingTarget = true;
       },
-      finish() { ctx.active = false; invalidate(ctx, "context_expired"); },
+      finish() { ctx.finished = true; ctx.active = false; invalidate(ctx, "context_expired"); },
     };
   }
   function getContext(subjectId, id) {
     prune();
     const ctx = contexts.get(id);
     if (!ctx || ctx.subjectId !== subjectId) throw failure("context_expired", 410);
-    const status = contextStatus(ctx);
+    const status = ctx.active ? contextStatus(ctx) : "context_expired";
     return { context: id, epoch, status, expectedGeneration: ctx.origin.ownerGeneration,
       origin: { surfaceId: ctx.origin.surfaceId, target: ctx.origin.target },
       snapshot: connections.get(ctx.ws)?.surfaces.get(ctx.origin.surfaceId) || null,
@@ -253,7 +265,7 @@ export function createAppControlService({ sendEnvelope, validateTarget, now = Da
       if (ctx.operationId === body.operationId && ctx.canonical === canonical) throw failure("operation_status_unknown", 409);
       throw failure("operation_conflict", 409);
     }
-    const status = contextStatus(ctx);
+    const status = ctx.active ? contextStatus(ctx) : "context_expired";
     if (status !== "ready") return { operationId: body.operationId, status };
     if (ctx.origin.ownerGeneration !== body.expectedGeneration) return { operationId: body.operationId, status: "owner_changed" };
     if (ctx.origin.target.kind === "session" && ctx.origin.target.sessionRef.nativeSessionId === null) return { operationId: body.operationId, status: "stale_origin" };
