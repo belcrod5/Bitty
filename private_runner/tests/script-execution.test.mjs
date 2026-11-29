@@ -93,7 +93,8 @@ test("script lifecycle reports nonzero and signal exits once without exposing sc
       const scriptPath = path.join(root, `${name}.sh`);
       await writeFile(scriptPath, `${script}\n`);
       const failures = [];
-      const job = await __TESTING__.startWorkspaceShellScript(scriptPath, { allowExternal: true, allowedRoot: root, onFailed: (error) => failures.push(error) });
+      const settled = [];
+      const job = await __TESTING__.startWorkspaceShellScript(scriptPath, { allowExternal: true, allowedRoot: root, onFailed: (error) => failures.push(error), onSettled: () => settled.push(failures.length) });
       let ended;
       for (let attempt = 0; attempt < 100; attempt++) {
         ended = __TESTING__.listWorkspaceShellScriptJobs().find((item) => item.jobId === job.jobId);
@@ -102,6 +103,7 @@ test("script lifecycle reports nonzero and signal exits once without exposing sc
       }
       assert.equal(ended.exitCode, expected);
       assert.equal(failures.length, expected === 0 ? 0 : 1);
+      assert.deepEqual(settled, [failures.length]);
       if (failures.length) {
         assert.equal(failures[0].code, "script_failed");
         assert.doesNotMatch(failures[0].message, /private-data/);

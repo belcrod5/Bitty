@@ -18,6 +18,7 @@ export function createScheduledCodexTurnStarter({
     threadId = "",
     clientOperationId,
     onFailed,
+    onSettled,
   }) {
     const context = { subjectId };
     const run = await agentService.startTurn({
@@ -89,7 +90,10 @@ export function createScheduledCodexTurnStarter({
       actionScope: "dynamic_tool",
     }, context);
     for (const action of subscription.activeActions) handleEvent({ type: "action.requested", payload: action });
-    void run.completion.finally(() => subscription.unsubscribe());
+    void run.completion.finally(() => {
+      subscription.unsubscribe();
+      onSettled?.();
+    });
     return await startedPromise;
   };
 }

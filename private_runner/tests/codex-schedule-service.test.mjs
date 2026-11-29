@@ -70,6 +70,7 @@ async function makeHarness(options = {}) {
     });
     await fs.writeFile(definitionsPath, JSON.stringify({ version: 2, revision: 0, schedules, updatedAt: currentClock.now().toISOString() }));
   }
+  if (options.initialRuntime) await fs.writeFile(runtimePath, JSON.stringify(options.initialRuntime));
   const timers = [];
   const service = createCodexScheduleService({
     definitionsPath,
@@ -686,7 +687,8 @@ test("script actions validate and start the selected .sh inside their cwd withou
   assert.equal(codexStarts, 0);
   assert.equal(starts.length, 1);
   assert.equal(typeof starts[0][1].onFailed, "function");
-  const { onFailed, ...scriptOptions } = starts[0][1];
+  const { onFailed, onSettled, ...scriptOptions } = starts[0][1];
+  assert.equal(typeof onSettled, "function");
   assert.deepEqual([starts[0][0], scriptOptions], [scriptPath, { allowExternal: true, allowedRoot: harness.directory }]);
   assert.equal(validations.length, 2);
   assert.deepEqual(snapshot.schedules[0].lastDispatch.result, {
@@ -1587,4 +1589,199 @@ test("enabling a removed owner fails atomically while disabling retained schedul
   await assert.rejects(f.service.patchSchedule(ID_A, { baseRevision: 0, patch: { enabled: true } }), { code: "orchestrator_not_found" });
   assert.deepEqual(await f.service.snapshot(), before);
   assert.equal((await f.service.patchSchedule(ID_A, { baseRevision: 0, patch: { enabled: false } })).updated, false);
+});
+
+test("legacy consumed one-time reservations release all 100 slots on load through the shared HTTP service", async (t) => {
+  const schedules = Array.from({ length: 100 }, (_, index) => definition({
+    id: `${String(index + 1).padStart(8, "0")}-1111-4111-8111-111111111111`,
+    rrule: null,
+    startLocal: "2026-08-01T09:00:00",
+  }));
+  const recordedAt = "2026-08-01T00:00:00.000Z";
+  const harness = await makeHarness({
+    initialSchedules: schedules,
+    initialRuntime: {
+      version: 2, definitionsRevision: 0, updatedAt: recordedAt,
+      runtimes: Object.fromEntries(schedules.map((schedule) => {
+        const definitionHash = codexScheduleDefinitionHash(schedule);
+        return [schedule.id, { definitionHash, nextOccurrenceAt: null, lastDispatch: {
+          occurrenceAt: recordedAt, claimedAt: recordedAt, definitionHash, status: "fired",
+          result: { kind: "llm", threadId: `thread-${schedule.id}`, turnId: "turn-1" },
+          errorCode: "", errorMessage: "", updatedAt: recordedAt,
+        } }];
+      })),
+    },
+  });
+  t.after(() => fs.rm(harness.directory, { recursive: true, force: true }));
+  const responses = [];
+  const input = { ...definition(), id: undefined };
+  delete input.id;
+  const handler = createCodexScheduleHttpHandler({
+    service: harness.service,
+    readJsonBody: async () => ({ baseRevision: 1, schedule: input }),
+    json: (_res, status, payload) => responses.push({ status, payload }),
+  });
+  const auth = { [RUNNER_AUTHENTICATION]: { sessionId: "test-session", ownerSubjectId: "test-owner" } };
+  await handler({ ...auth, method: "GET" }, {}, "/codex-schedules");
+  assert.deepEqual(responses.pop(), { status: 200, payload: { ok: true, revision: 1, schedules: [] } });
+  assert.deepEqual((await readJson(harness.runtimePath)).runtimes, {});
+  assert.deepEqual((await readJson(harness.definitionsPath)).schedules, []);
+  await handler({ ...auth, method: "POST", headers: { "idempotency-key": ID_A } }, {}, "/codex-schedules");
+  const created = responses.pop();
+  assert.equal(created.status, 201);
+  assert.equal(created.payload.revision, 2);
+  assert.equal(created.payload.schedule.id, ID_A);
+
+  const active = await makeHarness({ initialSchedules: schedules.map((schedule) => ({ ...schedule, startLocal: "2026-08-14T09:00:00" })) });
+  t.after(() => fs.rm(active.directory, { recursive: true, force: true }));
+  await assert.rejects(active.service.createSchedule({ baseRevision: 0, schedule: input }, ID_A), /at most 100 entries/);
+  assert.equal((await active.service.snapshot()).schedules.length, 100);
+});
+
+test("consumed one-time retention expires at seven days on the existing timer and preserves idempotent retries before expiry", async (t) => {
+  let settle;
+  const harness = await makeHarness({ startScheduledCodexTurn: async ({ onSettled }) => {
+    settle = onSettled;
+    return { threadId: "thread-1", turnId: "turn-1" };
+  } });
+  t.after(() => fs.rm(harness.directory, { recursive: true, force: true }));
+  const input = { ...definition({ rrule: null }) };
+  delete input.id;
+  await harness.service.createSchedule({ baseRevision: 0, schedule: input }, ID_A);
+  harness.currentClock.set("2026-08-14T00:00:00.000Z");
+  await harness.service.evaluate();
+  settle();
+  await harness.service.snapshot();
+  assert.equal(harness.service.timerArmed, true);
+  harness.currentClock.set("2026-08-20T23:59:59.999Z");
+  assert.equal((await harness.service.createSchedule({ baseRevision: 0, schedule: input }, ID_A)).created, false);
+  assert.equal((await harness.service.snapshot()).schedules.length, 1);
+  const timer = harness.timers.at(-1);
+  harness.currentClock.set("2026-08-21T00:00:00.000Z");
+  timer.callback();
+  await waitFor(async () => (await readJson(harness.definitionsPath)).revision === 2);
+  assert.deepEqual(await harness.service.snapshot(), { revision: 2, schedules: [] });
+  assert.equal(harness.service.timerArmed, false);
+  assert.deepEqual((await readJson(harness.runtimePath)).runtimes, {});
+  await harness.service.evaluate();
+  assert.equal((await harness.service.snapshot()).revision, 2);
+});
+
+test("live one-time executions stay protected until settlement for every action kind and failures win over expiry", async (t) => {
+  for (const kind of ["llm", "script", "voice"]) {
+    for (const fails of [false, true]) {
+      let callbacks;
+      const action = kind === "llm"
+        ? { kind, cwd: process.cwd(), modelRef: "openai-codex/gpt-5.6", reasoningEffort: "high", prompt: "check", threadId: null }
+        : kind === "script" ? { kind, cwd: process.cwd(), scriptPath: `${process.cwd()}/check.sh` }
+        : { kind, orchestratorId: "main", prompt: "check" };
+      const { cwd, modelRef, reasoningEffort, prompt, ...base } = definition({ rrule: null });
+      const harness = await makeHarness({
+        initialSchedules: [{ ...base, action }],
+        startScheduledCodexTurn: async (options) => { callbacks = options; return { threadId: "thread-1", turnId: "turn-1" }; },
+        startShellScript: async (_path, options) => { callbacks = options; return { jobId: "job-1" }; },
+        voiceContextService: {
+          open: async () => ({ logicalConversationId: ID_B }),
+          start: async (_request, _state, _approval, hooks) => { callbacks = hooks; hooks.onStarted(); },
+        },
+      });
+      t.after(() => fs.rm(harness.directory, { recursive: true, force: true }));
+      harness.currentClock.set("2026-08-14T00:00:00.000Z");
+      await harness.service.evaluate();
+      harness.currentClock.set("2026-08-22T00:00:00.000Z");
+      assert.equal((await harness.service.snapshot()).schedules.length, 1, `${kind}: live`);
+      if (fails) callbacks.onFailed(Object.assign(new Error("late failure"), { code: "late_failure" }));
+      callbacks.onSettled();
+      const ended = await harness.service.snapshot();
+      if (fails) {
+        assert.equal(ended.schedules[0].lastDispatch.status, "failed", kind);
+        harness.currentClock.set("2026-09-22T00:00:00.000Z");
+        assert.equal((await harness.service.snapshot()).schedules.length, 1);
+      } else {
+        assert.equal(ended.schedules.length, 0, kind);
+        assert.equal(ended.revision, 1);
+      }
+    }
+  }
+});
+
+test("expiry keeps failed, skipped, uncertain, unconsumed, recurring and edited reservations", async (t) => {
+  const recordedAt = "2026-08-01T00:00:00.000Z";
+  const cases = [
+    { status: "failed" }, { status: "skipped" }, { status: "failed_uncertain_after_restart" },
+    { status: "claimed" }, { status: "fired", rrule: "FREQ=DAILY" },
+    { status: "fired", nextOccurrenceAt: "2026-08-14T00:00:00.000Z" },
+    { status: "fired", edited: true }, { status: null, enabled: false },
+  ];
+  const schedules = cases.map((item, index) => definition({
+    id: `${String(index + 1).padStart(8, "0")}-1111-4111-8111-111111111111`,
+    rrule: item.rrule || null,
+    enabled: item.enabled ?? true,
+    startLocal: item.status === null ? "2026-08-14T09:00:00" : "2026-08-01T09:00:00",
+  }));
+  const runtimes = Object.fromEntries(schedules.map((schedule, index) => {
+    const item = cases[index];
+    const definitionHash = codexScheduleDefinitionHash(schedule);
+    return [schedule.id, { definitionHash, nextOccurrenceAt: item.nextOccurrenceAt || null,
+      lastDispatch: item.status === null ? null : {
+        occurrenceAt: recordedAt, claimedAt: recordedAt,
+        definitionHash: item.edited ? "0".repeat(64) : definitionHash,
+        status: item.status, result: item.status === "claimed" ? null : { kind: "llm", threadId: "thread-1", turnId: "turn-1" },
+        errorCode: "", errorMessage: "", updatedAt: recordedAt,
+      } }];
+  }));
+  const harness = await makeHarness({
+    initialSchedules: schedules,
+    initialRuntime: { version: 2, definitionsRevision: 0, updatedAt: recordedAt, runtimes },
+  });
+  t.after(() => fs.rm(harness.directory, { recursive: true, force: true }));
+  await harness.service.start();
+  const snapshot = await harness.service.snapshot();
+  assert.equal(snapshot.schedules.length, cases.length);
+  assert.equal(snapshot.revision, 0);
+  assert.equal(snapshot.schedules[3].lastDispatch.status, "failed_uncertain_after_restart");
+});
+
+test("expired reservations participate in revision conflicts and cannot be resurrected by a stale full replacement", async (t) => {
+  let settle;
+  const harness = await makeHarness({ startScheduledCodexTurn: async ({ onSettled }) => {
+    settle = onSettled;
+    return { threadId: "thread-1", turnId: "turn-1" };
+  } });
+  t.after(() => fs.rm(harness.directory, { recursive: true, force: true }));
+  await harness.service.replaceSchedules({ baseRevision: 0, schedules: [definition({ rrule: null })] });
+  harness.currentClock.set("2026-08-14T00:00:00.000Z");
+  await harness.service.evaluate();
+  settle();
+  const stale = await harness.service.snapshot();
+  harness.currentClock.set("2026-08-21T00:00:00.000Z");
+  await assert.rejects(harness.service.replaceSchedules({ baseRevision: stale.revision, schedules: [definition({ rrule: null })] }),
+    (error) => error instanceof CodexScheduleRevisionConflictError && error.revision === 2);
+  const input = { ...definition({ startLocal: "2026-08-22T09:00:00" }) };
+  delete input.id;
+  const created = await harness.service.createSchedule({ baseRevision: 2, schedule: input }, ID_B);
+  assert.equal(created.revision, 3);
+  assert.deepEqual((await harness.service.snapshot()).schedules.map((item) => item.id), [ID_B]);
+});
+
+test("settlement from an older one-time generation cannot release the live guard of its rearmed schedule", async (t) => {
+  const callbacks = [];
+  const harness = await makeHarness({ startScheduledCodexTurn: async (options) => {
+    callbacks.push(options);
+    return { threadId: "thread-1", turnId: `turn-${callbacks.length}` };
+  } });
+  t.after(() => fs.rm(harness.directory, { recursive: true, force: true }));
+  await harness.service.replaceSchedules({ baseRevision: 0, schedules: [definition({ rrule: null })] });
+  harness.currentClock.set("2026-08-14T00:00:00.000Z");
+  await harness.service.evaluate();
+  await harness.service.patchSchedule(ID_A, { baseRevision: 1, patch: { startLocal: "2026-08-15T09:00:00" } });
+  harness.currentClock.set("2026-08-15T00:00:00.000Z");
+  await harness.service.evaluate();
+  harness.currentClock.set("2026-08-23T00:00:00.000Z");
+  callbacks[0].onSettled();
+  assert.equal((await harness.service.snapshot()).schedules.length, 1);
+  harness.service.stop();
+  callbacks[1].onSettled();
+  assert.deepEqual(await harness.service.snapshot(), { revision: 3, schedules: [] });
+  assert.equal(harness.service.timerArmed, false);
 });

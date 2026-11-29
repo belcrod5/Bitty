@@ -3496,6 +3496,8 @@ async function startWorkspaceShellScript(rawPath, opts = {}) {
         try { opts.onFailed?.(error, { jobId }); }
         catch (observerError) { console.warn(`[script] failure observer failed: ${errorMessage(observerError)}`); }
       }
+      try { opts.onSettled?.(); }
+      catch (observerError) { console.warn(`[script] settlement observer failed: ${errorMessage(observerError)}`); }
       trimStoredScriptJobs();
     };
 
@@ -3533,6 +3535,8 @@ async function startWorkspaceShellScript(rawPath, opts = {}) {
     job.stderr = appendScriptJobOutput(job.stderr, errorMessage(err), maxOutputBytes);
     try { opts.onFailed?.(Object.assign(new Error("Script failed to start"), { code: "script_start_failed" }), { jobId }); }
     catch (observerError) { console.warn(`[script] failure observer failed: ${errorMessage(observerError)}`); }
+    try { opts.onSettled?.(); }
+    catch (observerError) { console.warn(`[script] settlement observer failed: ${errorMessage(observerError)}`); }
   }
 
   return toScriptJobSnapshot(job);

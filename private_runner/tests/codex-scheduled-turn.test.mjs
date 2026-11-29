@@ -175,3 +175,29 @@ test("scheduled agent quota failure retains the upstream quota code", async () =
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(failed, ["usage_limit_exceeded"]);
 });
+
+test("scheduled turn settlement observes terminal completion after start without claiming success", async () => {
+  for (const outcome of ["completed", "failed", "interrupted"]) {
+    const completion = deferred();
+    const observed = [];
+    let emit;
+    const starter = createScheduledCodexTurnStarter({
+      agentService: {
+        startTurn: async () => ({ runId: "run-1", completion: completion.promise }),
+        subscribe(_id, options) {
+          emit = options.onEvent;
+          emit({ type: "session.resolved", payload: { sessionRef: { nativeSessionId: "thread-1" } } });
+          emit({ type: "turn.started", payload: { nativeTurnId: "turn-1" } });
+          return { activeActions: [], unsubscribe() { observed.push("unsubscribe"); } };
+        },
+      },
+      subjectId: "owner", dynamicToolResponse: () => ({}),
+    });
+    await starter({ inputText: "check", cwd: "/work", onFailed: () => observed.push("failed"), onSettled: () => observed.push("settled") });
+    assert.deepEqual(observed, []);
+    emit({ type: `turn.${outcome}`, payload: {} });
+    completion.resolve({ outcome });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(observed, outcome === "failed" ? ["failed", "unsubscribe", "settled"] : ["unsubscribe", "settled"]);
+  }
+});
