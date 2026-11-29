@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, stat, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { createServer } from 'node:http';
+import { chromium } from 'playwright';
 import { connectExtension, readExtensionConfig, serveExtensionSetup } from './chrome-extension.mjs';
 
 const token = 'test-only-extension-token-123456';
@@ -86,4 +91,51 @@ test('a new extension connection attaches once only when no named server exists'
     }, connect: async () => {connects++;return {};},
   });
   assert.equal(attached,true); assert.equal(connects,1); await result.disconnect();
+});
+
+test('public CLI selects options in the same tab held by the program without reopening it', { timeout: 60_000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'shopping-cli-handoff-'));
+  const session = `shopping-test-${process.pid}`;
+  const cli = fileURLToPath(new URL('./node_modules/playwright-core/cli.js', import.meta.url));
+  const execute = promisify(execFile);
+  const invoke = async (...args) => {
+    const { stdout } = await execute(process.execPath, [cli, 'cli', `--session=${session}`, ...args, '--json'],
+      { cwd: directory, timeout: 30_000, maxBuffer: 1_000_000 });
+    const result = JSON.parse(stdout);
+    assert.notEqual(result.isError, true, JSON.stringify(result));
+    return result;
+  };
+  let requests = 0, browser;
+  const server = createServer((request, response) => {
+    if (request.url === '/') requests++;
+    response.end('<title>Shopping selection fixture</title><label>Size<select id="size"><option>S</option><option>L</option></select></label>');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${server.address().port}/`;
+  try {
+    await invoke('open', url, '--browser=chrome');
+    const listing = await invoke('list', '--all');
+    const endpoint = listing.servers.find(entry => entry.title === session)?.endpoint;
+    assert.ok(endpoint, 'public CLI lists its named browser endpoint');
+    browser = await chromium.connect(endpoint);
+    const page = browser.contexts().flatMap(context => context.pages()).find(page => page.url() === url);
+    assert.ok(page, 'the program reaches the CLI-owned tab');
+    await page.evaluate(() => { window.handoffMarker = 'same-document'; });
+    const tabs = await invoke('tab-list');
+    assert.ok(JSON.stringify(tabs).includes(url));
+    await invoke('tab-select', '0');
+    const snapshot = await invoke('snapshot');
+    assert.ok(JSON.stringify(snapshot).includes('Size'));
+    await invoke('select', '#size', 'L');
+    assert.equal(await page.locator('#size').inputValue(), 'L');
+    assert.equal(await page.evaluate(() => window.handoffMarker), 'same-document');
+    assert.equal(page.url(), url);
+    assert.equal(browser.contexts().flatMap(context => context.pages()).length, 1);
+    assert.equal(requests, 1, 'selecting does not reload or navigate');
+  } finally {
+    await browser?.close();
+    await invoke('close').catch(() => {});
+    await new Promise(resolve => server.close(resolve));
+    await rm(directory, { recursive: true, force: true });
+  }
 });

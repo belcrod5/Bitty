@@ -1,11 +1,11 @@
 # 確認ボタンを繰り返さないChrome接続
 
-既存のログイン済みChromeで、検索・商品詳細・注文履歴・カート表示・追加・削除をプログラム実行するときに使う。MicrosoftのPlaywright公式拡張を利用し、初回に登録するプロファイル固有のキーで接続する。ChatGPTのブラウザツール経由とは別方式で、Playwrightのマウス移動・1文字ずつの入力をそのまま使う。
+既存のログイン済みChromeで、検索・商品詳細・注文履歴・カート表示・追加・削除をプログラム実行するときに使う。MicrosoftのPlaywright公式拡張を利用し、初回に登録するプロファイル固有のキーで接続する。プログラムのマウス移動・1文字ずつの入力を維持し、AIの画面操作も同じPlaywright接続を使う。
 
 ## 初回だけ
 
 1. `<skill>/scripts/amazon/` で `npm run chrome -- setup-extension` を実行する。返されたローカルURLが登録画面。30分で閉じるため、期限切れなら同じコマンドで開き直す。
-2. ユーザーに、AmazonへログインしているChromeへ[Playwright公式拡張](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)を追加してもらう。拡張のインストール確認はユーザーが行う。既存のChatGPT拡張を削除・無効化しない。
+2. ユーザーに、AmazonへログインしているChromeへ[Playwright公式拡張](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)を追加してもらう。拡張のインストール確認はユーザーが行う。
 3. ユーザーが拡張アイコンを開き、`PLAYWRIGHT_MCP_EXTENSION_TOKEN` の値をローカル登録画面へ貼り付けて保存する。チャットにキーを貼らせない。通常はプロファイル欄を空欄にする。必要な場合だけ実際のプロファイルディレクトリ名（`Default`、`Profile 1`等）を指定する。
 4. 設定は `.chrome-extension.json` に所有者専用権限で保存され、Git対象外。トークンの本文をログや返答へ出さない。保存完了だけを接続成功扱いにせず、以下の接続・実行を確認する。
 
@@ -26,7 +26,7 @@ npm run chrome -- search "ボールペン"
 
 トークン接続は同じChromeプロファイルに新しい空タブを作り、そのタブを制御する。既存のAmazonログイン状態を利用するが、普段の他のタブを無断で取得しない。最初の操作でその空タブをAmazonへ移動し、以後は同じ接続・タブを使う。複数の対象があるときだけ実在するURLを `--tab-url` で指定する。明示URLが見つからなければ空タブへ切り替えず停止する。
 
-検索のほか、`search-results`、`search-next`、`detail`、`detail-current`、`orders`、`orders-search`、`orders-results`、`orders-next`、`orders-resume`、`cart`、`cart-add`、`cart-remove`、`browser-status` が同じ接続で利用できる。コマンドの引数・結果・認証判定はSKILL.mdと共通。検索・追加・削除は固定コマンドを使い、詳細ページの選択項目はAIのブラウザツールで操作する。商品データの受け取りとページングは [catalog.md](catalog.md) に従う。
+検索のほか、`search-results`、`search-next`、`detail`、`detail-current`、`orders`、`orders-search`、`orders-results`、`orders-next`、`orders-resume`、`cart`、`cart-add`、`cart-remove`、`browser-status` が同じ接続で利用できる。コマンドの引数・結果・認証判定はSKILL.mdと共通。検索・追加・削除は固定コマンドを使い、詳細ページの選択項目はAIが以下の公開Playwright CLIで操作する。商品データの受け取りとページングは [catalog.md](catalog.md) に従う。
 
 購入履歴の検索・認証後の再開は [orders.md](orders.md)。Amazonの認証時は接続を停止せず、同じタブを維持する。`start` 時に同名の公式Playwright接続が残っていれば、公開CLIの一覧から再利用する。
 
@@ -52,14 +52,29 @@ npm run chrome -- result <応答のrequestId>
 
 ## AIへの同じタブの引き継ぎ
 
-1. `status` / `browser-status` の操作対象URLを取得する。コマンド実行中はAI側で操作しない。
-2. AIブラウザツール（この環境では `cua_repl`）でChromeのプロファイルとタブ一覧を読む。公式Playwright拡張の対象URL・商品・`Playwright` タブグループを照合して既存タブを取得する。タブIDを固定値として保存しない。同じURLが複数あって特定できないときは、勝手に別タブで選択しない。
-3. ブラウザツールの最新の説明に従って、表示項目をAIが確認・選択する。Cuaでは `getTab` → `getAXState` → 要素の操作 → 状態取得、または提供されるDOM／locator APIを使う。取得したタブを保持し、各クリック後に状態を取り直す。
-4. 選択後のURLと `npm run chrome -- detail-current` が返すASIN・選択値・価格を照合する。一致する同じタブのまま `cart-add` に進む。`detail --asin` による開き直しは不要。
+Playwright拡張のタブは接続クライアントごとに所有される。別のPlaywright MCP接続では、買い物CLIのタブを一覧・操作できない。買い物では、既存の名前付き接続へ公開CLIで操作を送る。新しいMCP接続・タブの移管・追加の接続許可は不要。
 
-接続を切断したり、新しいタブを作ったりする引き継ぎではない。AI側で参照できなければ選択処理を止め、状態を伝える。ブラウザツールの制限を別経路で迂回しない。
+1. `npm run chrome -- status` で `state: connected`・`transport: extension`・`busy: false` を確認し、`browser-status` の対象URLを読む。処理中・認証中は操作しない。
+2. `scripts/amazon/` で次のコマンドを実行し、保持接続のセッション名を取得する。名前・タブ番号を過去の会話から固定しない。
 
-2026-11-22に実機確認：Playwrightが開いた「ワイン・LL」の同じChromeタブをCuaで取得し、AIが「ブラック・L」に変更。保持中のPlaywrightで移動・再読み込みせず変更後ASIN・選択値・価格を読み取れた。追加の接続許可は不要。カート操作は行っていない。
+```sh
+node --input-type=module -e "import { sessionPaths } from './chrome-session.mjs'; console.log((await sessionPaths()).name)"
+```
+
+3. 下記の `<session>` を取得した名前に置き換える。`tab-list` のURL・商品を照合して既存タブを選び、`snapshot` で表示中の選択肢と要素参照を読む。同じURLが複数あって特定できなければ停止する。
+
+```sh
+node node_modules/playwright-core/cli.js cli --session=<session> tab-list --json
+node node_modules/playwright-core/cli.js cli --session=<session> tab-select <最新のタブ番号> --json
+node node_modules/playwright-core/cli.js cli --session=<session> snapshot --json
+```
+
+4. 最新のsnapshotで確認した対象だけを `click <要素参照>` または `select <要素参照> <値>` で選ぶ。すべての呼び出しに同じ `--session` を指定する。操作ごとにsnapshotを取り直し、選択表示・価格・在庫を確認する。通常の検索・履歴・追加・削除はこの経路で代行せず、同梱コマンドを使う。
+5. 選択後に `npm run chrome -- detail-current --tab-url <選択後のURL>` を実行し、最終ASIN・選択値・価格をAIの確認と照合する。一致する同じタブのまま `cart-add` に進む。`detail --asin` による開き直しは不要。
+
+接続を切断したり、新しいタブを作ったりしない。セッションや対象タブが見つからなければ停止し、`status` で確認する。公開CLIからの `open`・`attach`・`detach` や別セッションへの切替で補わない。ログイン・人間確認はユーザーに引き継ぎ、画面の画像・HTMLを保存しない。
+
+接続単位の所有権は [Playwright公式拡張のTab Ownership](https://github.com/microsoft/playwright/blob/main/packages/extension/README.md#tab-ownership) を参照。
 
 ## カート追加
 
@@ -74,7 +89,7 @@ npm run chrome -- cart-add --asin <選択後ASIN> --operation <同じ操作ID> -
 
 公式拡張では追加のCDPセッションが利用できず、Service Worker経由の通信全体は遮断できない。ページ通信の制限は補助とし、結果の `serviceWorkerBypass: false` にこの違いを記録する。成功は対象ASINを含む「カートに入れました」の実表示で確認する。同じ操作IDによる二重送信の防止はプログラムが内部で処理する。
 
-接続更新時も `stop` → `start` で公式拡張に接続する。`--direct` は明示的な診断用の旧方式であり、通常の買い物操作には使わず、許可を求めるための代替手順として案内しない。
+接続更新時も `stop` → `start` で公式拡張に接続する。`--direct` は [明示的な診断用の旧方式](extension.md) であり、通常の買い物操作には使わず、許可を求めるための代替手順として案内しない。
 
 ## 検証範囲
 

@@ -18,7 +18,7 @@ npm run chrome -- cart
 
 ## 現在の選択から追加
 
-商品詳細の項目はAIがブラウザツールで選ぶ。サイズ・色・タイプを選び終わったら、そのタブを維持する。
+商品詳細の項目は [同じタブでのAI操作](playwright-extension.md#aiへの同じタブの引き継ぎ) に従って選ぶ。サイズ・色・タイプを選び終わったら、そのタブを維持する。
 
 ```sh
 npm run chrome -- detail-current
