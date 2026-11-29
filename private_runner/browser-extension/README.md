@@ -19,14 +19,7 @@
 
 ## 接続と引き継ぎ
 
-```sh
-node skills/bitty-browser-control/scripts/bitty-browser-control.mjs discover --origin https://example.com
-node skills/bitty-browser-control/scripts/bitty-browser-control.mjs request \
-  --context ctx_CURRENT_TURN --browser-id BROWSER_UUID --target-id CDP_PAGE_ID \
-  --origin https://example.com --label 'ブラウザを操作してください'
-```
-
-`discover` は指定サイトの `targetId`、Chromeの実際の `tabId`、originだけを返します。ChatGPT等のブラウザツールの独自IDを流用しません。複数のタブが一致するときはAIが使っていたタブを特定してから指定します。タブを新しく作成したり、別プロファイルへ切り替えたりしません。
+AI側の接続と同じタブを特定し、ユーザーへ引き継ぐ手順は [bitty-browser-control スキル](../../skills/bitty-browser-control/SKILL.md#identify-and-hand-off-the-same-tab) を参照してください。Playwrightの接続ごとのタブ一覧と、Chrome全体のタブ一覧は一致しない場合があります。操作パネルを出すためのPlaywright再接続は不要です。AI操作を再開する際の接続復旧と、ユーザー向けパネルの準備を区別します。
 
 最初はカード情報だけを作成し、iPhoneで「ブラウザを開く」を押すと、そのタブへの接続・画面転送を始めます。画面や入力はAIの応答、履歴、ログへ返しません。Wi-Fi切り替えやアプリの背景化では私的な表示・入力を破棄し、同じカードを開き直せます。ChromeやNative Messagingホストが再接続した場合は、古いブラウザIDで別プロファイルへ接続せず、同じタブを検出してカードを作り直します。
 

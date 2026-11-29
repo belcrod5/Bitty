@@ -376,6 +376,8 @@ test("Codex Backend maps native turn events without changing App Server RPCs", a
   assert.deepEqual(client.calls.find((call) => call.method === "turn/start")?.params.input, [
     { type: "text", text: "run checks" },
   ]);
+  assert.equal(client.closed, undefined);
+  await backend.close();
   assert.equal(client.closed, true);
 });
 
@@ -452,7 +454,7 @@ test("Codex Backend tracks native thread activity for session list annotations",
   assert.equal((await backend.listSessions({ cwd: "/work/project" })).sessions[0].isActive, undefined);
   assert.deepEqual(backend.listActiveSessions(), []);
 
-  // turn接続が全て閉じたらstale activeを残さない
+  // Retained subscriptions keep receiving native activity after the parent turn.
   for (const listener of [...client.listeners]) {
     listener("thread/status/changed", { threadId: "subagent-thread", status: "active" });
   }
@@ -461,6 +463,8 @@ test("Codex Backend tracks native thread activity for session list annotations",
   }
   finishTurn();
   assert.equal((await turn).outcome, "completed");
+  assert.equal((await backend.listSessions({ cwd: "/work/project" })).sessions[0].isActive, true);
+  await backend.close();
   assert.equal((await backend.listSessions({ cwd: "/work/project" })).sessions[0].isActive, undefined);
   assert.equal(activityChanges.at(-1).length, 0);
 });
@@ -780,7 +784,19 @@ test("Codex Backend ignores stale usage and external turns on a resumed thread",
     } } },
     { method: "turn/completed", params: { turn: { status: "completed" } } },
   ]);
-  const clients = [firstClient, secondClient];
+  const clients = [firstClient];
+  const firstRequest = firstClient.request.bind(firstClient);
+  let turns = 0;
+  firstClient.request = (method, params) => {
+    if (method === "turn/start" && turns++ > 0) {
+      const relay = (notificationMethod, notificationParams) => {
+        for (const listener of firstClient.listeners) listener(notificationMethod, notificationParams);
+      };
+      secondClient.listeners.add(relay);
+      return secondClient.request(method, params);
+    }
+    return firstRequest(method, params);
+  };
   const backend = createCodexBackend({
     createClient: () => clients.shift(),
     resolveSessionCwd: async () => "/work/project",
@@ -1028,7 +1044,16 @@ test("usage quota failures preserve their precise code through execution and age
 test("per-invocation control instruction replaces prior reference on Codex fresh and resumed requests without input injection", async () => {
   for (const sessionRef of [null, { backendId: "codex", nativeSessionId: "thread-existing" }]) {
     const clients = [];
-    const backend = createCodexBackend({ createClient: () => { const client = fakeClient(); client.close = () => {}; clients.push(client); return client; },
+    const backend = createCodexBackend({ createClient: () => {
+      const client = fakeClient();
+      const request = client.request.bind(client);
+      client.request = (method, params) => {
+        if (method !== "thread/start") return request(method, params);
+        client.calls.push({ kind: "request", method, params });
+        return Promise.resolve({ thread: { id: `thread-fresh-${clients.indexOf(client)}` } });
+      };
+      client.close = () => {}; clients.push(client); return client;
+    },
       resolveSessionCwd: async () => "/work/project", listSessions: async () => ({ sessions: [] }), readHistory: async () => ({ items: [] }),
       developerInstructions: "base history instruction" });
     const input = { blocks: [{ type: "text", text: "stop voice input" }] };
@@ -1036,11 +1061,11 @@ test("per-invocation control instruction replaces prior reference on Codex fresh
       await backend.startTurn({ runId: `run-${clients.length}`, sessionRef, cwd: "/work/project", input,
         trustedInstructions, resolveSession: async () => {}, emit: () => {} });
       const method = sessionRef ? "thread/resume" : "thread/start";
-      const instruction = clients.at(-1).calls.find((call) => call.method === method).params.developerInstructions;
+      const instruction = clients.at(-1).calls.findLast((call) => call.method === method).params.developerInstructions;
       assert.equal(instruction, "base history instruction");
-      assert.deepEqual(clients.at(-1).calls.find((call) => call.method === "turn/start").params.additionalContext,
+      assert.deepEqual(clients.at(-1).calls.findLast((call) => call.method === "turn/start").params.additionalContext,
         { "bitty.appControl": { kind: "application", value: trustedInstructions || APP_CONTROL_UNAVAILABLE_INSTRUCTION } });
-      const turnInput = clients.at(-1).calls.find((call) => call.method === "turn/start").params.input;
+      const turnInput = clients.at(-1).calls.findLast((call) => call.method === "turn/start").params.input;
       assert.equal(JSON.stringify(turnInput).includes("ctx_"), false);
     }
   }
@@ -1148,3 +1173,219 @@ for (const threadId of ["", "existing-fast-thread"]) {
     });
   }
 }
+
+test("managed Codex connections survive turns and compaction with only session listeners retained", async () => {
+  const clients = [];
+  const backend = createCodexBackend({
+    resolveSessionCwd: async () => "/work/project",
+    createClient(options) {
+      const client = fakeClient();
+      client.closeCount = 0;
+      client.close = () => { client.closeCount++; options.onClose(); };
+      const request = client.request.bind(client);
+      client.request = async (method, params) => {
+        if (method === "thread/compact/start") {
+          for (const listener of client.listeners) listener("thread/compacted", { threadId: params.threadId });
+        }
+        return request(method, params);
+      };
+      clients.push(client);
+      return client;
+    },
+  });
+  const start = (runId, threadId, trustedInstructions = "") => backend.startTurn({
+    runId, sessionRef: threadId ? { backendId: "codex", nativeSessionId: threadId } : undefined,
+    cwd: "/work/project", input: { blocks: [{ type: "text", text: "continue" }] },
+    trustedInstructions, resolveSession: async () => {}, emit() {},
+  });
+  await start("fresh", "", "first reference");
+  await start("second", "thread-new", "second reference");
+  await backend.compactSession({ sessionRef: { nativeSessionId: "thread-new" } });
+  await start("third", "thread-new");
+  assert.equal(clients.length, 1);
+  const [client] = clients;
+  assert.equal(client.calls.filter((call) => call.method === "initialize").length, 1);
+  assert.equal(client.listeners.size, 1);
+  assert.equal(client.serverRequestHandlers.size, 0);
+  assert.equal(client.closeCount, 0);
+  assert.deepEqual(client.calls.filter((call) => call.method === "turn/start")
+    .map((call) => call.params.additionalContext["bitty.appControl"].value),
+  ["first reference", "second reference", APP_CONTROL_UNAVAILABLE_INSTRUCTION]);
+  await start("other", "thread-other");
+  assert.equal(clients.length, 2);
+  backend.releaseSession({ sessionRef: { nativeSessionId: "thread-new" } });
+  assert.equal(client.closeCount, 1);
+  assert.equal(client.listeners.size, 0);
+  assert.equal(clients[1].closeCount, 0);
+  await backend.close();
+  assert.equal(clients[1].closeCount, 1);
+  await assert.rejects(start("closed", "thread-other"), /backend is closed/);
+});
+
+for (const status of ["interrupted", "failed"]) {
+  test(`a stopped ${status} turn keeps the connection for the next turn`, async () => {
+    const client = fakeClient([{ method: "turn/completed", params: { turn: { status } } }]);
+    let created = 0;
+    const backend = createCodexBackend({ createClient: () => { created++; return client; },
+      resolveSessionCwd: async () => "/work/project" });
+    const start = () => backend.startTurn({ runId: "run", sessionRef: { nativeSessionId: "existing" },
+      cwd: "/work/project", input: { blocks: [{ type: "text", text: "continue" }] }, emit() {} });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (status === "failed") await assert.rejects(start(), { nativeActivity: "stopped" });
+      else assert.deepEqual(await start(), { outcome: "interrupted" });
+    }
+    assert.equal(created, 1);
+    assert.equal(client.serverRequestHandlers.size, 0);
+    await backend.close();
+  });
+}
+
+test("a real connection close evicts the session without replaying its turn", async () => {
+  const clients = [];
+  const backend = createCodexBackend({ resolveSessionCwd: async () => "/work/project",
+    createClient(options) {
+      const client = fakeClient();
+      client.close = () => options.onClose();
+      clients.push(client);
+      return client;
+    } });
+  const start = () => backend.startTurn({ runId: "run", sessionRef: { nativeSessionId: "existing" },
+    cwd: "/work/project", input: { blocks: [{ type: "text", text: "continue" }] }, emit() {} });
+  await start();
+  clients[0].close();
+  assert.equal(clients.length, 1);
+  await start();
+  assert.equal(clients.length, 2);
+  assert.equal(clients[0].calls.filter((call) => call.method === "turn/start").length, 1);
+  assert.equal(clients[1].calls.filter((call) => call.method === "initialize").length, 1);
+  await backend.close();
+});
+
+test("closing during new session resolution never resurrects the retained connection", async () => {
+  let finishResolution;
+  let resolving;
+  const ready = new Promise((resolve) => { resolving = resolve; });
+  const client = fakeClient();
+  const backend = createCodexBackend({ createClient: (options) => {
+    client.close = () => options.onClose();
+    return client;
+  }, resolveSessionCwd: async () => "/work/project" });
+  const turn = backend.startTurn({ runId: "resolving", cwd: "/work/project",
+    input: { blocks: [{ type: "text", text: "continue" }] }, emit() {},
+    resolveSession: () => { resolving(); return new Promise((resolve) => { finishResolution = resolve; }); } });
+  await ready;
+  await backend.close();
+  finishResolution();
+  await assert.rejects(turn, /connection closed during resolution/);
+  assert.equal(client.calls.some((call) => call.method === "turn/start"), false);
+  assert.equal(client.listeners.size, 0);
+});
+
+test("workspace release closes idle connections and defers active connection release until completion", async () => {
+  const clients = [];
+  const backend = createCodexBackend({ resolveSessionCwd: async () => "/work/project",
+    createClient(options) {
+      const client = fakeClient();
+      client.close = () => { client.closed = true; options.onClose(); };
+      clients.push(client);
+      return client;
+    } });
+  const start = (threadId, cwd) => backend.startTurn({ runId: threadId, sessionRef: { nativeSessionId: threadId },
+    cwd, input: { blocks: [{ type: "text", text: "continue" }] }, emit() {} });
+  await start("inside", "/work/project");
+  await start("outside", "/other/project");
+  let complete;
+  clients[0].waitForTurnCompletion = () => new Promise((resolve) => { complete = resolve; });
+  const active = start("inside", "/work/project");
+  while (!complete) await new Promise((resolve) => setImmediate(resolve));
+  backend.releaseWorkspaceSessions({ canonicalRoot: "/work" });
+  assert.equal(clients[0].closed, undefined);
+  assert.equal(clients[1].closed, undefined);
+  await assert.rejects(start("inside", "/work/project"), /active operation/);
+  complete();
+  await active;
+  assert.equal(clients[0].closed, true);
+  assert.equal(clients[1].closed, undefined);
+  await backend.close();
+});
+
+test("usage observation follows the current thread and turn across retained operations", async () => {
+  const client = fakeClient();
+  const observed = [];
+  let operation = 0;
+  client.acquireOperation = () => {
+    const current = ++operation;
+    return { release() {}, observeNotification(method, params) { observed.push({ current, method, params }); } };
+  };
+  const request = client.request.bind(client);
+  client.request = async (method, params) => {
+    if (method === "turn/start") {
+      for (const listener of client.listeners) {
+        listener("error", { threadId: "existing", turnId: "old-turn", error: { codexErrorInfo: "usageLimitExceeded" } });
+        listener("error", { threadId: "foreign", turnId: "turn-1", error: { codexErrorInfo: "usageLimitExceeded" } });
+        listener("error", { threadId: "existing", turnId: "turn-1", error: { codexErrorInfo: "usageLimitExceeded" } });
+      }
+    }
+    return request(method, params);
+  };
+  const backend = createCodexBackend({ createClient: () => client, resolveSessionCwd: async () => "/work/project" });
+  for (const runId of ["first", "second"]) await backend.startTurn({ runId, sessionRef: { nativeSessionId: "existing" },
+    cwd: "/work/project", input: { blocks: [{ type: "text", text: "continue" }] }, emit() {} });
+  assert.deepEqual(observed.filter((event) => event.method === "error").map((event) => event.current), [1, 2]);
+  assert.equal(observed.every((event) => event.params.threadId === "existing" && event.params.turnId === "turn-1"), true);
+  await backend.close();
+});
+
+test("temporary auth admission failure preserves a healthy idle session connection", async () => {
+  let available = true;
+  let creates = 0;
+  const client = fakeClient();
+  let closes = 0;
+  client.close = () => { closes++; };
+  client.acquireOperation = () => {
+    if (!available) throw new Error("auth gate unavailable");
+    return { release() {}, observeNotification() {} };
+  };
+  const backend = createCodexBackend({ createClient: () => { creates++; return client; }, resolveSessionCwd: async () => "/work/project" });
+  const start = () => backend.startTurn({ runId: "run", sessionRef: { nativeSessionId: "existing" },
+    cwd: "/work/project", input: { blocks: [{ type: "text", text: "continue" }] }, emit() {} });
+  await start();
+  available = false;
+  await assert.rejects(start(), /auth gate unavailable/);
+  assert.equal(closes, 0);
+  available = true;
+  await start();
+  assert.equal(creates, 1);
+  assert.equal(client.calls.filter((call) => call.method === "turn/start").length, 2);
+  await backend.close();
+});
+
+for (const disconnect of [false, true]) test(`compact-created sessions release on ${disconnect ? "real disconnect during compaction" : "workspace revoke"}`, async () => {
+  const client = fakeClient();
+  let options;
+  client.close = () => { client.closed = true; options.onClose(); };
+  const request = client.request.bind(client);
+  let compactStarted;
+  const started = new Promise((resolve) => { compactStarted = resolve; });
+  client.request = async (method, params) => {
+    if (method === "thread/compact/start") {
+      compactStarted();
+      if (!disconnect) for (const listener of client.listeners) listener("thread/compacted", { threadId: params.threadId });
+    }
+    return request(method, params);
+  };
+  const backend = createCodexBackend({ createClient: (value) => { options = value; return client; },
+    resolveSessionCwd: async () => "/work/project" });
+  const compact = backend.compactSession({ sessionRef: { nativeSessionId: "existing" }, cwd: "/work/project" });
+  await started;
+  if (disconnect) {
+    client.close();
+    await assert.rejects(compact, /compact connection closed/);
+  } else {
+    await compact;
+    backend.releaseWorkspaceSessions({ canonicalRoot: "/work" });
+  }
+  assert.equal(client.closed, true);
+  assert.equal(client.listeners.size, 0);
+  await backend.close();
+});
