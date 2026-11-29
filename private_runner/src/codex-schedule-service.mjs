@@ -18,6 +18,7 @@ const MAX_PROMPT_CHARS = 24_000;
 const MAX_THREAD_ID_CHARS = 120;
 const MAX_ERROR_CHARS = 1_000;
 const MAX_TIMER_DELAY_MS = 60_000;
+const CONSUMED_ONE_TIME_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_START_CONCURRENCY = 4;
 const EFFORTS = new Set(["low", "medium", "high", "xhigh", "max", "ultra"]);
 const DISPATCH_STATUSES = new Set([
@@ -435,6 +436,7 @@ export function createCodexScheduleService({
   const queuedIdSet = new Set();
   let activeStarts = 0;
   const idleWaiters = new Set();
+  const activeOneTimeDispatches = new Map();
 
   async function validateActionTarget(schedule) {
     const action = schedule.action;
@@ -622,6 +624,7 @@ export function createCodexScheduleService({
     const result = mutationQueue.then(async () => {
       await load();
       if (unavailable) throw unavailable;
+      await pruneConsumedSchedules();
       return operation();
     });
     mutationQueue = result.catch(() => {});
@@ -645,12 +648,33 @@ export function createCodexScheduleService({
     timer = null;
   }
 
+  function consumedScheduleExpiresAt(definition) {
+    const runtime = runtimeStore.runtimes[definition.id];
+    const dispatch = runtime?.lastDispatch;
+    if (definition.rrule !== null || runtime?.nextOccurrenceAt !== null || dispatch?.status !== "fired"
+      || dispatch.definitionHash !== runtime.definitionHash) return null;
+    const active = activeOneTimeDispatches.get(definition.id);
+    if (active?.definitionHash === dispatch.definitionHash && active.occurrenceAt === dispatch.occurrenceAt) return null;
+    // This expires the consumed reservation, not the session/job or its execution history.
+    return Date.parse(dispatch.updatedAt) + CONSUMED_ONE_TIME_RETENTION_MS;
+  }
+
+  async function pruneConsumedSchedules() {
+    const at = now();
+    const schedules = definitionsStore.schedules.filter((definition) => {
+      const expiresAt = consumedScheduleExpiresAt(definition);
+      return expiresAt === null || expiresAt > at.getTime();
+    });
+    if (schedules.length !== definitionsStore.schedules.length) await commitNormalizedDefinitions(schedules, at);
+  }
+
   function armTimer() {
     clearArmedTimer();
-    if (!loaded || unavailable) return;
+    if (!loaded || unavailable || manualStopped) return;
     let earliest = Infinity;
     const nowMs = now().getTime();
     for (const definition of definitionsStore.schedules) {
+      earliest = Math.min(earliest, consumedScheduleExpiresAt(definition) ?? Infinity);
       if (!definition.enabled) continue;
       const nextMs = Date.parse(runtimeStore.runtimes[definition.id]?.nextOccurrenceAt || "");
       if (queuedIdSet.has(definition.id) && nextMs <= nowMs) continue;
@@ -799,6 +823,16 @@ export function createCodexScheduleService({
         }
       }
     };
+    const onSettled = () => {
+      if (claim?.definition.rrule !== null) return;
+      void serialize(async () => {
+        if (activeOneTimeDispatches.get(id) === claim) activeOneTimeDispatches.delete(id);
+        await pruneConsumedSchedules();
+        armTimer();
+      }).catch((error) => {
+        console.warn(`[schedule] recording settled execution failed: ${errorMessage(error)}`);
+      });
+    };
     const onFailed = (error, failedResult) => {
       if (failedResult) result = failedResult;
       void reportFailure(error).catch((failureError) => {
@@ -808,6 +842,7 @@ export function createCodexScheduleService({
     try {
       claim = await claimSchedule(id);
       if (!claim) return;
+      if (claim.definition.rrule === null) activeOneTimeDispatches.set(id, claim);
       const action = claim.definition.action;
       if (action.kind !== "voice") {
         try { await validateCwd(action.cwd); }
@@ -838,7 +873,10 @@ export function createCodexScheduleService({
           }, {
             onStarted: () => { result = voiceResult; started = true; resolve(); },
             onFailed: (error) => { if (started) onFailed(error); else reject(error); },
-            onSettled: () => { if (!started) reject(new Error("Voice turn ended before it started")); },
+            onSettled: () => {
+              if (!started) reject(new Error("Voice turn ended before it started"));
+              onSettled();
+            },
           }).then((state) => {
             if (!started && state?.status === "confirmation_required") {
               reject(Object.assign(new Error("Voice reset confirmation is awaiting a decision"), { code: "voice_context_reset_required" }));
@@ -852,6 +890,7 @@ export function createCodexScheduleService({
         });
         result = await startShellScript(action.scriptPath, {
           onFailed,
+          onSettled,
           allowExternal: true,
           allowedRoot: action.cwd,
         });
@@ -877,12 +916,14 @@ export function createCodexScheduleService({
           threadId: action.threadId || "",
           clientOperationId: `codex_schedule:${claim.definition.id}:${claim.occurrenceAt}`,
           onFailed,
+          onSettled,
         });
       }
     } catch (error) {
       failure = error instanceof Error ? error : new Error(errorMessage(error));
     }
     if (!claim) return;
+    if (failure) onSettled();
     if (failure && claim.definition.action.kind === "voice"
       && ["session_busy", "voice_context_reset_required", "orchestrator_removed"].includes(failure.code)) {
       await finishDispatch(claim, null, failure, true);
