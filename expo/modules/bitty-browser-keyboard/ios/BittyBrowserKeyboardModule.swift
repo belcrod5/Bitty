@@ -33,26 +33,30 @@ final class BrowserKeyboardTextView: UITextView {
 }
 
 // The IME draft stays in UIKit and is visible only above the user's keyboard.
-final class BrowserCompositionPreview: UIInputView {
+final class BrowserKeyboardAccessory: UIInputView {
   private let label = UILabel()
+  let pasteControl: UIPasteControl
 
   init() {
+    let configuration = UIPasteControl.Configuration()
+    configuration.displayMode = .iconAndLabel
+    pasteControl = UIPasteControl(configuration: configuration)
     super.init(frame: .zero, inputViewStyle: .keyboard)
     allowsSelfSizing = true
     autoresizingMask = .flexibleHeight
     clipsToBounds = true
-    isUserInteractionEnabled = false
     backgroundColor = .secondarySystemBackground
     label.font = .systemFont(ofSize: 17)
     label.textColor = .label
     label.lineBreakMode = .byTruncatingHead
     addSubview(label)
+    addSubview(pasteControl)
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   override var intrinsicContentSize: CGSize {
-    CGSize(width: UIView.noIntrinsicMetric, height: label.text?.isEmpty == false ? ceil(label.font.lineHeight) + 16 : 0)
+    CGSize(width: UIView.noIntrinsicMetric, height: 52)
   }
 
   override func systemLayoutSizeFitting(_ targetSize: CGSize) -> CGSize {
@@ -62,8 +66,8 @@ final class BrowserCompositionPreview: UIInputView {
   override func layoutSubviews() {
     super.layoutSubviews()
     let left = safeAreaInsets.left + 20
-    let right = safeAreaInsets.right + 20
-    label.frame = CGRect(x: left, y: 8, width: max(0, bounds.width - left - right), height: max(0, bounds.height - 16))
+    pasteControl.frame = CGRect(x: bounds.width - safeAreaInsets.right - 152, y: 4, width: 140, height: 44)
+    label.frame = CGRect(x: left, y: 8, width: max(0, pasteControl.frame.minX - left - 12), height: max(0, bounds.height - 16))
   }
 
   func show(_ text: String?) {
@@ -81,7 +85,8 @@ final class BittyBrowserKeyboardView: ExpoView, UITextViewDelegate {
   private var revision: String?
   private var resetting = false
   private let input = BrowserKeyboardTextView()
-  private let compositionPreview = BrowserCompositionPreview()
+  private let keyboardAccessory = BrowserKeyboardAccessory()
+  private var pendingPaste: UUID?
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -98,7 +103,9 @@ final class BittyBrowserKeyboardView: ExpoView, UITextViewDelegate {
     input.smartInsertDeleteType = .no
     input.isScrollEnabled = false
     input.accessibilityElementsHidden = true
-    input.inputAccessoryView = compositionPreview
+    input.inputAccessoryView = keyboardAccessory
+    pasteConfiguration = UIPasteConfiguration(forAccepting: NSString.self)
+    keyboardAccessory.pasteControl.target = self
     input.committed = { [weak self] in self?.sendCommittedText() }
     input.emptyBackspace = { [weak self] in self?.sendKey("Backspace") }
     addSubview(input)
@@ -133,11 +140,43 @@ final class BittyBrowserKeyboardView: ExpoView, UITextViewDelegate {
   }
 
   private func discard() {
+    pendingPaste = nil
+    keyboardAccessory.pasteControl.isEnabled = true
     resetting = true
-    compositionPreview.show(nil)
+    keyboardAccessory.show(nil)
     input.resignFirstResponder()
     input.text = ""
     resetting = false
+  }
+
+  override func paste(itemProviders: [NSItemProvider]) {
+    guard let revision, input.isFirstResponder, pendingPaste == nil else { return }
+    let providers = itemProviders.filter { $0.canLoadObject(ofClass: NSString.self) }
+    guard !providers.isEmpty else { return }
+    let pasteID = UUID()
+    pendingPaste = pasteID
+    keyboardAccessory.pasteControl.isEnabled = false
+    let loading = DispatchGroup()
+    var fragments = [String?](repeating: nil, count: providers.count)
+    for (index, provider) in providers.enumerated() {
+      loading.enter()
+      provider.loadObject(ofClass: NSString.self) { value, _ in
+        DispatchQueue.main.async {
+          fragments[index] = value as? String
+          loading.leave()
+        }
+      }
+    }
+    loading.notify(queue: .main) { [weak self] in
+      guard let self, self.pendingPaste == pasteID else { return }
+      self.pendingPaste = nil
+      self.keyboardAccessory.pasteControl.isEnabled = true
+      guard self.revision == revision, self.input.isFirstResponder else { return }
+      let text = fragments.compactMap { $0 }.joined(separator: "\n")
+      guard !text.isEmpty else { return }
+      self.input.unmarkText()
+      self.input.insertText(text)
+    }
   }
 
   private func sendKey(_ key: String) {
@@ -167,10 +206,10 @@ final class BittyBrowserKeyboardView: ExpoView, UITextViewDelegate {
   private func updateCompositionPreview() {
     guard !resetting, revision != nil, let range = input.markedTextRange,
       let text = input.text(in: range), !text.isEmpty else {
-      compositionPreview.show(nil)
+      keyboardAccessory.show(nil)
       return
     }
-    compositionPreview.show(input.isSecureTextEntry ? String(repeating: "•", count: text.count) : text)
+    keyboardAccessory.show(input.isSecureTextEntry ? String(repeating: "•", count: text.count) : text)
   }
 
   func textViewDidChange(_ textView: UITextView) { sendCommittedText() }
