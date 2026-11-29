@@ -122,6 +122,7 @@ export function extractCodexAgentMessageText(itemRaw) {
 export async function startCodexTurn({
   client,
   clientName,
+  initialize = true,
   threadId = "",
   inputText,
   input,
@@ -150,8 +151,8 @@ export async function startCodexTurn({
   const threadConfig = { "features.default_mode_request_user_input": enableUserInput };
   if (normalizedInput.length === 0) throw new Error("input is required");
 
-  // resume時のexcludeTurns(experimental API)を常用するため無条件で有効化
-  await initializeCodexClient(client, clientName);
+  // Experimental API support is enabled once per connection.
+  if (initialize) await initializeCodexClient(client, clientName);
 
   if (activeThreadId) {
     const resumed = await client.request("thread/resume", {
@@ -308,7 +309,10 @@ export function createCodexBackend({
     resolveSession: resolveNativeActiveSession, onChanged: onSessionChildrenChanged,
   });
   const nativeActiveThreads = new Map();
-  let openTurnClientCount = 0;
+  // Codex unloads idle threads after their last subscriber disconnects, taking
+  // stateful MCP servers with them. Keep the subscription for the managed session.
+  const sessionClients = new Map();
+  let closed = false;
   const observeNativeThreadStatus = (method, params) => {
     if (method !== "thread/status/changed") return;
     const threadId = getCodexTurnEventIdentity(params).threadId;
@@ -327,15 +331,63 @@ export function createCodexBackend({
       });
     } else if (status === "idle" && nativeActiveThreads.delete(threadId)) onActiveSessionsChanged?.();
   };
-  const releaseTurnClient = () => {
-    openTurnClientCount = Math.max(0, openTurnClientCount - 1);
-    // 通知を聴く接続が無くなったらactiveの根拠も消える。stale activeを
-    // 残すと一覧が「実行中」を出し続けるため、知らない=idleへ倒す。
-    if (openTurnClientCount === 0 && nativeActiveThreads.size > 0) {
+  function acquireSessionClient(threadId = "", cwd = "") {
+    if (closed) throw new Error("Codex backend is closed");
+    let entry = sessionClients.get(threadId);
+    const existing = Boolean(entry);
+    if (entry?.busy) throw new Error("Codex session already has an active operation");
+    if (!entry) {
+      entry = { key: threadId || Symbol(), cwd, busy: false, releaseWhenIdle: false };
+      entry.client = createClient({ sessionScoped: true, onClose: () => {
+        entry.disconnected = true;
+        entry.onClose?.();
+        forgetSessionClient(entry);
+      } });
+      entry.removeStatusListener = entry.client.addNotificationListener((method, params) => {
+        observeNativeThreadStatus(method, params);
+        void observeChildren(method, params).catch(() => {});
+        if (["thread/closed", "thread/archived"].includes(method) &&
+          getCodexTurnEventIdentity(params).threadId === entry.key) {
+          entry.client.close();
+          forgetSessionClient(entry);
+        }
+      });
+      sessionClients.set(entry.key, entry);
+    }
+    if (cwd) entry.cwd = cwd;
+    try {
+      entry.operation = entry.client.acquireOperation?.();
+      entry.busy = true;
+      return entry;
+    } catch (error) {
+      if (!existing) {
+        entry.client.close();
+        forgetSessionClient(entry);
+      }
+      throw error;
+    }
+  }
+
+  function forgetSessionClient(entry) {
+    if (sessionClients.get(entry.key) !== entry) return;
+    sessionClients.delete(entry.key);
+    entry.removeStatusListener?.();
+    if (sessionClients.size === 0 && nativeActiveThreads.size > 0) {
       nativeActiveThreads.clear();
       onActiveSessionsChanged?.();
     }
-  };
+  }
+
+  function releaseOperation(entry, discard = false) {
+    entry.operation?.release();
+    entry.operation = null;
+    entry.busy = false;
+    if (discard || entry.releaseWhenIdle || typeof entry.key !== "string") {
+      entry.client.close();
+      forgetSessionClient(entry);
+    }
+  }
+
   const withNativeThreadActivity = (sessions) => (Array.isArray(sessions) ? sessions : []).map((session) => {
     const threadId = String(session?.sessionRef?.nativeSessionId || "");
     if (!nativeActiveThreads.has(threadId)) return session;
@@ -355,7 +407,8 @@ export function createCodexBackend({
       error.nativeActivity = "not_started";
       throw error;
     }
-    const client = createClient({});
+    const entry = acquireSessionClient(String(sessionRef?.nativeSessionId || "").trim(), cwd);
+    const { client } = entry;
     const state = {
       client,
       emit,
@@ -408,6 +461,7 @@ export function createCodexBackend({
         return;
       }
       if (!codexTurnEventMatches(params, { threadId: state.threadId, turnId: state.turnId })) return;
+      entry.operation?.observeNotification(method, params);
       if (method.startsWith("item/")) state.hasCurrentTurnItem = true;
       if (method === "thread/tokenUsage/updated") {
         const tokenUsage = params?.tokenUsage;
@@ -516,11 +570,6 @@ export function createCodexBackend({
         } : {}),
       });
     };
-    openTurnClientCount += 1;
-    const removeNativeStatusListener = client.addNotificationListener((method, params) => {
-      observeNativeThreadStatus(method, params);
-      void observeChildren(method, params).catch(() => {});
-    });
     const removeNotificationListener = client.addNotificationListener(applyNotification);
     const removeServerRequestHandler = client.addServerRequestHandler((request) => {
       if (request?.method === "item/tool/requestUserInput") {
@@ -590,11 +639,13 @@ export function createCodexBackend({
         announceAction(requestId, action);
       });
     });
+    let discardClient = false;
     try {
       const completion = client.waitForTurnCompletion();
       const started = await startCodexTurn({
         client,
         clientName,
+        initialize: !entry.initialized,
         threadId: state.threadId,
         input,
         cwd,
@@ -607,9 +658,21 @@ export function createCodexBackend({
         developerInstructions,
         trustedInstructions,
         onBeforeTurnStart: () => { state.turnStartRequested = true; },
-        onThreadResolved: sessionRef ? undefined : async ({ threadId }) => {
+        onThreadResolved: async ({ threadId }) => {
           state.threadId = threadId;
-          await resolveSession({ backendId: "codex", nativeSessionId: threadId });
+          entry.initialized = true;
+          if (!sessionRef) {
+            await resolveSession({ backendId: "codex", nativeSessionId: threadId });
+            if (closed || entry.disconnected || sessionClients.get(entry.key) !== entry) {
+              throw new Error("Codex session connection closed during resolution");
+            }
+            if (sessionClients.has(threadId) && sessionClients.get(threadId) !== entry) {
+              throw new Error("Codex session already has a connection");
+            }
+            sessionClients.delete(entry.key);
+            entry.key = threadId;
+            sessionClients.set(threadId, entry);
+          }
         },
       });
       state.threadId = started.threadId;
@@ -650,6 +713,7 @@ export function createCodexBackend({
       }
       return { outcome: "completed" };
     } catch (error) {
+      discardClient = error?.nativeActivity !== "stopped";
       if (!state.turnStartRequested && error && typeof error === "object" && !error.nativeActivity) {
         error.nativeActivity = "not_started";
       }
@@ -666,26 +730,34 @@ export function createCodexBackend({
           : { decision: "decline" });
       }
       state.actionById.clear();
-      removeNativeStatusListener();
       removeNotificationListener();
       removeServerRequestHandler();
-      client.close();
-      releaseTurnClient();
+      releaseOperation(entry, discardClient);
       activeRuns.delete(runId);
     }
   }
 
-  async function compactSession({ sessionRef }) {
+  async function compactSession({ sessionRef, cwd = "" }) {
     const threadId = String(sessionRef?.nativeSessionId || "").trim();
-    const client = createClient({});
+    const entry = acquireSessionClient(threadId, cwd);
+    const { client } = entry;
+    let failed = false;
     let method = "thread/compact/start";
     let sawActivity = false;
+    let compactTurnId = "";
     let resolveCompletion;
     const completion = new Promise((resolve) => { resolveCompletion = resolve; });
+    entry.onClose = resolveCompletion;
     let timer = null;
     const removeListener = client.addNotificationListener((notificationMethod, params) => {
       const eventThreadId = getCodexTurnEventIdentity(params).threadId;
       if (eventThreadId && eventThreadId !== threadId) return;
+      if (notificationMethod === "item/started" && isCompactItem(params?.item)) {
+        compactTurnId = getCodexTurnEventIdentity(params).turnId;
+      }
+      if (compactTurnId && codexTurnEventMatches(params, { threadId, turnId: compactTurnId })) {
+        entry.operation?.observeNotification(notificationMethod, params);
+      }
       if (notificationMethod === "thread/compacted") return resolveCompletion();
       if (notificationMethod === "thread/status/changed") {
         const status = codexThreadLiveStatus(params);
@@ -701,7 +773,10 @@ export function createCodexBackend({
     });
     let compactStarted = false;
     try {
-      await initializeCodexClient(client, `${clientName}-compact`);
+      if (!entry.initialized) {
+        await initializeCodexClient(client, `${clientName}-compact`);
+        entry.initialized = true;
+      }
       await client.request("thread/read", { threadId, includeTurns: false }, 30000)
         .catch(() => client.request("thread/resume", { threadId }, 30000));
       await client.request("thread/resume", { threadId }, 30000);
@@ -723,14 +798,17 @@ export function createCodexBackend({
         }),
       ]);
       if (timedOut) throw new Error("Codex compact completion timed out");
+      if (entry.disconnected) throw new Error("Codex compact connection closed");
       return { sessionRef, method, accepted: true };
     } catch (error) {
+      failed = true;
       if (error && typeof error === "object") error.nativeActivity = compactStarted ? "unknown" : "not_started";
       throw error;
     } finally {
       if (timer) clearTimeout(timer);
+      entry.onClose = null;
       removeListener();
-      client.close();
+      releaseOperation(entry, failed);
     }
   }
 
@@ -870,8 +948,28 @@ export function createCodexBackend({
         client.close();
       }
     },
+    releaseSession({ sessionRef }) {
+      const entry = sessionClients.get(sessionRef?.nativeSessionId);
+      if (!entry) return;
+      entry.client.close(1000, "session released");
+      forgetSessionClient(entry);
+    },
+    releaseWorkspaceSessions({ canonicalRoot }) {
+      for (const entry of sessionClients.values()) {
+        if (entry.cwd !== canonicalRoot && !entry.cwd?.startsWith(`${canonicalRoot}/`)) continue;
+        if (entry.busy) entry.releaseWhenIdle = true;
+        else {
+          entry.client.close(1000, "workspace released");
+          forgetSessionClient(entry);
+        }
+      }
+    },
     async close() {
-      for (const state of activeRuns.values()) state.client.close(1001, "backend closed");
+      closed = true;
+      for (const entry of sessionClients.values()) {
+        entry.client.close(1001, "backend closed");
+        forgetSessionClient(entry);
+      }
       activeRuns.clear();
     },
   };

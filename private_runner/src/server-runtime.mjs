@@ -1600,7 +1600,7 @@ const agentRuntime = createPrivateRunnerAgentRuntime({
     getModelInfo: getAgentModelInfo, setModelInfo: setAgentModelInfo,
     listWorkspaces: listAgentWorkspaces, approveWorkspace: approveAgentWorkspace, revokeWorkspace: revokeAgentWorkspace, listRegisteredDirectories: pushDeviceStore.listDirectories,
   },
-  createCodexClient: ({ signal }) => createCodexRpcClient({ signal }), normalizeSessionId: normalizeLlmExecutionSessionId,
+  createCodexClient: (options) => createCodexRpcClient(options), normalizeSessionId: normalizeLlmExecutionSessionId,
   listCodexModels: RUNNER_MOCK ? async () => [{ modelId: "gpt-5.6-sol", label: "Mock Codex", effortOptions: ["low", "medium", "high", "xhigh", "max", "ultra"] }] : undefined,
   findSession: findCliSessionIndexEntryBySessionId, resolveSessionDirectory: resolveCliSessionEntryExecutionCwd,
   selectCachedSession: selectCliSessionIndexEntryBySessionId,
@@ -5068,19 +5068,48 @@ function createCodexRpcClient({
   upstreamToken = CODEX_WS_PROXY_UPSTREAM_TOKEN,
   authRefreshHandler,
   bypassAuthGate = false,
+  sessionScoped = false,
+  onClose,
 } = {}) {
-  const authLease = bypassAuthGate ? null : codexAuthService.acquireLease();
-  const usageAccount = bypassAuthGate ? null : captureCodexUsageAccount();
+  const authLease = bypassAuthGate || sessionScoped ? null : codexAuthService.acquireLease();
+  const usageAccount = bypassAuthGate || sessionScoped ? null : captureCodexUsageAccount();
+  let releaseOperation;
   try {
     const client = createCodexAppServerClient({
       signal,
       upstreamUrl,
       upstreamToken,
       authRefreshHandler: authRefreshHandler || ((request) => codexAuthRuntime.handleRefresh(request)),
-      onClose: () => authLease?.(),
+      onClose: () => { authLease?.(); releaseOperation?.(); onClose?.(); },
       turnCompletionTimeoutMs: NEAR_UNLIMITED_TIMEOUT_MS,
     });
     if (usageAccount) client.addNotificationListener((method, params) => observeCodexUsageNotification(usageAccount, method, params));
+    if (sessionScoped) client.acquireOperation = () => {
+      if (releaseOperation) throw new Error("Codex client already has an active operation");
+      const releaseLease = codexAuthService.acquireLease();
+      try {
+        const account = captureCodexUsageAccount();
+        const removeListener = client.addNotificationListener((method, params) => {
+          if (method === "account/rateLimits/updated") observeCodexUsageNotification(account, method, params);
+        });
+        const release = () => {
+          if (releaseOperation !== release) return;
+          releaseOperation = null;
+          removeListener();
+          releaseLease();
+        };
+        releaseOperation = release;
+        return {
+          release,
+          observeNotification(method, params) {
+            if (releaseOperation === release) observeCodexUsageNotification(account, method, params);
+          },
+        };
+      } catch (error) {
+        releaseLease();
+        throw error;
+      }
+    };
     return client;
   } catch (error) {
     authLease?.();

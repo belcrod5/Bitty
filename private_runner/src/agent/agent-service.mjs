@@ -1099,6 +1099,7 @@ export function createAgentService({
       clearSettings: targetMode === "raw",
     });
     if (handedOff?.status === "busy") throw agentError("session_busy", "session has an active or recovering turn");
+    if (targetMode === "raw") await backend.releaseSession?.({ sessionRef });
     return { sessionRef, canonicalCwd, mode: handedOff.mode };
   }
 
@@ -1109,6 +1110,7 @@ export function createAgentService({
       (run.cwd === root || run.cwd.startsWith(`${root}/`))
     ));
     await Promise.all(candidates.map((run) => interrupt(run.runId, { subjectId }).catch(() => {})));
+    await Promise.all(Array.from(registry.values(), (backend) => backend.releaseWorkspaceSessions?.({ canonicalRoot: root })));
   }
 
   async function executeCompactSession(sessionRef, runId) {
@@ -1132,7 +1134,8 @@ export function createAgentService({
       return { runId, lease: acquired.lease };
     });
     try {
-      const result = await backend.compactSession({ sessionRef, runId: admitted.runId });
+      const cwd = (await sessionStore.getBinding(sessionRef))?.canonicalCwd || "";
+      const result = await backend.compactSession({ sessionRef, runId: admitted.runId, cwd });
       await sessionStore.settle(sessionRef, admitted.lease.generation, "released");
       return result;
     } catch (error) {

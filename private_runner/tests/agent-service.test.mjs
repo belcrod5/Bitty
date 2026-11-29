@@ -2506,7 +2506,9 @@ test("raw handoff clears stored neutral settings so newer native metadata wins",
   const sessionRef = { backendId: "test", nativeSessionId: "session-raw" };
   await sessions.bind(sessionRef, "/workspace", "neutral");
   await sessions.setSettings(sessionRef, { modelId: "stored-old", reasoningEffort: "high" });
+  const released = [];
   const backend = {
+    releaseSession: async ({ sessionRef }) => released.push(sessionRef),
     backendId: "test",
     defaultDiscoveredSessionMode: "raw",
     getStatus: async () => ({
@@ -2527,6 +2529,7 @@ test("raw handoff clears stored neutral settings so newer native metadata wins",
   });
 
   assert.equal((await service.handoffSession({ sessionRef, targetMode: "raw" })).mode, "raw");
+  assert.deepEqual(released, [sessionRef]);
   assert.equal((await sessions.getBinding(sessionRef)).modelId, undefined);
   assert.deepEqual(await service.listSessions({ backendId: "test", cwd: "/workspace" }), {
     sessions: [{ sessionRef, modelId: "native-new", reasoningEffort: "low" }],
@@ -2553,7 +2556,8 @@ test("compact uses the Backend operation under the neutral session lease", async
       capabilities: { ...status().capabilities, operations: { compact: true } },
     }),
     resolveSessionCwd: async () => "/workspace",
-    async compactSession({ sessionRef: received }) {
+    async compactSession({ sessionRef: received, cwd }) {
+      assert.equal(cwd, "/workspace");
       compactCalls += 1;
       return { sessionRef: received, method: "thread/compact/start", accepted: true };
     },
@@ -2801,4 +2805,20 @@ test("parent-filtered detail reads each child's own workspace state in single an
     assert.equal(result.sessions[0].canonicalCwd, "/isolated-child");
   }
   assert.deepEqual(readCwds, ["/isolated-child", "/isolated-child"]);
+});
+
+
+test("workspace cancellation releases idle managed sessions on every backend", async () => {
+  const released = [];
+  const backends = ["codex", "claude"].map((backendId) => ({
+    backendId,
+    releaseWorkspaceSessions: async (options) => released.push({ backendId, ...options }),
+  }));
+  const service = createAgentService({ backends, operationStore: operationStore(), sessionStore: sessionStore(),
+    resolveCanonicalCwd: async (cwd) => cwd });
+  await service.cancelRunsInWorkspace({ subjectId: "user-1", canonicalRoot: "/workspace" });
+  assert.deepEqual(released, [
+    { backendId: "codex", canonicalRoot: "/workspace" },
+    { backendId: "claude", canonicalRoot: "/workspace" },
+  ]);
 });
