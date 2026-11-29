@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
-import { randomUUID } from "node:crypto";
+import { createHash, webcrypto, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { createBrowserControlExtension } from "../src/browser-control-extension.mjs";
 import { prepareBrowserControl } from "../src/browser-control-cdp.mjs";
@@ -73,11 +73,11 @@ async function background(t, overrides = {}) {
   const messages = [], calls = [], listeners = {}, timers = new Set();
   const signal = (key) => ({ addListener: (fn) => { listeners[key] = fn; } });
   const chrome = { runtime: { connectNative: () => ({ postMessage: (message) => messages.push(message), onMessage: signal("message"), onDisconnect: signal("disconnect") }), onStartup: signal("startup"), onInstalled: signal("installed") },
-    debugger: { getTargets: async () => [{ id: "PAGE", tabId: 1, type: "page", url: origin + "/private?SECRET", title: "PRIVATE" }],
+    debugger: { getTargets: async () => overrides.targets || [{ id: "PAGE", tabId: 1, type: "page", url: origin + "/private?SECRET", title: "PRIVATE" }],
       attach: async (...args) => { calls.push(["attach", ...args]); return overrides.attach?.(...args); },
       detach: async (...args) => { calls.push(["detach", ...args]); return overrides.detach?.(...args); },
       sendCommand: async (source, method, params) => { calls.push([method, source, params]); return await overrides.command?.(source, method, params) || {}; }, onEvent: signal("event"), onDetach: signal("detached") } };
-  vm.runInNewContext(await readFile(new URL("../browser-extension/background.js", import.meta.url), "utf8"), { chrome, URL,
+  vm.runInNewContext(await readFile(new URL("../browser-extension/background.js", import.meta.url), "utf8"), { chrome, URL, crypto: webcrypto, TextEncoder,
     setTimeout: (fn, ms) => { const timer = setTimeout(fn, Math.min(ms, 20)); timers.add(timer); return timer; }, clearTimeout });
   t.after(() => { for (const timer of timers) clearTimeout(timer); });
   const receive = async (message) => { listeners.message(message); await tick(); };
@@ -144,4 +144,47 @@ test("a stalled iframe command never blocks page metrics, render ACKs or input",
   await f.cdp(run, "Input.dispatchMouseEvent", { type: "mouseMoved", x: 20, y: 30 });
   for (const method of ["Page.getLayoutMetrics", "Page.screencastFrameAck", "Input.dispatchMouseEvent"]) assert.ok(f.calls.some(([called]) => called === method));
   stalled.resolve(); await f.receive({ type: "detach", controlId: run });
+});
+
+test("URL fingerprint discovery selects only the exact observed URL, preserves duplicates and never returns page metadata", async (t) => {
+  const targets = [
+    { id: "ORIGINAL", tabId: 1, type: "page", url: origin + "/account?PRIVATE=1" },
+    { id: "OTHER", tabId: 2, type: "page", url: origin + "/account?PRIVATE=2" },
+    { id: "ELSEWHERE", tabId: 3, type: "page", url: "https://other.example/account?PRIVATE=1" },
+  ];
+  const f = await background(t, { targets });
+  const urlHash = createHash("sha256").update(targets[0].url).digest("hex");
+  const discover = async (hash = urlHash) => {
+    const id = randomUUID();
+    await f.receive({ type: "discover", id, origin, urlHash: hash });
+    const deadline = Date.now() + 1000;
+    while (!f.messages.some((message) => message.id === id)) {
+      assert.ok(Date.now() < deadline, "URL discovery reply timed out");
+      await tick();
+    }
+    return JSON.parse(JSON.stringify(f.messages.find((message) => message.id === id)));
+  };
+  let reply = await discover();
+  assert.equal(reply.urlHash, urlHash);
+  assert.deepEqual(reply.targets, [{ targetId: "ORIGINAL", tabId: 1, origin }]);
+  targets.push({ ...targets[0], id: "DUPLICATE", tabId: 4 });
+  reply = await discover();
+  assert.deepEqual(reply.targets.map((entry) => entry.targetId), ["ORIGINAL", "DUPLICATE"]);
+  assert.deepEqual((await discover("0".repeat(64))).targets, []);
+  assert.equal(JSON.stringify(f.messages).includes("PRIVATE"), false);
+  assert.deepEqual(f.calls, [], "discovery never attaches or reads page contents");
+});
+
+test("broker requires proof that the extension applied the exact URL filter", async (t) => {
+  const f = broker(t), urlHash = "a".repeat(64);
+  const pending = f.extension.discover("owner", origin, urlHash);
+  assert.equal(f.sent.at(-1).urlHash, urlHash);
+  f.answer(f.sent.at(-1), { targets: [{ targetId: "PAGE", tabId: 1, origin, url: "PRIVATE" }], urlHash });
+  assert.deepEqual(await pending, { browserId: (await pending).browserId, targets: [{ targetId: "PAGE", tabId: 1, origin }], urlHash });
+  for (const echo of [undefined, "b".repeat(64)]) {
+    const stale = f.extension.discover("owner", origin, urlHash);
+    f.answer(f.sent.at(-1), { targets: [{ targetId: "PAGE", tabId: 1, origin }], urlHash: echo });
+    await assert.rejects(stale, { code: "browser_extension_update_required" });
+  }
+  await assert.rejects(f.extension.discover("owner", origin, "invalid"));
 });

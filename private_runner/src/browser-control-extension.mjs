@@ -36,16 +36,18 @@ export function createBrowserControlExtension({ sendMessage, timeoutMs = 5000 } 
     for (const control of [...controls.values()]) if (control.client === client) control.socket.terminate();
   }
   const service = {
-    async discover(subjectId, origin) {
+    async discover(subjectId, origin, urlHash = null) {
       let url; try { url = new URL(origin); } catch { throw fail(); }
       if (!["http:", "https:"].includes(url.protocol) || url.origin !== origin) throw fail();
-      const client = clientFor(subjectId), reply = await request(client, { type: "discover", origin });
+      if (urlHash !== null && (typeof urlHash !== "string" || !/^[a-f0-9]{64}$/.test(urlHash))) throw fail();
+      const client = clientFor(subjectId), reply = await request(client, { type: "discover", origin, ...(urlHash ? { urlHash } : {}) });
+      if (urlHash && reply.urlHash !== urlHash) throw fail("browser_extension_update_required");
       if (!Array.isArray(reply.targets) || reply.targets.length > 100) throw fail();
       const targets = reply.targets.map((entry) => {
         if (typeof entry?.targetId !== "string" || !targetId.test(entry.targetId) || !Number.isSafeInteger(entry.tabId) || entry.tabId < 1 || entry.origin !== origin) throw fail();
         return { targetId: entry.targetId, tabId: entry.tabId, origin };
       });
-      return { browserId: client.id, targets };
+      return { browserId: client.id, targets, ...(urlHash ? { urlHash } : {}) };
     },
     open(subjectId, target) {
       const client = clientFor(subjectId, target.browserId), id = randomUUID();

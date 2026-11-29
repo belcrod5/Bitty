@@ -67,3 +67,76 @@ test("handoff target authorization uses existing session identity and approved c
   allowed = false;
   await assert.rejects(service.validateAppControlTarget(target, { subjectId: "owner" }), { code: "turn_rejected" });
 });
+
+for (const state of ["foreground", "background", "offline"]) {
+  test(`queued turns reserve caller context and activate in FIFO order (${state})`, { timeout: 5000 }, async (t) => {
+    const sent = [], ws = {}, observed = [], accepted = [];
+    const control = createAppControlService({ sendEnvelope: (_ws, message) => sent.push(message) });
+    t.after(() => control.close());
+    const auth = { local: false, ownerSubjectId: "owner", sessionId: "phone-auth" };
+    control.handleMessage(ws, { channel: "control", op: "app.control.register", payload: { version: 1, clientInstanceId: "phone" } }, auth);
+    const { connectionGeneration } = sent.at(-1).payload;
+    const snapshot = (foreground = true) => control.handleMessage(ws, { channel: "control", op: "app.control.update", payload: {
+      connectionGeneration, foreground,
+      surfaces: [{ surfaceId: "source", generation: 8, target, desired: "stopped", observed: "stopped" }],
+      chats: [{ chatId: "chat", generation: 1, target }],
+    } });
+    snapshot();
+    const origin = { clientInstanceId: "phone", connectionGeneration, surfaceId: "source", ownerGeneration: 8, target, chatId: "chat", chatGeneration: 1 };
+    const contextId = (value) => value.instruction.match(/ctx_[a-f0-9-]+/)[0];
+    const prior = control.acceptTurn(ws, origin, { subjectId: "owner", callerOperationId: "prior", target });
+    let releaseCompact, releaseFirst, releaseSecond;
+    const compactGate = new Promise((resolve) => { releaseCompact = resolve; });
+    const firstGate = new Promise((resolve) => { releaseFirst = resolve; });
+    const secondGate = new Promise((resolve) => { releaseSecond = resolve; });
+    t.after(() => { releaseCompact(); releaseFirst(); releaseSecond(); });
+    const store = sessionStore(); await store.bind(target.sessionRef, target.cwd, "neutral");
+    const backend = { backendId: "codex", getStatus: async () => ({ ...status(), capabilities: { operations: { compact: true } } }),
+      resolveSessionCwd: async () => target.cwd,
+      compactSession: async () => { await compactGate; return { sessionRef: target.sessionRef, accepted: true }; },
+      async startTurn(request) {
+        const id = request.trustedInstructions.match(/ctx_[a-f0-9-]+/)?.[0];
+        observed.push({ operation: request.clientOperationId, context: id });
+        request.emit("turn.started", {});
+        await (request.clientOperationId === "first" ? firstGate : secondGate);
+        return { outcome: "completed" };
+      }, interrupt: async () => {},
+    };
+    const service = createAgentService({ backends: [backend], operationStore: operationStore(), sessionStore: store,
+      resolveCanonicalCwd: async (cwd) => cwd, workspaceAdmission: { assertAllowed: async (_subject, cwd) => cwd }, compactLeasePollMs: 1 });
+    const context = { subjectId: "owner", acceptAppControl: (options) => {
+      const value = control.acceptTurn(ws, origin, options); accepted.push(value); return value;
+    } };
+    const request = (clientOperationId) => ({ backendId: "codex", sessionRef: target.sessionRef, cwd: target.cwd,
+      clientOperationId, input: { blocks: [{ type: "text", text: "show panel" }] } });
+    const compact = service.compactSession({ sessionRef: target.sessionRef });
+    while (!(await store.getMode(target.sessionRef)).lease) await new Promise((resolve) => setImmediate(resolve));
+    const first = await service.startTurn(request("first"), context);
+    const second = await service.startTurn(request("second"), context);
+    const cancelled = await service.startTurn(request("cancelled"), context);
+    const replay = await service.startTurn(request("first"), context);
+    assert.equal(replay.runId, first.runId); assert.equal(accepted.length, 3);
+    snapshot(); // Ordinary app snapshots must not invalidate reserved contexts.
+    assert.equal(control.getContext("owner", contextId(prior)).status, "ready");
+    for (const value of accepted) assert.throws(() => control.resolveBrowserContext("owner", contextId(value)), { code: "context_expired" });
+    if (state === "background") snapshot(false);
+    if (state === "offline") control.disconnect(ws);
+    await service.interrupt(cancelled.runId, { subjectId: "owner" });
+    assert.equal((await cancelled.completion).outcome, "interrupted");
+    releaseCompact(); await compact;
+    while (observed.length < 1) await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(observed[0].context, contextId(accepted[0]));
+    assert.deepEqual(control.resolveBrowserContext("owner", observed[0].context).origin.target, target);
+    assert.throws(() => control.resolveBrowserContext("other", observed[0].context), { code: "context_expired" });
+    assert.throws(() => control.resolveBrowserContext("owner", contextId(prior)), { code: "context_expired" });
+    assert.throws(() => control.resolveBrowserContext("owner", contextId(accepted[1])), { code: "context_expired" });
+    releaseFirst(); await first.completion;
+    while (observed.length < 2) await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(observed[1].context, contextId(accepted[1]));
+    assert.equal(control.resolveBrowserContext("owner", observed[1].context).deviceSessionId, "phone-auth");
+    accepted[2].activate(); // Even offline cancellation cannot be reactivated.
+    assert.throws(() => control.resolveBrowserContext("owner", contextId(accepted[2])), { code: "context_expired" });
+    releaseSecond(); await second.completion;
+    assert.deepEqual(observed.map((entry) => entry.operation), ["first", "second"]);
+  });
+}

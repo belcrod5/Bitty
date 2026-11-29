@@ -5,7 +5,7 @@ import { prepareBrowserControl, validBrowserControlInput, validateBrowserControl
 const failure = (code) => Object.assign(new Error(code), { code });
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const terminal = new Set(["completed", "cancelled", "expired", "invalidated", "failed", "control_status_unknown"]);
-const extensionErrors = new Set(["browser_extension_not_connected", "browser_extension_ambiguous", "browser_extension_connection_changed", "browser_extension_timeout"]);
+const extensionErrors = new Set(["browser_extension_not_connected", "browser_extension_ambiguous", "browser_extension_connection_changed", "browser_extension_timeout", "browser_extension_update_required"]);
 
 export function createBrowserControlService({ appControl, sendEnvelope, extension, prepare = prepareBrowserControl, isSessionActive = () => true, now = Date.now, log } = {}) {
   const entries = new Map(), devices = new Map();
@@ -204,7 +204,7 @@ export function createBrowserControlHttp({ service, extension, json, readJsonBod
     try {
       if (req.method === "GET" && pathname === "/browser-control/targets") {
         const url = new URL(req.url, "http://runner.local");
-        json(res, 200, await extension.discover(subjectId, url.searchParams.get("origin")));
+        json(res, 200, await extension.discover(subjectId, url.searchParams.get("origin"), url.searchParams.get("urlHash")));
       }
       else if (req.method === "POST" && pathname === "/browser-control/requests") json(res, 200, await service.request(subjectId, await readJsonBody(req, 8192)));
       else if (req.method === "POST" && /^\/browser-control\/requests\/[a-f0-9-]{36}\/cancel$/.test(pathname)) {

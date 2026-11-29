@@ -47,10 +47,19 @@ async function receive(message) {
   if (message.type === "discover") {
     try {
       if (!uuid.test(message.id) || originOf(message.origin) !== message.origin) return;
-      const targets = (await chrome.debugger.getTargets()).filter((entry) => entry.type === "page" && Number.isSafeInteger(entry.tabId) && entry.tabId > 0 && originOf(entry.url) === message.origin)
-        .map((entry) => ({ targetId: entry.id, tabId: entry.tabId, origin: message.origin }));
+      if (message.urlHash !== undefined && (typeof message.urlHash !== "string" || !/^[a-f0-9]{64}$/.test(message.urlHash))) throw new Error();
+      const matches = (await chrome.debugger.getTargets()).filter((entry) => entry.type === "page" && Number.isSafeInteger(entry.tabId) && entry.tabId > 0 && originOf(entry.url) === message.origin);
+      const targets = [];
+      for (const entry of matches) {
+        if (message.urlHash) {
+          const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(new URL(entry.url).href));
+          const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+          if (hash !== message.urlHash) continue;
+        }
+        targets.push({ targetId: entry.id, tabId: entry.tabId, origin: message.origin });
+      }
       if (targets.length > 100) throw new Error();
-      post({ type: "reply", id: message.id, ok: true, targets });
+      post({ type: "reply", id: message.id, ok: true, targets, ...(message.urlHash ? { urlHash: message.urlHash } : {}) });
     } catch { post({ type: "reply", id: message.id, ok: false }); }
     return;
   }

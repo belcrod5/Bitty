@@ -398,8 +398,11 @@ test("extension discovery HTTP is local-only and returns fixed recovery codes in
   await handler(request, {}, "/browser-control/targets"); assert.equal(calls.length, 0); assert.equal(replies.at(-1).status, 403);
   request[RUNNER_AUTHENTICATION] = { local: true, ownerSubjectId: "owner" };
   await handler(request, {}, "/browser-control/targets");
-  assert.deepEqual(calls, [["owner", "https://example.com"]]);
+  assert.deepEqual(calls, [["owner", "https://example.com", null]]);
   assert.deepEqual(replies.at(-1), { status: 400, body: { status: "browser_extension_not_connected" } });
+  request.url += "&urlHash=" + "a".repeat(64);
+  await handler(request, {}, "/browser-control/targets");
+  assert.deepEqual(calls.at(-1), ["owner", "https://example.com", "a".repeat(64)]);
 });
 
 test("an authenticated user can complete a paused recovery without opening or replaying its browser", async (t) => {
