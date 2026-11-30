@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { NativeModules } from "react-native";
 import { act, renderHook, waitFor } from "@testing-library/react-native";
 import { useChatMediaDraft } from "./useChatMediaDraft";
 import type { MediaSend } from "../../agent/media";
@@ -12,6 +13,7 @@ const mockBackendStatus = jest.fn();
 let mockCount = 0;
 let mockOperation = { status: "unknown", nativeAccepted: false };
 let mockExpired = false;
+let mockCopyFailure = false;
 jest.mock("expo-crypto", () => ({
   CryptoDigestAlgorithm: { SHA256: "SHA256" }, randomUUID: () => `operation-${++mockCount}`,
   digestStringAsync: async (_algorithm: string, text: string) => require("node:crypto").createHash("sha256").update(text).digest("hex"),
@@ -23,7 +25,7 @@ jest.mock("expo-file-system/legacy", () => ({
   writeAsStringAsync: async (uri: string, text: string) => { mockFiles.set(uri, text); },
   readAsStringAsync: async (uri: string) => { if (!mockFiles.has(uri)) throw new Error("missing"); return mockFiles.get(uri); },
   moveAsync: async ({ from, to }: { from: string; to: string }) => { mockFiles.set(to, mockFiles.get(from)!); mockFiles.delete(from); },
-  copyAsync: async ({ from, to }: { from: string; to: string }) => { mockFiles.set(to, mockFiles.get(from)!); },
+  copyAsync: async ({ from, to }: { from: string; to: string }) => { if (mockCopyFailure) throw new Error("copy failed"); mockFiles.set(to, mockFiles.get(from)!); },
   deleteAsync: async (uri: string) => { mockFiles.delete(uri); },
 }));
 jest.mock("../../agent/client", () => ({ getAgentBackendStatus: (...args: unknown[]) => mockBackendStatus(...args) }));
@@ -35,6 +37,8 @@ const paste = { uri: "file:///documents/chat-media-staging/paste", mimeType: "im
 
 beforeEach(() => {
   mockFiles.clear(); mockRemote.clear(); mockCount = 0; mockOperation = { status: "unknown", nativeAccepted: false }; mockExpired = false;
+  mockCopyFailure = false;
+  NativeModules.BittyComposerPaste = { releaseStagedImage: jest.fn() };
   mockFiles.set(paste.uri, "IMAGE-BYTES");
   mockUpload.mockReset().mockResolvedValue({ ...identity, image: descriptor });
   mockBackendStatus.mockReset().mockResolvedValue({ capabilities: { mediaReferences: { version: 1, input: true } } });
@@ -387,5 +391,24 @@ test("voice or programmatic text entered before the first attachment joins the s
   await act(async () => hook.result.current.setText("dictated text"));
   await act(async () => { await hook.result.current.draft.paste(paste); });
   expect(mockRemote.get("voice").text).toBe("dictated text");
+  await hook.unmount();
+});
+
+
+test("mac Application Support staging is acknowledged only after its durable draft copy succeeds", async () => {
+  const nativeImage = { uri: "file:///Application%20Support/Bitty/chat-media-staging/image.png", mimeType: "image/png" };
+  mockFiles.set(nativeImage.uri, "STAGED-IMAGE");
+  const hook = await renderComposer("mac-staging");
+  mockCopyFailure = true;
+  await expect(hook.result.current.draft.paste(nativeImage)).rejects.toThrow("copy failed");
+  expect(NativeModules.BittyComposerPaste.releaseStagedImage).not.toHaveBeenCalled();
+  expect(mockFiles.get(nativeImage.uri)).toBe("STAGED-IMAGE");
+  mockCopyFailure = false;
+  await act(async () => { await hook.result.current.draft.retry(); });
+  expect(NativeModules.BittyComposerPaste.releaseStagedImage).toHaveBeenCalledWith(nativeImage.uri);
+  expect(hook.result.current.draft.images[0].image).toMatchObject({ mediaId: "image1" });
+  // Native release validates its own staging set; JS never deletes an arbitrary
+  // Application Support path simply because it was passed to the composer.
+  expect(mockFiles.get(nativeImage.uri)).toBe("STAGED-IMAGE");
   await hook.unmount();
 });

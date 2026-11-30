@@ -73,3 +73,20 @@ test("an old mac byte-bearing paste event requests an app rebuild instead of ret
   expect(NativeModules.BittyComposerPaste.stageImage).not.toHaveBeenCalled();
   await hook.unmount();
 });
+
+
+test("mac image file pastes use native resizing without rejecting their pre-resize byte count", async () => {
+  (Platform as any).OS = "macos";
+  const normalized = { uri: "file:///staging/resized.png", mimeType: "image/png", size: 1234, width: 4096, height: 3072 };
+  NativeModules.BittyComposerPaste = { stageImage: jest.fn(async () => normalized) };
+  const paste = jest.fn(); const error = jest.fn();
+  const hook = await renderHook(() => useComposerImagePaste(paste, error));
+  const original = "/tmp/大きい画像 # 50%.png";
+  await act(async () => { await hook.result.current.onPaste!({ nativeEvent: { dataTransfer: { files: [
+    { uri: original, mimeType: "image/png", size: 30 * 1024 * 1024 },
+  ] } } }); });
+  expect(NativeModules.BittyComposerPaste.stageImage).toHaveBeenCalledWith(original);
+  expect(paste).toHaveBeenCalledWith(normalized);
+  expect(error).not.toHaveBeenCalled();
+  await hook.unmount();
+});

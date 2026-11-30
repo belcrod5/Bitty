@@ -1,6 +1,6 @@
 #import <React/RCTEventEmitter.h>
 #import <React/UIView+React.h>
-#import <ImageIO/ImageIO.h>
+#import "BittyComposerImage.h"
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import "BittyComposerStaging.h"
@@ -52,47 +52,52 @@ static void composerPaste(UITextView *input, SEL selector, id sender) {
   }
   imagePasteEmitter.activePasteCount += 1;
   UIPasteboard *pasteboard = UIPasteboard.generalPasteboard;
-  NSData *rawData = [pasteboard dataForPasteboardType:@"public.png"];
-  NSString *rawMime = @"image/png";
-  if (!rawData) { rawData = [pasteboard dataForPasteboardType:@"public.jpeg"]; rawMime = @"image/jpeg"; }
+  NSData *rawData = nil;
+  for (NSString *type in @[@"public.png", @"public.jpeg", @"public.heic", @"public.heif", @"org.webmproject.webp", @"public.tiff"]) {
+    if ([pasteboard.pasteboardTypes containsObject:type]) {
+      rawData = [pasteboard dataForPasteboardType:type];
+      if (rawData.length) break;
+    }
+  }
+  if (!rawData.length) rawData = nil;
   UIImage *fallback = rawData ? nil : pasteboard.image;
-  // Check the lazy UIImage's dimensions before encoding a clipboard format such
-  // as TIFF; PNG encoding and ImageIO validation run off the UI thread.
   double fallbackWidth = fallback.size.width * fallback.scale;
   double fallbackHeight = fallback.size.height * fallback.scale;
-  BOOL fallbackAllowed = fallback && fallbackWidth > 0 && fallbackHeight > 0
-      && fallbackWidth <= 16384 && fallbackHeight <= 16384 && fallbackWidth * fallbackHeight <= 40000000;
-  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ @autoreleasepool {
     NSMutableDictionary *event = [@{@"inputId": inputId} mutableCopy];
-    NSData *data = rawData ?: (fallbackAllowed ? UIImagePNGRepresentation(fallback) : nil);
-    NSString *mimeType = rawData ? rawMime : @"image/png";
-    CGImageSourceRef source = data && data.length <= 25 * 1024 * 1024
-        ? CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL) : NULL;
-    NSDictionary *properties = source ? CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL)) : nil;
-    if (source) CFRelease(source);
-    NSNumber *width = properties[(NSString *)kCGImagePropertyPixelWidth];
-    NSNumber *height = properties[(NSString *)kCGImagePropertyPixelHeight];
-    double pixelWidth = rawData ? width.doubleValue : fallbackWidth;
-    double pixelHeight = rawData ? height.doubleValue : fallbackHeight;
-    if (pixelWidth > 16384 || pixelHeight > 16384) {
-      event[@"error"] = [NSString stringWithFormat:@"画像の縦横は16384px以下にしてください（現在 %.0f×%.0fpx）。", pixelWidth, pixelHeight];
-    } else if (pixelWidth * pixelHeight > 40000000) {
-      event[@"error"] = [NSString stringWithFormat:@"画像は4000万画素以下にしてください（現在 %.0f×%.0fpx）。", pixelWidth, pixelHeight];
-    } else if (data.length > 25 * 1024 * 1024) {
-      event[@"error"] = [NSString stringWithFormat:@"画像は25MB以下にしてください（現在 %.1fMB）。", data.length / (1024.0 * 1024.0)];
-    } else if (!data.length) {
-      event[@"error"] = @"クリップボードの画像を読み込めませんでした。もう一度コピーしてください。";
-    } else if (!width || !height || width.doubleValue <= 0 || height.doubleValue <= 0) {
-      event[@"error"] = @"画像形式を読み込めませんでした。PNG・JPEG画像をお試しください。";
-    } else {
+    NSString *failure = nil;
+    NSData *data = rawData;
+    if (!data && fallback) {
+      failure = BittyComposerSourceDimensionsError(fallbackWidth, fallbackHeight);
+      if (fallback.images.count > 1) failure = @"複数ページの画像は貼り付けできません。静止画を1枚ずつコピーしてください。";
+      if (!failure) {
+        // UIKit applies UIImage orientation while drawing. Never encode the
+        // full-resolution fallback merely to downsample that encoded image.
+        double ratio = MIN(1, BittyComposerImageEdge / MAX(fallbackWidth, fallbackHeight));
+        CGSize size = CGSizeMake(MAX(1, floor(fallbackWidth * ratio)), MAX(1, floor(fallbackHeight * ratio)));
+        UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+        format.scale = 1;
+        format.opaque = NO;
+        format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
+        UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+          [fallback drawInRect:CGRectMake(0, 0, size.width, size.height)];
+        }];
+        data = UIImagePNGRepresentation(image);
+      }
+    }
+    NSDictionary *normalized = failure ? nil : BittyNormalizeComposerImage(data, &failure);
+    if (!normalized) event[@"error"] = failure;
+    else {
       NSError *error = nil;
       NSURL *directory = stagingDirectory;
       [NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:&error];
       NSURL *file = [directory URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
-      if (!error) [data writeToURL:file options:NSDataWritingAtomic error:&error];
+      NSData *output = normalized[@"data"];
+      if (!error) [output writeToURL:file options:NSDataWritingAtomic error:&error];
       if (error) event[@"error"] = @"画像の一時保存に失敗しました。";
-      else [event addEntriesFromDictionary:@{@"uri": file.absoluteString, @"mimeType": mimeType,
-          @"size": @(data.length), @"width": width, @"height": height}];
+      else [event addEntriesFromDictionary:@{@"uri": file.absoluteString, @"mimeType": normalized[@"mimeType"],
+          @"size": @(output.length), @"width": normalized[@"width"], @"height": normalized[@"height"]}];
     }
     dispatch_async(dispatch_get_main_queue(), ^{
       if (imagePasteEmitter.activePasteCount > 0) imagePasteEmitter.activePasteCount -= 1;
@@ -101,7 +106,7 @@ static void composerPaste(UITextView *input, SEL selector, id sender) {
         [NSFileManager.defaultManager removeItemAtURL:[NSURL URLWithString:event[@"uri"]] error:nil];
       }
     });
-  });
+  } });
 }
 
 @implementation BittyComposerPaste

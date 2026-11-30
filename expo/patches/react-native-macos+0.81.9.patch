@@ -127,9 +127,18 @@ index a5b5a6a..b6c2642 100644
    }
  
 diff --git a/node_modules/react-native-macos/Libraries/Text/TextInput/RCTBaseTextInputView.mm b/node_modules/react-native-macos/Libraries/Text/TextInput/RCTBaseTextInputView.mm
+index cac171e..139ba52 100644
 --- a/node_modules/react-native-macos/Libraries/Text/TextInput/RCTBaseTextInputView.mm
 +++ b/node_modules/react-native-macos/Libraries/Text/TextInput/RCTBaseTextInputView.mm
-@@ -835,12 +835,22 @@
+@@ -25,6 +25,7 @@
+ #import <React/RCTHandledKey.h> // [macOS]
+ #if TARGET_OS_OSX // [macOS
+ #import <React/RCTUISecureTextField.h>
++#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+ #endif // macOS]
+ 
+ /** Native iOS text field bottom keyboard offset amount */
+@@ -835,12 +836,32 @@ - (BOOL)textInputShouldHandleKeyEvent:(NSEvent *)event {
  - (BOOL)textInputShouldHandlePaste:(__unused id)sender
  {
    NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
@@ -140,7 +149,17 @@ diff --git a/node_modules/react-native-macos/Libraries/Text/TextInput/RCTBaseTex
    // If there's a fileType that is of interest, notify JS. Also blocks notifying JS if it's a text paste
    if (_onPaste && fileType != nil && [pastedTypes containsObject:fileType]) {
 -    _onPaste([self dataTransferInfoFromPasteboard:pasteboard]);
-+    if ([self.nativeID hasPrefix:@"bitty-composer-image-paste:"] &&
++    if ([self.nativeID hasPrefix:@"bitty-composer-image-paste:"] && [fileType isEqualToString:NSFilenamesPboardType]) {
++      NSMutableArray *files = [NSMutableArray new];
++      NSArray *paths = [pasteboard propertyListForType:NSFilenamesPboardType];
++      for (NSUInteger i = 0; i < MIN(paths.count, 8); i++) {
++        NSString *path = paths[i];
++        if (![path isKindOfClass:NSString.class]) continue;
++        NSString *type = [UTType typeWithFilenameExtension:path.pathExtension].preferredMIMEType;
++        if ([type hasPrefix:@"image/"]) [files addObject:@{@"type": type, @"uri": path}];
++      }
++      _onPaste(@{@"dataTransfer": @{@"files": files}});
++    } else if ([self.nativeID hasPrefix:@"bitty-composer-image-paste:"] &&
 +        ([fileType isEqualToString:NSPasteboardTypePNG] || [fileType isEqualToString:NSPasteboardTypeTIFF])) {
 +      // Keep uncompressed clipboard pixels out of the JS bridge. Native staging
 +      // checks this change count before reading or decoding the pasted image.
@@ -1980,10 +1999,18 @@ index a14a864..fc0200b 100644
  #endif // macOS]
  
 diff --git a/node_modules/react-native-macos/React/Fabric/Mounting/ComponentViews/TextInput/RCTTextInputComponentView.mm b/node_modules/react-native-macos/React/Fabric/Mounting/ComponentViews/TextInput/RCTTextInputComponentView.mm
-index e725490..64e1a73 100644
+index e725490..6ce44b6 100644
 --- a/node_modules/react-native-macos/React/Fabric/Mounting/ComponentViews/TextInput/RCTTextInputComponentView.mm
 +++ b/node_modules/react-native-macos/React/Fabric/Mounting/ComponentViews/TextInput/RCTTextInputComponentView.mm
-@@ -813,14 +813,24 @@
+@@ -26,6 +26,7 @@
+ #import <React/RCTUtils.h>
+ #if TARGET_OS_OSX // [macOS
+ #import <React/RCTWrappedTextView.h>
++#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+ #import <React/RCTViewKeyboardEvent.h>
+ #endif // macOS]
+ 
+@@ -813,14 +814,32 @@ - (BOOL)textInputShouldHandleKeyEvent:(nonnull NSEvent *)event {
  
  - (BOOL)textInputShouldHandlePaste:(nonnull id<RCTBackedTextInputViewProtocol>)sender {
    NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
@@ -1997,7 +2024,15 @@ index e725490..64e1a73 100644
 -  DataTransfer dataTransfer = [self dataTransferForPasteboard:pasteboard];
 -  textInputEventEmitter.onPaste({.dataTransfer = std::move(dataTransfer)});
 +    DataTransfer dataTransfer{};
-+    if ([self.nativeId hasPrefix:@"bitty-composer-image-paste:"] &&
++    if ([self.nativeId hasPrefix:@"bitty-composer-image-paste:"] && [fileType isEqualToString:NSFilenamesPboardType]) {
++      NSArray *paths = [pasteboard propertyListForType:NSFilenamesPboardType];
++      for (NSUInteger i = 0; i < MIN(paths.count, 8); i++) {
++        NSString *path = paths[i];
++        if (![path isKindOfClass:NSString.class]) continue;
++        NSString *type = [UTType typeWithFilenameExtension:path.pathExtension].preferredMIMEType;
++        if ([type hasPrefix:@"image/"]) dataTransfer.files.push_back({.name = "", .type = type.UTF8String, .uri = path.UTF8String});
++      }
++    } else if ([self.nativeId hasPrefix:@"bitty-composer-image-paste:"] &&
 +        ([fileType isEqualToString:NSPasteboardTypePNG] || [fileType isEqualToString:NSPasteboardTypeTIFF])) {
 +      // Match the Paper editor's small native clipboard handoff.
 +      NSString *type = [fileType isEqualToString:NSPasteboardTypePNG] ? @"image/png" : @"image/tiff";
@@ -2010,7 +2045,7 @@ index e725490..64e1a73 100644
    }
  
    // Only allow pasting text.
-@@ -1372,11 +1382,11 @@ - (void)_setSecureTextEntry:(BOOL)secureTextEntry
+@@ -1372,11 +1391,11 @@ - (void)_setSecureTextEntry:(BOOL)secureTextEntry
    RCTCopyBackedTextInput(_backedTextInputView, backedTextInputView);
  
    // Copy the text field specific properties if we came from a single line input before the switch

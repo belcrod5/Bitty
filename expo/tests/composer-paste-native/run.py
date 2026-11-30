@@ -24,12 +24,30 @@ with tempfile.TemporaryDirectory(prefix='bitty-paste-harness-') as d:
 @property CGSize size;
 @property CGFloat scale;
 @property(nonatomic,strong) NSData *data;
+@property(nonatomic,strong) NSArray<UIImage *> *images;
+- (void)drawInRect:(CGRect)rect;
+@end
+typedef NS_ENUM(NSInteger, UIGraphicsImageRendererFormatRange) { UIGraphicsImageRendererFormatRangeStandard=1 };
+@interface UIGraphicsImageRendererFormat : NSObject
+@property CGFloat scale;
+@property BOOL opaque;
+@property UIGraphicsImageRendererFormatRange preferredRange;
++ (instancetype)defaultFormat;
+@end
+@interface UIGraphicsImageRendererContext : NSObject @end
+@interface UIGraphicsImageRenderer : NSObject
+@property CGSize size;
+@property(nonatomic,strong) UIGraphicsImageRendererFormat *format;
+- (instancetype)initWithSize:(CGSize)size format:(UIGraphicsImageRendererFormat *)format;
+- (UIImage *)imageWithActions:(void (^)(UIGraphicsImageRendererContext *context))actions;
 @end
 NSData *UIImagePNGRepresentation(UIImage *image);
 @interface UIPasteboard : NSObject
 @property BOOL hasImages;
 @property(nonatomic,strong) NSData *data;
 @property(nonatomic,strong) UIImage *image;
+@property(nonatomic,strong) NSString *dataType;
+@property(nonatomic,readonly) NSArray *pasteboardTypes;
 + (instancetype)generalPasteboard;
 - (NSData *)dataForPasteboardType:(NSString *)type;
 @end
@@ -54,12 +72,38 @@ static NSURL *testDirectory;
 - (BOOL)canPerformAction:(SEL)action withSender:(id)sender { return NO; }
 @end
 @implementation RCTUITextView @end
-@implementation UIImage @end
+static CGSize lastEncodedSize;
+static CGSize lastDrawSize;
 static NSUInteger fallbackEncodeCount;
-NSData *UIImagePNGRepresentation(UIImage *image) { fallbackEncodeCount++; return image.data; }
+static NSData *syntheticImage(CGSize size, NSString *type) {
+ CGColorSpaceRef color=CGColorSpaceCreateDeviceRGB();
+ CGContextRef context=CGBitmapContextCreate(NULL,size.width,size.height,8,(NSUInteger)size.width*4,color,kCGImageAlphaPremultipliedLast);
+ CGContextSetRGBFillColor(context,0.5,0.2,0.1,0.5);CGContextFillRect(context,CGRectMake(0,0,size.width,size.height));
+ CGImageRef image=CGBitmapContextCreateImage(context);CGContextRelease(context);CGColorSpaceRelease(color);
+ NSMutableData *data=[NSMutableData new];
+ CGImageDestinationRef destination=CGImageDestinationCreateWithData((__bridge CFMutableDataRef)data,(__bridge CFStringRef)type,1,NULL);
+ CGImageDestinationAddImage(destination,image,NULL);CGImageDestinationFinalize(destination);CFRelease(destination);CGImageRelease(image);return data;
+}
+@implementation UIImage
+- (void)drawInRect:(CGRect)rect { lastDrawSize=rect.size; }
+@end
+@implementation UIGraphicsImageRendererFormat
++ (instancetype)defaultFormat { return [self new]; }
+@end
+@implementation UIGraphicsImageRendererContext @end
+@implementation UIGraphicsImageRenderer
+- (instancetype)initWithSize:(CGSize)size format:(UIGraphicsImageRendererFormat *)format { if((self=[super init])) { self.size=size;self.format=format; }return self; }
+- (UIImage *)imageWithActions:(void (^)(UIGraphicsImageRendererContext *))actions {
+ if(self.format.scale!=1 || self.format.opaque || self.format.preferredRange!=UIGraphicsImageRendererFormatRangeStandard)exit(1);
+ actions([UIGraphicsImageRendererContext new]);
+ UIImage *image=[UIImage new]; image.size=self.size;image.scale=1;image.data=syntheticImage(self.size,@"public.png");return image;
+}
+@end
+NSData *UIImagePNGRepresentation(UIImage *image) { fallbackEncodeCount++;lastEncodedSize=image.size; return image.data; }
 @implementation UIPasteboard
 + (instancetype)generalPasteboard { static UIPasteboard *p; if(!p)p=[UIPasteboard new]; return p; }
-- (NSData *)dataForPasteboardType:(NSString *)type { return [type isEqual:@"public.png"] ? self.data : nil; }
+- (NSArray *)pasteboardTypes { return @[self.dataType ?: @"public.png"]; }
+- (NSData *)dataForPasteboardType:(NSString *)type { return [self.pasteboardTypes containsObject:type] ? self.data : nil; }
 @end
 @implementation RCTEventEmitter
 - (void)sendEventWithName:(NSString *)name body:(id)body { [events addObject:body]; }
@@ -75,7 +119,7 @@ static NSFileManager *testDefault(id cls, SEL selector) { return testFiles; }
  source+='''
 static void check(BOOL condition, NSString *label) { if(!condition){ NSLog(@"FAIL: %@",label); exit(1); } NSLog(@"PASS: %@",label); }
 static void pump(void) { NSDate *until=[NSDate dateWithTimeIntervalSinceNow:0.01]; [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:until]; }
-static void awaitEvents(NSUInteger count) { NSDate *end=[NSDate dateWithTimeIntervalSinceNow:3]; while(events.count<count && [end timeIntervalSinceNow]>0) pump(); check(events.count>=count,@"native worker settles"); }
+static void awaitEvents(NSUInteger count) { NSDate *end=[NSDate dateWithTimeIntervalSinceNow:10]; while(events.count<count && [end timeIntervalSinceNow]>0) pump(); check(events.count>=count,@"native worker settles"); }
 int main(void) { @autoreleasepool {
  events=[NSMutableArray new];
  testDirectory=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
@@ -115,17 +159,30 @@ int main(void) { @autoreleasepool {
  [events removeAllObjects]; board.data=[@"broken image" dataUsingEncoding:NSUTF8StringEncoding];
  [view paste:nil]; awaitEvents(1);
  check([events[0][@"error"] containsString:@"画像形式"] && ![events[0][@"error"] containsString:@"25MB"] && !events[0][@"uri"],@"invalid clipboard bytes report format failure rather than a size violation");
- [events removeAllObjects]; board.data=[NSMutableData dataWithLength:26*1024*1024];
+ [events removeAllObjects]; board.data=[NSMutableData dataWithLength:257*1024*1024];
  [view paste:nil]; awaitEvents(1);
- check([events[0][@"error"] containsString:@"26.0MB"] && !events[0][@"uri"],@"oversized clipboard bytes report measured size before ImageIO decoding");
- [events removeAllObjects]; board.data=nil;
- UIImage *fallback=[UIImage new]; fallback.size=CGSizeMake(7000,6000); fallback.scale=1; fallback.data=png; board.image=fallback;
+ check([events[0][@"error"] containsString:@"257.0MB"] && !events[0][@"uri"],@"source byte safety bound reports measured size before ImageIO decoding");
+ [events removeAllObjects]; board.data=[NSData data];
+ UIImage *fallback=[UIImage new]; fallback.size=CGSizeMake(8000,6000); fallback.scale=1; fallback.data=png; board.image=fallback;
+ [view paste:nil]; awaitEvents(1);event=events[0];
+ check(!event[@"error"] && [event[@"width"] integerValue]==4096 && [event[@"height"] integerValue]==3072 && fallbackEncodeCount==1 && lastEncodedSize.width==4096 && lastEncodedSize.height==3072 && lastDrawSize.width==4096,@"empty encoded representation falls back to bounded drawing before any PNG encoding");
+ [emitter releaseStagedImage:event[@"uri"]];pump();
+ [events removeAllObjects];fallback.size=CGSizeMake(9000,8000);board.data=nil;
+ [view paste:nil];awaitEvents(1);
+ check([events[0][@"error"] containsString:@"6400万画素"] && fallbackEncodeCount==1,@"unsafe UIImage fallback pixel count is rejected before rendering or encoding");
+ [events removeAllObjects]; fallback.size=CGSizeMake(32769,1);
  [view paste:nil]; awaitEvents(1);
- check([events[0][@"error"] containsString:@"4000万画素"] && [events[0][@"error"] containsString:@"7000×6000"] && fallbackEncodeCount==0,@"oversized fallback pixels report actual dimensions without PNG encoding");
- [events removeAllObjects]; fallback.size=CGSizeMake(16385,1);
- [view paste:nil]; awaitEvents(1);
- check([events[0][@"error"] containsString:@"16384px"] && fallbackEncodeCount==0,@"fallback dimension limit is distinct from byte and pixel limits");
- board.image=nil; board.data=png;
+ check([events[0][@"error"] containsString:@"32769×1"] && fallbackEncodeCount==1,@"fallback source dimension safety guard is applied before encoding");
+ [events removeAllObjects];board.dataType=@"public.jpeg";
+ board.data=syntheticImage(CGSizeMake(8000,6000),@"public.jpeg");
+ [view paste:nil];awaitEvents(1);event=events[0];
+ check(!event[@"error"] && [event[@"width"] integerValue]==4096 && [event[@"height"] integerValue]==3072 && [event[@"mimeType"] isEqual:@"image/jpeg"] && fallbackEncodeCount==1,@"48 MP encoded JPEG is downsampled through ImageIO instead of the UIImage fallback");
+ [emitter releaseStagedImage:event[@"uri"]];pump();
+ [events removeAllObjects];board.dataType=@"public.tiff";board.data=syntheticImage(CGSizeMake(32,16),@"public.tiff");
+ [view paste:nil];awaitEvents(1);event=events[0];
+ check(!event[@"error"] && [event[@"width"] integerValue]==32 && [event[@"height"] integerValue]==16 && fallbackEncodeCount==1,@"advertised TIFF representation is normalized before considering an unsafe UIImage fallback");
+ [emitter releaseStagedImage:event[@"uri"]];pump();
+ board.image=nil;board.data=png;board.dataType=@"public.png";
  NSURL *stageDirectory=[testDirectory URLByAppendingPathComponent:@"chat-media-staging"];
  for (NSUInteger i=0;i<40;i++) {
    NSURL *file=[stageDirectory URLByAppendingPathComponent:NSUUID.UUID.UUIDString];

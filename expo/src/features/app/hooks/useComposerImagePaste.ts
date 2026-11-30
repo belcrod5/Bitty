@@ -3,7 +3,6 @@ import { NativeEventEmitter, NativeModules, Platform } from "react-native";
 import * as FileSystem from "expo-file-system/legacy";
 
 export type PastedImage = { uri: string; mimeType: string; size?: number; width?: number; height?: number };
-const MAX_BYTES = 25 * 1024 * 1024;
 
 // Both native editors hand off file references. The macOS paste event contains
 // only a pasteboard change-count marker until native staging completes.
@@ -41,22 +40,16 @@ export function useComposerImagePaste(onPaste?: (image: PastedImage) => void, on
           const image = file as PastedImage & { type?: string };
           const mimeType = image.type || image.mimeType;
           if (!mimeType?.startsWith("image/")) continue;
-          let uri = image.uri;
-          if (uri.startsWith("bitty-clipboard-image:")) {
-            if (!NativeModules.BittyComposerPaste?.stageImage) throw new Error("画像の貼り付けにはアプリの再ビルドが必要です。");
-            const staged: PastedImage = await NativeModules.BittyComposerPaste.stageImage(uri);
-            if (currentId.current !== inputId) {
-              NativeModules.BittyComposerPaste?.releaseStagedImage?.(staged.uri);
-              await FileSystem.deleteAsync(staged.uri, { idempotent: true });
-              return;
-            }
-            callback.current.onPaste?.(staged);
-            continue;
-          }
+          const uri = image.uri;
+          if (!NativeModules.BittyComposerPaste?.stageImage) throw new Error("画像の貼り付けにはアプリの再ビルドが必要です。");
           if (uri.startsWith("data:")) throw new Error("画像の貼り付けにはアプリの再ビルドが必要です。");
-          if ((image.size || 0) > MAX_BYTES) throw new Error("画像は25MB以下にしてください。");
-          if (!uri.startsWith("file://")) uri = `file://${uri}`;
-          if (currentId.current === inputId) callback.current.onPaste?.({ ...image, uri, mimeType });
+          const staged: PastedImage = await NativeModules.BittyComposerPaste.stageImage(uri);
+          if (currentId.current !== inputId) {
+            NativeModules.BittyComposerPaste?.releaseStagedImage?.(staged.uri);
+            await FileSystem.deleteAsync(staged.uri, { idempotent: true });
+            return;
+          }
+          callback.current.onPaste?.(staged);
         } catch (error) {
           callback.current.onError?.(error instanceof Error ? error.message : String(error));
         }

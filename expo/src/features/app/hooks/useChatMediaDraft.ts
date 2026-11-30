@@ -234,8 +234,8 @@ export function useChatMediaDraft(options: MediaConnection & {
       if (entry.sourceUri) {
         const target = await FileSystem.getInfoAsync(entry.uri);
         if (!target.exists) await FileSystem.copyAsync({ from: entry.sourceUri, to: entry.uri });
+        NativeModules.BittyComposerPaste?.releaseStagedImage?.(entry.sourceUri);
         if (entry.sourceUri.startsWith(`${FileSystem.documentDirectory}chat-media-staging/`)) {
-          NativeModules.BittyComposerPaste?.releaseStagedImage?.(entry.sourceUri);
           await FileSystem.deleteAsync(entry.sourceUri, { idempotent: true });
         }
         entry.sourceUri = undefined;
@@ -272,8 +272,8 @@ export function useChatMediaDraft(options: MediaConnection & {
       // crash cannot leave an unrecorded durable original behind.
       await persist(binding);
       await FileSystem.copyAsync({ from: image.uri, to: entry.uri! });
+      NativeModules.BittyComposerPaste?.releaseStagedImage?.(image.uri);
       if (image.uri.startsWith(`${FileSystem.documentDirectory}chat-media-staging/`)) {
-        NativeModules.BittyComposerPaste?.releaseStagedImage?.(image.uri);
         await FileSystem.deleteAsync(image.uri, { idempotent: true });
       }
       entry.sourceUri = undefined;
