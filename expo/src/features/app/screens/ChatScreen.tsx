@@ -3,6 +3,7 @@ import { useRunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketContext
 import { useChatMediaDraft } from "../hooks/useChatMediaDraft";
 import { useChatMediaSnapshot } from "../hooks/useChatMediaSnapshot";
 import { ChatMediaImages } from "../components/ChatMediaImages";
+import { ComposerImageAttachment } from "../components/ComposerImageAttachment";
 import type { PastedImage } from "../hooks/useComposerImagePaste";
 import * as FileSystem from "expo-file-system/legacy";
 import { getCloudflareAccessHeadersForUrl } from "../utils/cloudflareAccessFetch";
@@ -1744,11 +1745,11 @@ export function ChatScreen({
   const composerAttachments = mediaDraft.images.length || mediaDraft.error || mediaDraft.unknown || mediaDraft.pending ? (
     <View style={{ paddingHorizontal: 8, paddingVertical: 6, gap: 4 }}>
       <ScrollView horizontal keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 8 }}>
-        {mediaDraft.images.map((entry, index) => <View key={entry.uploadId} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-          <Text style={{ color: theme.colors.textSecondary }}>{`画像 ${index + 1}${entry.image ? "" : "（未送信）"}`}</Text>
-          <TouchableOpacity accessibilityLabel={`画像 ${index + 1} を取り除く`} disabled={mediaDraft.busy || mediaDraft.unknown || mediaDraft.pending}
-            onPress={() => mediaDraft.remove(entry.uploadId)}><Ionicons name="close-circle" size={20} color={theme.colors.textSecondary} /></TouchableOpacity>
-        </View>)}
+        {mediaDraft.images.map((entry, index) => <ComposerImageAttachment
+          key={JSON.stringify([backendIdForView, selectedSessionIdForView, entry.uploadId])}
+          uri={entry.uri} image={entry.image} identity={mediaDraft.identity} connection={{ runnerUrl, runnerToken }}
+          label={`画像 ${index + 1}`} disabled={mediaDraft.busy || mediaDraft.unknown || mediaDraft.pending}
+          onRemove={() => mediaDraft.remove(entry.uploadId)} />)}
       </ScrollView>
       {mediaDraft.pending ? <Text style={{ color: theme.colors.textSecondary }}>送信を受け付けました。実行を待っています…</Text> : null}
       {mediaDraft.busy ? <Text style={{ color: theme.colors.textSecondary }}>画像をアップロード中…</Text> : null}
