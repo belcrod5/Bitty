@@ -8,6 +8,7 @@ public class BittyBrowserKeyboardModule: Module {
       Events("onInput")
       Prop("focusRevision") { (view: BittyBrowserKeyboardView, revision: String?) in view.nextRevision = revision }
       Prop("kind") { (view: BittyBrowserKeyboardView, kind: String) in view.kind = kind }
+      Prop("foregroundColor") { (view: BittyBrowserKeyboardView, color: UIColor) in view.foregroundColor = color }
       OnViewDidUpdateProps { (view: BittyBrowserKeyboardView) in view.updateFocus() }
     }
   }
@@ -78,14 +79,20 @@ final class BittyBrowserKeyboardView: ExpoView, UITextViewDelegate {
   let onInput = EventDispatcher()
   var nextRevision: String?
   var kind = "text"
+  var foregroundColor = UIColor.systemBlue
+  var readPasteboard = { UIPasteboard.general.itemProviders }
   private var revision: String?
   private var resetting = false
   private let input = BrowserKeyboardTextView()
   private let compositionPreview = BrowserCompositionPreview()
+  private var pendingPaste: UUID?
+  private let pasteButton = UIButton(type: .system)
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
     input.delegate = self
+    input.isUserInteractionEnabled = false
+    input.alpha = 0.01
     input.backgroundColor = .clear
     input.textColor = .clear
     input.tintColor = .clear
@@ -99,6 +106,12 @@ final class BittyBrowserKeyboardView: ExpoView, UITextViewDelegate {
     input.isScrollEnabled = false
     input.accessibilityElementsHidden = true
     input.inputAccessoryView = compositionPreview
+    pasteButton.setTitle("ペースト", for: .normal)
+    pasteButton.titleLabel?.font = .systemFont(ofSize: 14)
+    pasteButton.setTitleColor(.secondaryLabel, for: .disabled)
+    pasteButton.addTarget(self, action: #selector(pasteFromClipboard), for: .touchUpInside)
+    pasteButton.isEnabled = false
+    addSubview(pasteButton)
     input.committed = { [weak self] in self?.sendCommittedText() }
     input.emptyBackspace = { [weak self] in self?.sendKey("Backspace") }
     addSubview(input)
@@ -106,7 +119,8 @@ final class BittyBrowserKeyboardView: ExpoView, UITextViewDelegate {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    input.frame = bounds
+    input.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+    pasteButton.frame = bounds
   }
 
   override func didMoveToWindow() {
@@ -115,6 +129,8 @@ final class BittyBrowserKeyboardView: ExpoView, UITextViewDelegate {
   }
 
   func updateFocus() {
+    pasteButton.setTitleColor(foregroundColor, for: .normal)
+    pasteButton.isEnabled = revision != nil && nextRevision == revision && pendingPaste == nil
     guard nextRevision != revision else { return }
     // Invalidate the token before resigning: UIKit may finalize marked text while losing focus.
     revision = nil
@@ -130,14 +146,50 @@ final class BittyBrowserKeyboardView: ExpoView, UITextViewDelegate {
     }
     input.isSecureTextEntry = kind == "password"
     input.becomeFirstResponder()
+    pasteButton.isEnabled = input.isFirstResponder
   }
 
   private func discard() {
+    pendingPaste = nil
+    pasteButton.isEnabled = false
     resetting = true
     compositionPreview.show(nil)
     input.resignFirstResponder()
     input.text = ""
     resetting = false
+  }
+
+  @objc private func pasteFromClipboard() {
+    guard let revision, nextRevision == revision, input.isFirstResponder, pendingPaste == nil else { return }
+    let pasteID = UUID()
+    pendingPaste = pasteID
+    pasteButton.isEnabled = false
+    let providers = readPasteboard().filter { $0.canLoadObject(ofClass: NSString.self) }
+    guard pendingPaste == pasteID, self.revision == revision, input.isFirstResponder else {
+      if pendingPaste == pasteID { pendingPaste = nil }
+      return
+    }
+    let loading = DispatchGroup()
+    var fragments = [String?](repeating: nil, count: providers.count)
+    for (index, provider) in providers.enumerated() {
+      loading.enter()
+      provider.loadObject(ofClass: NSString.self) { value, _ in
+        DispatchQueue.main.async {
+          fragments[index] = value as? String
+          loading.leave()
+        }
+      }
+    }
+    loading.notify(queue: .main) { [weak self] in
+      guard let self, self.pendingPaste == pasteID else { return }
+      self.pendingPaste = nil
+      guard self.revision == revision, self.input.isFirstResponder else { return }
+      self.pasteButton.isEnabled = true
+      let text = fragments.compactMap { $0 }.joined(separator: "\n")
+      guard !text.isEmpty else { return }
+      self.input.unmarkText()
+      self.input.insertText(text)
+    }
   }
 
   private func sendKey(_ key: String) {

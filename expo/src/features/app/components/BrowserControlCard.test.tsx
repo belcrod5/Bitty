@@ -70,6 +70,13 @@ test("opening is explicit and the native keyboard forwards committed input witho
   expect(view.queryByText("入力")).toBeNull(); expect(view.queryByText("スクロール中")).toBeNull(); expect(view.queryByText("ドラッグ中")).toBeNull();
   await act(async () => f.emitFocus({ editable: true, multiline: false, kind: "text", focusRevision: "focus-1" }));
   const keyboard = view.getByTestId("browser-control-keyboard"); expect(keyboard.props.focusRevision).toBe("focus-1");
+  expect(keyboard.parent?.props.testID).toBe("browser-control-actions");
+  expect(keyboard.props.accessibilityState).toEqual({ disabled: false });
+  expect(StyleSheet.flatten(keyboard.props.style)).toMatchObject({ width: 68, height: 34, paddingVertical: 8, paddingHorizontal: 6 });
+  await act(async () => f.emitFocus({ editable: false, multiline: false, kind: "text", focusRevision: "blurred" }));
+  expect(view.getByTestId("browser-control-keyboard").props.accessibilityState).toEqual({ disabled: true });
+  expect(view.getByTestId("browser-control-keyboard").props.focusRevision).toBeNull();
+  await act(async () => f.emitFocus({ editable: true, multiline: false, kind: "text", focusRevision: "focus-1" }));
   await fireEvent(keyboard, "input", { nativeEvent: { text: "日本語 PRIVATE", focusRevision: "focus-1" } });
   expect(f.controller.input).toHaveBeenCalledWith("one", { type: "text", text: "日本語 PRIVATE", focusRevision: "focus-1" }, 1);
   expect(JSON.stringify(view.toJSON())).not.toContain("日本語 PRIVATE");
@@ -157,10 +164,8 @@ test("ordinary finger motion moves the cursor without pressing a mouse button", 
   expect(f.controller.input.mock.calls).toEqual([["one", { type: "move", x: 0.65, y: 0.6 }, 1]]);
   expect(StyleSheet.flatten(f.view.getByTestId("browser-control-cursor").props.style)).toMatchObject({ left: 130, top: 90 });
   expect(StyleSheet.flatten(f.view.getByLabelText("ブラウザの画面").props.style)).toMatchObject({ width: 200, height: 150, left: 0, top: 0 });
-  expect(StyleSheet.flatten(f.view.getByTestId("browser-control-keyboard").props.style)).toMatchObject({ left: 100, top: 75 });
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 150, 120)]); await f.click(true, 150, 120);
   expect(f.controller.input.mock.calls.slice(-2)).toEqual([["one", { type: "down", x: 0.65, y: 0.6 }, 1], ["one", { type: "up", x: 0.65, y: 0.6 }, 1]]);
-  expect(StyleSheet.flatten(f.view.getByTestId("browser-control-keyboard").props.style)).toMatchObject({ left: 130, top: 90 });
   await f.view.unmount();
 });
 test.each([{ elapsed: 301, distance: 0 }, { elapsed: 100, distance: 50 }])("a later or distant finger movement after a click remains a hover: %j", async ({ elapsed, distance }) => {
