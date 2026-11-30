@@ -8,6 +8,7 @@ const mockFiles = new Map<string, string>();
 const mockRemote = new Map<string, any>();
 const mockUpload = jest.fn();
 const mockRequest = jest.fn();
+const mockBackendStatus = jest.fn();
 let mockCount = 0;
 let mockOperation = { status: "unknown", nativeAccepted: false };
 let mockExpired = false;
@@ -25,17 +26,18 @@ jest.mock("expo-file-system/legacy", () => ({
   copyAsync: async ({ from, to }: { from: string; to: string }) => { mockFiles.set(to, mockFiles.get(from)!); },
   deleteAsync: async (uri: string) => { mockFiles.delete(uri); },
 }));
-jest.mock("../../agent/client", () => ({ getAgentBackendStatus: async () => ({ capabilities: { mediaReferences: { version: 1, input: true } } }) }));
+jest.mock("../../agent/client", () => ({ getAgentBackendStatus: (...args: unknown[]) => mockBackendStatus(...args) }));
 jest.mock("../utils/chatMedia", () => ({ requestChatMedia: (...args: unknown[]) => mockRequest(...args), uploadChatImage: (...args: unknown[]) => mockUpload(...args) }));
 const identity = { storeId: "store", subjectId: "owner" };
 const descriptor = { type: "image", mediaId: "image1", mimeType: "image/png", byteSize: 11, width: 20, height: 10, status: "ready", revision: 1 };
-const manager = {} as RunnerWebSocketManager;
+const manager = { getSnapshot: () => ({ generation: 1, connectionState: "ready" }) } as RunnerWebSocketManager;
 const paste = { uri: "file:///documents/chat-media-staging/paste", mimeType: "image/png" };
 
 beforeEach(() => {
   mockFiles.clear(); mockRemote.clear(); mockCount = 0; mockOperation = { status: "unknown", nativeAccepted: false }; mockExpired = false;
   mockFiles.set(paste.uri, "IMAGE-BYTES");
   mockUpload.mockReset().mockResolvedValue({ ...identity, image: descriptor });
+  mockBackendStatus.mockReset().mockResolvedValue({ capabilities: { mediaReferences: { version: 1, input: true } } });
   mockRequest.mockReset().mockImplementation(async (_connection: unknown, path: string, body?: any) => {
     if (path === "") return { ...identity, maxBytes: 25 * 1024 * 1024, maxImages: 8, supportedMimeTypes: ["image/png"] };
     if (path.startsWith("/operations/")) return mockOperation;
@@ -53,13 +55,14 @@ beforeEach(() => {
   });
 });
 
-async function renderComposer(scope = "session") {
+async function renderComposer(scope = "session", supported = true) {
   const hook = await renderHook(() => {
     const [text, setText] = useState("caption");
     const draft = useChatMediaDraft({ runnerUrl: "https://runner", runnerToken: "token", backendId: "codex", scopeId: scope, text, setText, manager });
     return { draft, text };
   });
-  await waitFor(() => expect(hook.result.current.draft.supported).toBe(true));
+  await waitFor(() => expect(hook.result.current.draft.identity).toEqual(identity));
+  expect(hook.result.current.draft.supported).toBe(supported);
   return hook;
 }
 
@@ -72,6 +75,85 @@ function consume(scope: string) {
   const remote = mockRemote.get(scope);
   mockRemote.set(scope, { ...remote, text: "", mediaIds: [], images: [], revision: remote.revision + 1 });
 }
+
+test("image initialization waits for control.ready and recovers after reconnect without remounting", async () => {
+  let snapshot = { generation: 1, connectionState: "connecting", url: "wss://runner/runner-ws", connectionId: "one" };
+  const listeners = new Set<() => void>();
+  const request = jest.fn(async () => {
+    // Use the real Agent hello client against the same readiness contract as
+    // RunnerWebSocketManager.request, rather than mocking a capability result.
+    if (snapshot.connectionState !== "ready") throw new Error("runner_ws_not_ready");
+    return { channel: "agent", op: "agent.ready", payload: { protocolVersion: 2,
+      backends: [{ backendId: "codex", capabilities: { mediaReferences: { version: 1, input: true } } }] } };
+  });
+  const connection = { getSnapshot: () => snapshot, request,
+    subscribeSnapshot: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+  } as unknown as RunnerWebSocketManager;
+  const transition = async (generation: number, connectionState: string) => act(async () => {
+    snapshot = { ...snapshot, generation, connectionState, connectionId: String(generation) };
+    for (const listener of listeners) listener();
+  });
+  mockBackendStatus.mockImplementation(jest.requireActual("../../agent/client").getAgentBackendStatus);
+  const hook = await renderHook(() => {
+    const [text, setText] = useState("caption");
+    return useChatMediaDraft({ runnerUrl: "https://runner", runnerToken: "token", backendId: "codex", scopeId: "readiness", text, setText, manager: connection });
+  });
+  expect(request).not.toHaveBeenCalled();
+  expect(mockRequest).not.toHaveBeenCalled();
+  await expect(hook.result.current.paste(paste)).rejects.toThrow("接続を確認しています");
+  await transition(1, "handshaking");
+  expect(request).not.toHaveBeenCalled();
+  await transition(1, "ready");
+  await waitFor(() => expect(hook.result.current.supported).toBe(true));
+  expect(request).toHaveBeenCalledTimes(1);
+  await transition(2, "connecting");
+  await expect(hook.result.current.paste(paste)).rejects.toThrow("接続を確認しています");
+  expect(request).toHaveBeenCalledTimes(1);
+  await transition(2, "ready");
+  await waitFor(() => expect(hook.result.current.supported).toBe(true));
+  expect(request).toHaveBeenCalledTimes(2);
+  await act(async () => { await hook.result.current.paste(paste); });
+  expect(hook.result.current.images).toHaveLength(1);
+  await hook.unmount();
+});
+
+test("a retained binding refreshes capabilities instead of retaining an unsupported result", async () => {
+  mockBackendStatus.mockResolvedValueOnce({ capabilities: {} });
+  const first = await renderComposer("capabilities", false);
+  await expect(first.result.current.draft.paste(paste)).rejects.toThrow("この接続先では画像を送信できません");
+  const second = await renderComposer("capabilities");
+  await waitFor(() => expect(first.result.current.draft.supported).toBe(true));
+  await attach(first);
+  expect(second.result.current.draft.images).toHaveLength(1);
+  await first.unmount(); await second.unmount();
+});
+
+test("paste reports initialization in progress separately from unsupported input", async () => {
+  let resolveStatus!: (status: unknown) => void;
+  mockBackendStatus.mockReturnValue(new Promise((resolve) => { resolveStatus = resolve; }));
+  const hook = await renderHook(() => useChatMediaDraft({ runnerUrl: "https://runner", runnerToken: "token",
+    backendId: "codex", scopeId: "loading", text: "", setText: () => {}, manager }));
+  await expect(hook.result.current.paste(paste)).rejects.toThrow("画像を準備しています");
+  await act(async () => { resolveStatus({ capabilities: {} }); });
+  await waitFor(() => expect(hook.result.current.identity).toEqual(identity));
+  await expect(hook.result.current.paste(paste)).rejects.toThrow("この接続先では画像を送信できません");
+  await hook.unmount();
+});
+
+test.each([
+  [404, "Runnerを更新してください"],
+  [401, "接続認証を確認してください"],
+  [403, "接続認証を確認してください"],
+  [503, "画像の準備に失敗しました"],
+])("paste distinguishes HTTP %s initialization failure without exposing internal details", async (status, message) => {
+  mockRequest.mockRejectedValue(Object.assign(new Error("private-server-path-and-secret"), { status }));
+  const hook = await renderHook(() => useChatMediaDraft({ runnerUrl: "https://runner", runnerToken: "token",
+    backendId: "codex", scopeId: `failure-${status}`, text: "", setText: () => {}, manager }));
+  await waitFor(async () => { await expect(hook.result.current.paste(paste)).rejects.toThrow(message); });
+  await expect(hook.result.current.paste(paste)).rejects.not.toThrow("private-server-path-and-secret");
+  expect(mockUpload).not.toHaveBeenCalled();
+  await hook.unmount();
+});
 
 test("durable draft stores local paths and server references, never image bytes", async () => {
   const hook = await renderComposer();

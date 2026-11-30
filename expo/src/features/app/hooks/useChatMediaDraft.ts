@@ -41,17 +41,22 @@ export function useChatMediaDraft(options: MediaConnection & {
   manager?: RunnerWebSocketManager; setManaged?: (backendId: string, scopeId: string, managed: boolean) => void;
 }) {
   const generation = useSyncExternalStore(options.manager?.subscribeSnapshot || (() => () => {}),
-    () => options.manager?.getSnapshot?.().generation || 0);
+    () => {
+      const snapshot = options.manager?.getSnapshot?.();
+      return snapshot?.connectionState === "ready" ? snapshot.generation : null;
+    });
   const latest = useRef(options); latest.current = options;
   const bindingRef = useRef<Binding | null>(null);
+  const initializationError = useRef("");
   const edits = useRef(0);
   const consumerId = useRef(Symbol("composer"));
   const currentBinding = () => {
     const binding = bindingRef.current;
     const current = latest.current;
+    const snapshot = current.manager?.getSnapshot?.();
     return binding && binding.connection.runnerUrl === current.runnerUrl && binding.connection.runnerToken === current.runnerToken
       && binding.backendId === current.backendId && binding.scopeId === current.scopeId
-      && binding.generation === (current.manager?.getSnapshot?.().generation || 0) ? binding : null;
+      && snapshot?.connectionState === "ready" && binding.generation === snapshot.generation ? binding : null;
   };
   const [state, setState] = useState({ images: [] as Attachment[], busy: false, managed: false, supported: false, unknown: false, error: "" });
   const publish = (binding: Binding, extra: Partial<typeof state> = {}) => {
@@ -97,8 +102,9 @@ export function useChatMediaDraft(options: MediaConnection & {
     let cancelled = false;
     const startEdits = edits.current;
     bindingRef.current = null;
+    initializationError.current = "";
     setState({ images: [], busy: false, managed: false, supported: false, unknown: false, error: "" });
-    if (!options.runnerUrl || !options.runnerToken || !options.scopeId || !options.manager) return;
+    if (!options.runnerUrl || !options.runnerToken || !options.scopeId || !options.manager || generation === null) return;
     const connection = { runnerUrl: options.runnerUrl, runnerToken: options.runnerToken };
     void (async () => {
       const [server, status] = await Promise.all([
@@ -141,12 +147,12 @@ export function useChatMediaDraft(options: MediaConnection & {
       const registryKey = mediaScopeKey(server, options.backendId, options.scopeId);
       const binding: Binding = activeBindings.get(registryKey) || { connection, backendId: options.backendId, scopeId: options.scopeId,
         server, directory, file, local, alive: true, queue: Promise.resolve(), ioQueue: Promise.resolve(), stagingQueue: Promise.resolve(), registryKey, generation, consumers: new Map(),
-        legacyRevision: snapshot.legacyDraft?.clientStateRevision,
-        inputSupported: status?.capabilities?.mediaReferences?.version === 1 && status.capabilities.mediaReferences.input === true };
+        legacyRevision: snapshot.legacyDraft?.clientStateRevision, inputSupported: false };
       if (cancelled) return;
       bindingRef.current = binding;
       binding.generation = generation;
       binding.connection = connection;
+      binding.inputSupported = status?.capabilities?.mediaReferences?.version === 1 && status.capabilities.mediaReferences.input === true;
       if (!activeBindings.has(registryKey) && edits.current !== startEdits) binding.local.text = latest.current.text;
       activeBindings.set(registryKey, binding);
       binding.alive = true;
@@ -160,7 +166,17 @@ export function useChatMediaDraft(options: MediaConnection & {
       publish(binding, { error: conflict ? "別の端末で下書きが更新されました。画像付き下書きを再読込してください。" : "" });
       if (binding.local.operationId) void retry(false).catch(() => {});
 
-    })().catch(() => { /* Older Runners keep the existing text-only composer. */ });
+    })().catch((error) => {
+      if (cancelled) return;
+      // Keep text-only compatibility while reporting the actual initialization
+      // failure if the user tries to paste an image.
+      const status = (error as { status?: number }).status;
+      initializationError.current = status === 404
+        ? "接続先のRunnerが画像添付に対応していません。Runnerを更新してください。"
+        : status === 401 || status === 403
+          ? "画像の保存先への接続認証を確認してください。"
+          : "画像の準備に失敗しました。接続を確認してチャットを開き直してください。";
+    });
     return () => {
       cancelled = true;
       const binding = bindingRef.current;
@@ -234,7 +250,12 @@ export function useChatMediaDraft(options: MediaConnection & {
   };
   const paste = useCallback(async (image: PastedImage) => {
     const binding = currentBinding();
-    if (!binding?.inputSupported || binding.local.conflict) throw new Error("この接続先では画像を送信できません。");
+    if (!binding) {
+      if (latest.current.manager?.getSnapshot?.().connectionState !== "ready") throw new Error("接続を確認しています。接続後にもう一度貼り付けてください。");
+      throw new Error(initializationError.current || "画像を準備しています。少し待ってからもう一度貼り付けてください。");
+    }
+    if (binding.local.conflict) throw new Error("別の端末の下書きと競合しています。再読込してください。");
+    if (!binding.inputSupported) throw new Error("この接続先では画像を送信できません。");
     if (binding.local.operationId) throw new Error("前の画像送信の受付状態を確認してください。");
     if (binding.local.attachments.length >= binding.server.maxImages) throw new Error(`画像は${binding.server.maxImages}枚までです。`);
     if (!binding.server.supportedMimeTypes.includes(image.mimeType)) throw new Error("PNG・JPEG・WebP画像を貼り付けてください。");
