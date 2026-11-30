@@ -34,11 +34,42 @@ test("mac native staging that completes after a scope switch is released", async
   NativeModules.BittyComposerPaste = { stageImage: jest.fn(() => new Promise((resolve) => { finish = resolve; })), releaseStagedImage: jest.fn() };
   const paste = jest.fn();
   const hook = await renderHook(({ scope }: { scope: string }) => useComposerImagePaste(paste, undefined, scope), { initialProps: { scope: "one" } });
-  const pending = hook.result.current.onPaste!({ nativeEvent: { dataTransfer: { files: [{ uri: "data:image/png;base64,AAAA", mimeType: "image/png" }] } } });
+  const pending = hook.result.current.onPaste!({ nativeEvent: { dataTransfer: { files: [{ uri: "bitty-clipboard-image:11", mimeType: "image/png" }] } } });
   await hook.rerender({ scope: "two" });
   finish({ uri: "file:///staging", mimeType: "image/png" });
   await act(async () => { await pending; });
   expect(paste).not.toHaveBeenCalled();
   expect(NativeModules.BittyComposerPaste.releaseStagedImage).toHaveBeenCalledWith("file:///staging");
+  await hook.unmount();
+});
+
+
+test("mac clipboard handoff carries only a change-count marker and normalized file reference", async () => {
+  (Platform as any).OS = "macos";
+  const staged = { uri: "file:///staging/normalized.png", mimeType: "image/png", size: 162442, width: 4000, height: 2250 };
+  NativeModules.BittyComposerPaste = { stageImage: jest.fn(async () => staged) };
+  const paste = jest.fn(); const error = jest.fn();
+  const hook = await renderHook(() => useComposerImagePaste(paste, error));
+  expect(hook.result.current.nativeID).toMatch(/^bitty-composer-image-paste:/);
+  await act(async () => { await hook.result.current.onPaste!({ nativeEvent: { dataTransfer: { files: [
+    { uri: "bitty-clipboard-image:12", mimeType: "image/tiff" },
+  ] } } }); });
+  expect(NativeModules.BittyComposerPaste.stageImage).toHaveBeenCalledWith("bitty-clipboard-image:12");
+  expect(paste).toHaveBeenCalledWith(staged);
+  expect(error).not.toHaveBeenCalled();
+  await hook.unmount();
+});
+
+test("an old mac byte-bearing paste event requests an app rebuild instead of retaining image bytes", async () => {
+  (Platform as any).OS = "macos";
+  const paste = jest.fn(); const error = jest.fn();
+  NativeModules.BittyComposerPaste = { stageImage: jest.fn() };
+  const hook = await renderHook(() => useComposerImagePaste(paste, error));
+  await act(async () => { await hook.result.current.onPaste!({ nativeEvent: { dataTransfer: { files: [
+    { uri: "data:image/png;base64,AAAA", mimeType: "image/png" },
+  ] } } }); });
+  expect(error).toHaveBeenCalledWith(expect.stringContaining("再ビルド"));
+  expect(paste).not.toHaveBeenCalled();
+  expect(NativeModules.BittyComposerPaste.stageImage).not.toHaveBeenCalled();
   await hook.unmount();
 });

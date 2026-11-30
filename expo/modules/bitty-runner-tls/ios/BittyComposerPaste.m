@@ -72,10 +72,18 @@ static void composerPaste(UITextView *input, SEL selector, id sender) {
     if (source) CFRelease(source);
     NSNumber *width = properties[(NSString *)kCGImagePropertyPixelWidth];
     NSNumber *height = properties[(NSString *)kCGImagePropertyPixelHeight];
-    if (!data.length || data.length > 25 * 1024 * 1024 || !width || !height
-        || width.doubleValue * height.doubleValue > 40000000
-        || width.doubleValue > 16384 || height.doubleValue > 16384) {
-      event[@"error"] = @"画像は25MB・4000万画素以下にしてください。";
+    double pixelWidth = rawData ? width.doubleValue : fallbackWidth;
+    double pixelHeight = rawData ? height.doubleValue : fallbackHeight;
+    if (pixelWidth > 16384 || pixelHeight > 16384) {
+      event[@"error"] = [NSString stringWithFormat:@"画像の縦横は16384px以下にしてください（現在 %.0f×%.0fpx）。", pixelWidth, pixelHeight];
+    } else if (pixelWidth * pixelHeight > 40000000) {
+      event[@"error"] = [NSString stringWithFormat:@"画像は4000万画素以下にしてください（現在 %.0f×%.0fpx）。", pixelWidth, pixelHeight];
+    } else if (data.length > 25 * 1024 * 1024) {
+      event[@"error"] = [NSString stringWithFormat:@"画像は25MB以下にしてください（現在 %.1fMB）。", data.length / (1024.0 * 1024.0)];
+    } else if (!data.length) {
+      event[@"error"] = @"クリップボードの画像を読み込めませんでした。もう一度コピーしてください。";
+    } else if (!width || !height || width.doubleValue <= 0 || height.doubleValue <= 0) {
+      event[@"error"] = @"画像形式を読み込めませんでした。PNG・JPEG画像をお試しください。";
     } else {
       NSError *error = nil;
       NSURL *directory = stagingDirectory;

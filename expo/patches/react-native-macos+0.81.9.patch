@@ -126,6 +126,33 @@ index a5b5a6a..b6c2642 100644
      return;
    }
  
+diff --git a/node_modules/react-native-macos/Libraries/Text/TextInput/RCTBaseTextInputView.mm b/node_modules/react-native-macos/Libraries/Text/TextInput/RCTBaseTextInputView.mm
+--- a/node_modules/react-native-macos/Libraries/Text/TextInput/RCTBaseTextInputView.mm
++++ b/node_modules/react-native-macos/Libraries/Text/TextInput/RCTBaseTextInputView.mm
+@@ -835,12 +835,22 @@
+ - (BOOL)textInputShouldHandlePaste:(__unused id)sender
+ {
+   NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
++  NSInteger clipboardChangeCount = pasteboard.changeCount;
+   NSPasteboardType fileType = [pasteboard availableTypeFromArray:@[NSFilenamesPboardType, NSPasteboardTypePNG, NSPasteboardTypeTIFF]];
+   NSArray<NSPasteboardType>* pastedTypes = ((RCTUITextView*) self.backedTextInputView).readablePasteboardTypes;
+       
+   // If there's a fileType that is of interest, notify JS. Also blocks notifying JS if it's a text paste
+   if (_onPaste && fileType != nil && [pastedTypes containsObject:fileType]) {
+-    _onPaste([self dataTransferInfoFromPasteboard:pasteboard]);
++    if ([self.nativeID hasPrefix:@"bitty-composer-image-paste:"] &&
++        ([fileType isEqualToString:NSPasteboardTypePNG] || [fileType isEqualToString:NSPasteboardTypeTIFF])) {
++      // Keep uncompressed clipboard pixels out of the JS bridge. Native staging
++      // checks this change count before reading or decoding the pasted image.
++      NSString *type = [fileType isEqualToString:NSPasteboardTypePNG] ? @"image/png" : @"image/tiff";
++      NSString *marker = [NSString stringWithFormat:@"bitty-clipboard-image:%ld", (long)clipboardChangeCount];
++      _onPaste(@{@"dataTransfer": @{@"files": @[@{@"type": type, @"uri": marker}]}});
++    } else {
++      _onPaste([self dataTransferInfoFromPasteboard:pasteboard]);
++    }
+   }
+ 
+   // Only allow pasting text.
 diff --git a/node_modules/react-native-macos/Libraries/Text/TextInput/Singleline/RCTSinglelineTextInputView.mm b/node_modules/react-native-macos/Libraries/Text/TextInput/Singleline/RCTSinglelineTextInputView.mm
 index 9973da7..d19dfa4 100644
 --- a/node_modules/react-native-macos/Libraries/Text/TextInput/Singleline/RCTSinglelineTextInputView.mm
@@ -1956,7 +1983,34 @@ diff --git a/node_modules/react-native-macos/React/Fabric/Mounting/ComponentView
 index e725490..64e1a73 100644
 --- a/node_modules/react-native-macos/React/Fabric/Mounting/ComponentViews/TextInput/RCTTextInputComponentView.mm
 +++ b/node_modules/react-native-macos/React/Fabric/Mounting/ComponentViews/TextInput/RCTTextInputComponentView.mm
-@@ -1372,11 +1372,11 @@ - (void)_setSecureTextEntry:(BOOL)secureTextEntry
+@@ -813,14 +813,24 @@
+ 
+ - (BOOL)textInputShouldHandlePaste:(nonnull id<RCTBackedTextInputViewProtocol>)sender {
+   NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
++  NSInteger clipboardChangeCount = pasteboard.changeCount;
+   NSPasteboardType fileType = [pasteboard availableTypeFromArray:@[NSFilenamesPboardType, NSPasteboardTypePNG, NSPasteboardTypeTIFF]];
+   NSArray<NSPasteboardType>* pastedTypes = ((RCTUITextView*) _backedTextInputView).readablePasteboardTypes;
+ 
+   // If there's a fileType that is of interest, notify JS. Also blocks notifying JS if it's a text paste
+   if (_eventEmitter && fileType != nil && [pastedTypes containsObject:fileType]) {
+     auto const &textInputEventEmitter = *std::static_pointer_cast<TextInputEventEmitter const>(_eventEmitter);
+-  DataTransfer dataTransfer = [self dataTransferForPasteboard:pasteboard];
+-  textInputEventEmitter.onPaste({.dataTransfer = std::move(dataTransfer)});
++    DataTransfer dataTransfer{};
++    if ([self.nativeId hasPrefix:@"bitty-composer-image-paste:"] &&
++        ([fileType isEqualToString:NSPasteboardTypePNG] || [fileType isEqualToString:NSPasteboardTypeTIFF])) {
++      // Match the Paper editor's small native clipboard handoff.
++      NSString *type = [fileType isEqualToString:NSPasteboardTypePNG] ? @"image/png" : @"image/tiff";
++      NSString *marker = [NSString stringWithFormat:@"bitty-clipboard-image:%ld", (long)clipboardChangeCount];
++      dataTransfer.files.push_back({.name = "", .type = type.UTF8String, .uri = marker.UTF8String});
++    } else {
++      dataTransfer = [self dataTransferForPasteboard:pasteboard];
++    }
++    textInputEventEmitter.onPaste({.dataTransfer = std::move(dataTransfer)});
+   }
+ 
+   // Only allow pasting text.
+@@ -1372,11 +1382,11 @@ - (void)_setSecureTextEntry:(BOOL)secureTextEntry
    RCTCopyBackedTextInput(_backedTextInputView, backedTextInputView);
  
    // Copy the text field specific properties if we came from a single line input before the switch

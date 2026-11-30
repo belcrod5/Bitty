@@ -5,6 +5,7 @@ Run on macOS with Xcode, installed Expo dependencies and iOS Pods:
 ```sh
 python3 expo/tests/composer-paste-native/compile.py
 python3 expo/tests/composer-paste-native/run.py
+python3 expo/tests/composer-paste-native/run-macos.py
 ```
 
 The compile check uses the production iOS and macOS modules, installed React
@@ -19,6 +20,13 @@ events containing file references rather than image bytes, bounded work admissio
 staging acknowledgement, restart cleanup in bounded batches, and invalid/oversized
 input rejection. Only the test
 process's document-directory lookup is redirected to a temporary directory.
+
+The macOS executable includes the production staging module unchanged and uses
+a fixture pasteboard, real AppKit/ImageIO, and temporary files. It verifies a
+9 MP uncompressed TIFF over 25 MiB becomes a small PNG without sending image
+bytes through JavaScript, orientation changes actual pixels, stale change-count
+markers are rejected before and after snapshotting, and invalid format, byte,
+and dimension errors are distinct.
 
 These checks neither start an app nor read or change Runner data. They do not
 replace an iPhone/macOS app build or device validation of paste menus, selection,

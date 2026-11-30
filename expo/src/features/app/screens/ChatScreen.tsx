@@ -241,8 +241,6 @@ export function ChatScreen({
     pixelStatusAnimations,
     llmElapsedLiveMs,
     error,
-    chatBottomToast,
-    chatBottomToastAnimRef,
   } = useChatVisual();
   const {
     composerMessageHistory,
@@ -2422,37 +2420,6 @@ export function ChatScreen({
               </TouchableOpacity>
             </Animated.View>
           </View>
-        ) : null}
-        {chatBottomToast ? (
-          <Animated.View
-            pointerEvents="none"
-            style={[
-              styles.chatBottomToastWrap,
-              {
-                opacity: chatBottomToastAnimRef.current,
-                transform: [{
-                  translateY: chatBottomToastAnimRef.current.interpolate({
-                    inputRange: [0, 1],
-                    outputRange: [22, 0],
-                  }),
-                }],
-              },
-            ]}
-          >
-            <View
-              style={[
-                styles.chatBottomToast,
-                chatBottomToast.role === "user"
-                  ? styles.chatBottomToastUser
-                  : styles.chatBottomToastAssistant,
-              ]}
-            >
-              <Text style={styles.chatBottomToastRole}>
-                {chatBottomToast.role === "user" ? "YOU" : "ASSISTANT"}
-              </Text>
-              <Text style={styles.chatBottomToastText}>{chatBottomToast.text}</Text>
-            </View>
-          </Animated.View>
         ) : null}
         <GitDiffPanel
           visible={gitDiffPanelOpen && !approvalDialogPending}

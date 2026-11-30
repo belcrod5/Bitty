@@ -725,8 +725,6 @@ export function useChatVisualContextValue(
     chatThinkingLogExpanded,
     stopWaveformPlayback,
     error,
-    chatBottomToast,
-    chatBottomToastAnimRef,
   } = args;
 
   return useMemo(
@@ -755,8 +753,6 @@ export function useChatVisualContextValue(
       chatThinkingLogExpanded,
       stopWaveformPlayback,
       error,
-      chatBottomToast,
-      chatBottomToastAnimRef,
     }),
     [
       isRobotAnimating,
@@ -783,8 +779,6 @@ export function useChatVisualContextValue(
       chatThinkingLogExpanded,
       stopWaveformPlayback,
       error,
-      chatBottomToast,
-      chatBottomToastAnimRef,
     ]
   );
 }

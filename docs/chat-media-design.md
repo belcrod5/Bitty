@@ -49,14 +49,18 @@ Content-Length の申告だけに依存しない。新しい保存契約を既�
 
 基準コードの [clipboard.macos](../expo/src/features/app/clipboard.macos.ts) は画像取得が未対応だったが、
 インストール済み `react-native-macos 0.81.9` の TextInput には `onPaste` と `pastedTypes` がある。
-画像の native イベントは data URI、ファイルのイベントは path を返す。
-画像イベントをすぐ端末ファイルへ変換して文字列を解放し、React の本文 state や永続下書きへ入れない。
+標準の画像イベントは data URI を返すため、チャット入力欄だけ Paper/Fabric の paste 入口で
+小さな `bitty-clipboard-image:<changeCount>` に置き換える。native が読み取り前後に changeCount を照合し、
+画像 bytes は JS を通さず端末ファイルへ保存する。ファイルのイベントは既存の path を使う。
 この入口のためだけに新しい汎用クリップボード依存は追加しない。
 
 iOS 標準 TextInput に同じ `onPaste` 契約はない。
 Expo の画像取得や専用 PasteButton が使えても、「入力欄で通常のペースト」を実現した証拠にはならない。
 今回の変更では iOS と macOS の native paste 入口を追加する。
-macOS のクリップボード TIFF 等は native 入口で PNG に変換し、Runner の対応形式を増やさない。
+macOS のクリップボード TIFF は native 入口で向きを補正して PNG に変換し、Runner の対応形式を増やさない。
+非圧縮 TIFF に転送後の 25 MiB 上限を適用しない。native の raw TIFF は 40 MP RGBA + 1 MiB に制限し、
+デコード前に 4000 万画素・縦横 16384 px を確認する。保存・転送する PNG は従来どおり 25 MiB 以下とする。
+読み取り失敗、形式不正、容量超過、画素数超過を別のメッセージで示す。
 native コードのコンパイルと fixture 検証を実際の入力欄での動作確認と区別する。
 
 ### 生成と履歴

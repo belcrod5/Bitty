@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction 
 import {
   GestureHandlerRootView,
 } from "react-native-gesture-handler";
-import { KeyboardProvider } from "./keyboardController";
+import { KeyboardAvoidingView, KeyboardProvider } from "./keyboardController";
 import {
   Alert,
   Animated,
@@ -5917,8 +5917,6 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     chatThinkingLogExpanded,
     stopWaveformPlayback: stopWaveformPlaybackFromVisualContext,
     error,
-    chatBottomToast,
-    chatBottomToastAnimRef,
   });
   const clearSessionDeepLinkJumpTarget = useCallback((requestId: number) => {
     setSessionDeepLinkJumpTarget((current) => (
@@ -6218,12 +6216,19 @@ function AppContent({ onReady }: { onReady?: () => void }) {
           enabled={settingsLoaded && !!runnerUrl && !!runnerToken}
           connectionInterrupted={runnerClientStateConnectionInterrupted}
         />
-        {runnerSessionVerified && activeScreen === "computer" && chatBottomToast ? (
-          <Animated.View pointerEvents="none" style={[styles.chatBottomToastWrap, styles.computerToastForeground, { opacity: chatBottomToastAnimRef.current }]}>
-            <View style={[styles.chatBottomToast, styles.chatBottomToastAssistant]}>
-              <Text style={styles.chatBottomToastText} accessibilityLiveRegion="polite">{chatBottomToast.text}</Text>
-            </View>
-          </Animated.View>
+        {runnerSessionVerified && chatBottomToast ? (
+          <KeyboardAvoidingView pointerEvents="none" style={styles.toastForeground}
+            enabled={Platform.OS === "ios"} behavior="height" automaticOffset>
+            <Animated.View pointerEvents="none" style={[styles.chatBottomToastWrap, {
+              opacity: chatBottomToastAnimRef.current,
+              transform: [{ translateY: chatBottomToastAnimRef.current.interpolate({ inputRange: [0, 1], outputRange: [22, 0] }) }],
+            }]}>
+              <View style={[styles.chatBottomToast, chatBottomToast.role === "user" ? styles.chatBottomToastUser : styles.chatBottomToastAssistant]}>
+                <Text style={styles.chatBottomToastRole}>{chatBottomToast.role === "user" ? "YOU" : "ASSISTANT"}</Text>
+                <Text style={styles.chatBottomToastText} accessibilityLiveRegion="polite">{chatBottomToast.text}</Text>
+              </View>
+            </Animated.View>
+          </KeyboardAvoidingView>
         ) : null}
       </>}>
         {settingsLoaded && (runnerSessionVerified ? <>

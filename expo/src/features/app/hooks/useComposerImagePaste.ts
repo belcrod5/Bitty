@@ -5,8 +5,8 @@ import * as FileSystem from "expo-file-system/legacy";
 export type PastedImage = { uri: string; mimeType: string; size?: number; width?: number; height?: number };
 const MAX_BYTES = 25 * 1024 * 1024;
 
-// Both native editors use one ingress. A data URI from macOS exists only while
-// converting the paste event to a file; it never becomes composer state.
+// Both native editors hand off file references. The macOS paste event contains
+// only a pasteboard change-count marker until native staging completes.
 export function useComposerImagePaste(onPaste?: (image: PastedImage) => void, onError?: (message: string) => void, scope = "") {
   const componentId = useId();
   const inputId = `bitty-composer-image-paste:${componentId}:${scope}`;
@@ -32,6 +32,7 @@ export function useComposerImagePaste(onPaste?: (image: PastedImage) => void, on
   if (Platform.OS === "ios") return { nativeID: inputId };
   if (Platform.OS !== "macos") return {};
   return {
+    nativeID: inputId,
     pastedTypes: ["image", "fileUrl"],
     onPaste: async (event: { nativeEvent: { dataTransfer: { files: PastedImage[] } } }) => {
       if (currentId.current !== inputId) return;
@@ -40,13 +41,10 @@ export function useComposerImagePaste(onPaste?: (image: PastedImage) => void, on
           const image = file as PastedImage & { type?: string };
           const mimeType = image.type || image.mimeType;
           if (!mimeType?.startsWith("image/")) continue;
-          if ((image.size || 0) > MAX_BYTES) throw new Error("画像は25MB以下にしてください。");
-          const isData = image.uri.startsWith("data:image/") && image.uri.indexOf(";base64,") > 0;
           let uri = image.uri;
-          if (isData) {
-            if (image.uri.length > Math.ceil(MAX_BYTES / 3) * 4 + 128) throw new Error("画像は25MB以下にしてください。");
+          if (uri.startsWith("bitty-clipboard-image:")) {
             if (!NativeModules.BittyComposerPaste?.stageImage) throw new Error("画像の貼り付けにはアプリの再ビルドが必要です。");
-            const staged: PastedImage = await NativeModules.BittyComposerPaste.stageImage(image.uri, mimeType);
+            const staged: PastedImage = await NativeModules.BittyComposerPaste.stageImage(uri);
             if (currentId.current !== inputId) {
               NativeModules.BittyComposerPaste?.releaseStagedImage?.(staged.uri);
               await FileSystem.deleteAsync(staged.uri, { idempotent: true });
@@ -54,7 +52,10 @@ export function useComposerImagePaste(onPaste?: (image: PastedImage) => void, on
             }
             callback.current.onPaste?.(staged);
             continue;
-          } else if (!uri.startsWith("file://")) uri = `file://${uri}`;
+          }
+          if (uri.startsWith("data:")) throw new Error("画像の貼り付けにはアプリの再ビルドが必要です。");
+          if ((image.size || 0) > MAX_BYTES) throw new Error("画像は25MB以下にしてください。");
+          if (!uri.startsWith("file://")) uri = `file://${uri}`;
           if (currentId.current === inputId) callback.current.onPaste?.({ ...image, uri, mimeType });
         } catch (error) {
           callback.current.onError?.(error instanceof Error ? error.message : String(error));

@@ -55,7 +55,8 @@ static NSURL *testDirectory;
 @end
 @implementation RCTUITextView @end
 @implementation UIImage @end
-NSData *UIImagePNGRepresentation(UIImage *image) { return image.data; }
+static NSUInteger fallbackEncodeCount;
+NSData *UIImagePNGRepresentation(UIImage *image) { fallbackEncodeCount++; return image.data; }
 @implementation UIPasteboard
 + (instancetype)generalPasteboard { static UIPasteboard *p; if(!p)p=[UIPasteboard new]; return p; }
 - (NSData *)dataForPasteboardType:(NSString *)type { return [type isEqual:@"public.png"] ? self.data : nil; }
@@ -113,10 +114,18 @@ int main(void) { @autoreleasepool {
  check(emitter.stagedImages.count==0,@"JS acknowledgement removes only native staging files");
  [events removeAllObjects]; board.data=[@"broken image" dataUsingEncoding:NSUTF8StringEncoding];
  [view paste:nil]; awaitEvents(1);
- check(events[0][@"error"] && !events[0][@"uri"],@"invalid clipboard bytes never produce a ready file reference");
+ check([events[0][@"error"] containsString:@"画像形式"] && ![events[0][@"error"] containsString:@"25MB"] && !events[0][@"uri"],@"invalid clipboard bytes report format failure rather than a size violation");
  [events removeAllObjects]; board.data=[NSMutableData dataWithLength:26*1024*1024];
  [view paste:nil]; awaitEvents(1);
- check(events[0][@"error"] && !events[0][@"uri"],@"oversized clipboard bytes are rejected before ImageIO decoding");
+ check([events[0][@"error"] containsString:@"26.0MB"] && !events[0][@"uri"],@"oversized clipboard bytes report measured size before ImageIO decoding");
+ [events removeAllObjects]; board.data=nil;
+ UIImage *fallback=[UIImage new]; fallback.size=CGSizeMake(7000,6000); fallback.scale=1; fallback.data=png; board.image=fallback;
+ [view paste:nil]; awaitEvents(1);
+ check([events[0][@"error"] containsString:@"4000万画素"] && [events[0][@"error"] containsString:@"7000×6000"] && fallbackEncodeCount==0,@"oversized fallback pixels report actual dimensions without PNG encoding");
+ [events removeAllObjects]; fallback.size=CGSizeMake(16385,1);
+ [view paste:nil]; awaitEvents(1);
+ check([events[0][@"error"] containsString:@"16384px"] && fallbackEncodeCount==0,@"fallback dimension limit is distinct from byte and pixel limits");
+ board.image=nil; board.data=png;
  NSURL *stageDirectory=[testDirectory URLByAppendingPathComponent:@"chat-media-staging"];
  for (NSUInteger i=0;i<40;i++) {
    NSURL *file=[stageDirectory URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
