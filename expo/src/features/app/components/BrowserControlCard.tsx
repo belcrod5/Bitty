@@ -32,7 +32,7 @@ function clampViewZoom(g: ReturnType<typeof browserViewGeometry>, scale: number,
     y: (height <= g.height ? (g.height - height) / 2 : Math.max(g.height - height, Math.min(0, top))) - g.fittedY };
 }
 const NativeKeyboard = Platform.OS === "ios" && requireOptionalNativeModule("BittyBrowserKeyboard")
-  ? requireNativeViewManager<ViewProps & { focusRevision: string | null; kind: string; onInput: (event: { nativeEvent: KeyboardInput }) => void }>("BittyBrowserKeyboard") : null;
+  ? requireNativeViewManager<ViewProps & { focusRevision: string | null; kind: string; foregroundColor: string; onInput: (event: { nativeEvent: KeyboardInput }) => void }>("BittyBrowserKeyboard") : null;
 
 export function BrowserControlCard({ request }: { request: BrowserControlRequest }) {
   const controller = useContext(BrowserControlContext);
@@ -44,7 +44,6 @@ export function BrowserControlCard({ request }: { request: BrowserControlRequest
   const [focus, setFocus] = useState<BrowserControlFocus | null>(null);
   const latestFocus = useRef<BrowserControlFocus | null>(null);
   const updateFocus = useCallback((next: BrowserControlFocus | null) => { latestFocus.current = next; setFocus(next); }, []);
-  const [keyboardAnchor, setKeyboardAnchor] = useState({ x: 0.5, y: 0.5 });
   const [cursor, setCursor] = useState<Cursor>({ x: 0.5, y: 0.5 });
   const cursorRef = useRef(cursor);
   const updateCursor = useCallback((next: Cursor) => { cursorRef.current = next; setCursor(next); }, []);
@@ -222,7 +221,7 @@ export function BrowserControlCard({ request }: { request: BrowserControlRequest
       if (remaining.length) { const p = current.current.point(remaining); if (p) changeTouches(p); return; }
       const previous = gesture.current;
       gesture.current = null;
-      if (previous?.dragging) { setKeyboardAnchor(cursorRef.current); current.current.send({ type: "up", ...cursorRef.current }); }
+      if (previous?.dragging) { current.current.send({ type: "up", ...cursorRef.current }); }
     })
     .onFinalize(() => { const previous = gesture.current; gesture.current = null; if (previous?.dragging) current.current.send({ type: "up", ...cursorRef.current }); });
     // A stationary pan can fail before its raw UP arrives; native Tap owns click recognition.
@@ -232,7 +231,6 @@ export function BrowserControlCard({ request }: { request: BrowserControlRequest
         canTap.current = false;
         const p = current.current.point([event]); if (!p?.inside) return;
         lastTap.current = { time: Date.now(), x: p.localX, y: p.localY };
-        setKeyboardAnchor(cursorRef.current);
         current.current.send({ type: "down", ...cursorRef.current }); current.current.send({ type: "up", ...cursorRef.current });
       }).onFinalize((_event, success) => { canTap.current = false; if (!success) lastTap.current = null; });
     return Gesture.Simultaneous(pan, tap);
@@ -280,17 +278,17 @@ export function BrowserControlCard({ request }: { request: BrowserControlRequest
         style={{ position: "absolute", left: imageLeft + cursor.x * fittedWidth * zoom.scale, top: imageTop + cursor.y * fittedHeight * zoom.scale }}>
         <Svg width={20} height={26} viewBox="0 0 20 26"><Path d="M1 1 L1 20 L6 16 L10 24 L14 22 L10 14 L17 14 Z" fill="white" stroke="black" strokeWidth={1.5} strokeLinejoin="round" /></Svg>
       </View>}
-      {NativeKeyboard && <NativeKeyboard testID="browser-control-keyboard" pointerEvents="none"
+    </View></GestureDetector>
+    {request.inputNotApplied && <Text style={text}>画面が変わったため文字・キーを送信しませんでした。画面を確認して再入力してください。</Text>}
+    <View testID="browser-control-actions" style={styles.actions}>
+      {NativeKeyboard ? <NativeKeyboard testID="browser-control-keyboard" accessibilityLabel="ペースト" accessibilityRole="button"
+        accessibilityState={{ disabled: !ready || !focus?.editable }} foregroundColor={theme.colors.controlAccent}
         focusRevision={ready && focus?.editable ? focus.focusRevision : null} kind={focus?.kind || "text"}
         onInput={({ nativeEvent: input }) => {
           if (imageEpoch.current !== renderEpoch || !latestFocus.current?.editable || input.focusRevision !== latestFocus.current.focusRevision) return;
           if (typeof input.text === "string" && input.text.length > 0 && input.text.length <= 4096) send({ type: "text", text: input.text, focusRevision: input.focusRevision });
           else if (input.key === "Backspace" || input.key === "Enter") send({ type: "key", key: input.key, focusRevision: input.focusRevision });
-        }} style={[styles.keyboard, { left: Math.max(0, Math.min(viewport.width - 1, imageLeft + keyboardAnchor.x * fittedWidth * zoom.scale)),
-          top: Math.max(0, Math.min(geometry.height - 1, imageTop + keyboardAnchor.y * fittedHeight * zoom.scale)) }]} />}
-    </View></GestureDetector>
-    {request.inputNotApplied && <Text style={text}>画面が変わったため文字・キーを送信しませんでした。画面を確認して再入力してください。</Text>}
-    <View style={styles.actions}>
+        }} style={[styles.button, styles.pasteButton]} /> : button("ペースト", () => {}, true)}
       {button(fullscreen ? "インラインに戻す" : "全画面", () => switchFullscreen(!fullscreen))}
       {button("閉じる", () => { cancelGesture(); clear(); setOpened(false); setFullscreen(false); })}
       {button("操作を完了", () => { const epoch = imageEpoch.current; void controller.command(request.requestId, "finish").then(() => {
@@ -322,7 +320,7 @@ export function BrowserControlCard({ request }: { request: BrowserControlRequest
   </View>;
 }
 const styles = StyleSheet.create({ card: { padding: 16, gap: 12, borderRadius: 12, borderWidth: 1, marginVertical: 8 },
-  title: { fontSize: 15, fontWeight: "700" }, keyboard: { position: "absolute", width: 1, height: 1, opacity: 0.01 },
+  title: { fontSize: 15, fontWeight: "700" }, pasteButton: { width: 68, height: 34 },
   screen: { width: "100%", borderWidth: 1, justifyContent: "center", alignItems: "center", overflow: "hidden" },
   fullscreenRoot: { flex: 1 }, fullscreenBody: { flex: 1, padding: 12, gap: 12 }, fullscreenViewport: { flex: 1, minHeight: 0 },
   loading: { position: "absolute", right: 8, top: 8, flexDirection: "row", alignItems: "center", gap: 6, borderRadius: 8, padding: 6, backgroundColor: "rgba(128,128,128,0.85)" },

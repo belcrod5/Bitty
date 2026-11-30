@@ -30,6 +30,7 @@ cat > "$APP_DIR/Info.plist" <<PLIST
 <key>CFBundleName</key><string>BrowserKeyboard</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>1</string>
+<key>CFBundleLocalizations</key><array><string>ja</string></array>
 <key>MinimumOSVersion</key><string>18.0</string>
 <key>UIDeviceFamily</key><array><integer>1</integer></array>
 <key>UILaunchScreen</key><dict/>
@@ -43,12 +44,13 @@ xcrun --sdk iphonesimulator swiftc \
   -o "$APP_DIR/BrowserKeyboard"
 codesign --force --sign - "$APP_DIR" >/dev/null 2>&1
 xcrun simctl install "$SIMULATOR_ID" "$APP_DIR"
-xcrun simctl launch "$SIMULATOR_ID" "$BUNDLE_ID" >/dev/null
+xcrun simctl launch "$SIMULATOR_ID" "$BUNDLE_ID" -AppleLanguages "(ja)" -AppleLocale ja_JP >/dev/null
 APP_DATA="$(xcrun simctl get_app_container "$SIMULATOR_ID" "$BUNDLE_ID" data)"
 for ((attempt = 0; attempt < 200; attempt++)); do
   if [[ -f "$APP_DATA/Documents/result.txt" ]]; then
     result="$(cat "$APP_DATA/Documents/result.txt")"
     echo "$result"
+    cp "$APP_DATA/Documents/controls.png" "${TMPDIR:-/tmp}/bitty-browser-keyboard-controls.png"
     [[ "$result" == PASS:* ]]
     exit
   fi

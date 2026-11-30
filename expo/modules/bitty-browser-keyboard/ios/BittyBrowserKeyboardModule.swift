@@ -8,6 +8,7 @@ public class BittyBrowserKeyboardModule: Module {
       Events("onInput")
       Prop("focusRevision") { (view: BittyBrowserKeyboardView, revision: String?) in view.nextRevision = revision }
       Prop("kind") { (view: BittyBrowserKeyboardView, kind: String) in view.kind = kind }
+      Prop("foregroundColor") { (view: BittyBrowserKeyboardView, color: UIColor) in view.foregroundColor = color }
       OnViewDidUpdateProps { (view: BittyBrowserKeyboardView) in view.updateFocus() }
     }
   }
@@ -33,30 +34,26 @@ final class BrowserKeyboardTextView: UITextView {
 }
 
 // The IME draft stays in UIKit and is visible only above the user's keyboard.
-final class BrowserKeyboardAccessory: UIInputView {
+final class BrowserCompositionPreview: UIInputView {
   private let label = UILabel()
-  let pasteControl: UIPasteControl
 
   init() {
-    let configuration = UIPasteControl.Configuration()
-    configuration.displayMode = .iconAndLabel
-    pasteControl = UIPasteControl(configuration: configuration)
     super.init(frame: .zero, inputViewStyle: .keyboard)
     allowsSelfSizing = true
     autoresizingMask = .flexibleHeight
     clipsToBounds = true
+    isUserInteractionEnabled = false
     backgroundColor = .secondarySystemBackground
     label.font = .systemFont(ofSize: 17)
     label.textColor = .label
     label.lineBreakMode = .byTruncatingHead
     addSubview(label)
-    addSubview(pasteControl)
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   override var intrinsicContentSize: CGSize {
-    CGSize(width: UIView.noIntrinsicMetric, height: 52)
+    CGSize(width: UIView.noIntrinsicMetric, height: label.text?.isEmpty == false ? ceil(label.font.lineHeight) + 16 : 0)
   }
 
   override func systemLayoutSizeFitting(_ targetSize: CGSize) -> CGSize {
@@ -66,8 +63,8 @@ final class BrowserKeyboardAccessory: UIInputView {
   override func layoutSubviews() {
     super.layoutSubviews()
     let left = safeAreaInsets.left + 20
-    pasteControl.frame = CGRect(x: bounds.width - safeAreaInsets.right - 152, y: 4, width: 140, height: 44)
-    label.frame = CGRect(x: left, y: 8, width: max(0, pasteControl.frame.minX - left - 12), height: max(0, bounds.height - 16))
+    let right = safeAreaInsets.right + 20
+    label.frame = CGRect(x: left, y: 8, width: max(0, bounds.width - left - right), height: max(0, bounds.height - 16))
   }
 
   func show(_ text: String?) {
@@ -82,15 +79,20 @@ final class BittyBrowserKeyboardView: ExpoView, UITextViewDelegate {
   let onInput = EventDispatcher()
   var nextRevision: String?
   var kind = "text"
+  var foregroundColor = UIColor.systemBlue
+  var readPasteboard = { UIPasteboard.general.itemProviders }
   private var revision: String?
   private var resetting = false
   private let input = BrowserKeyboardTextView()
-  private let keyboardAccessory = BrowserKeyboardAccessory()
+  private let compositionPreview = BrowserCompositionPreview()
   private var pendingPaste: UUID?
+  private let pasteButton = UIButton(type: .system)
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
     input.delegate = self
+    input.isUserInteractionEnabled = false
+    input.alpha = 0.01
     input.backgroundColor = .clear
     input.textColor = .clear
     input.tintColor = .clear
@@ -103,9 +105,13 @@ final class BittyBrowserKeyboardView: ExpoView, UITextViewDelegate {
     input.smartInsertDeleteType = .no
     input.isScrollEnabled = false
     input.accessibilityElementsHidden = true
-    input.inputAccessoryView = keyboardAccessory
-    pasteConfiguration = UIPasteConfiguration(forAccepting: NSString.self)
-    keyboardAccessory.pasteControl.target = self
+    input.inputAccessoryView = compositionPreview
+    pasteButton.setTitle("ペースト", for: .normal)
+    pasteButton.titleLabel?.font = .systemFont(ofSize: 14)
+    pasteButton.setTitleColor(.secondaryLabel, for: .disabled)
+    pasteButton.addTarget(self, action: #selector(pasteFromClipboard), for: .touchUpInside)
+    pasteButton.isEnabled = false
+    addSubview(pasteButton)
     input.committed = { [weak self] in self?.sendCommittedText() }
     input.emptyBackspace = { [weak self] in self?.sendKey("Backspace") }
     addSubview(input)
@@ -113,7 +119,8 @@ final class BittyBrowserKeyboardView: ExpoView, UITextViewDelegate {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    input.frame = bounds
+    input.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+    pasteButton.frame = bounds
   }
 
   override func didMoveToWindow() {
@@ -122,6 +129,8 @@ final class BittyBrowserKeyboardView: ExpoView, UITextViewDelegate {
   }
 
   func updateFocus() {
+    pasteButton.setTitleColor(foregroundColor, for: .normal)
+    pasteButton.isEnabled = revision != nil && nextRevision == revision && pendingPaste == nil
     guard nextRevision != revision else { return }
     // Invalidate the token before resigning: UIKit may finalize marked text while losing focus.
     revision = nil
@@ -137,25 +146,29 @@ final class BittyBrowserKeyboardView: ExpoView, UITextViewDelegate {
     }
     input.isSecureTextEntry = kind == "password"
     input.becomeFirstResponder()
+    pasteButton.isEnabled = input.isFirstResponder
   }
 
   private func discard() {
     pendingPaste = nil
-    keyboardAccessory.pasteControl.isEnabled = true
+    pasteButton.isEnabled = false
     resetting = true
-    keyboardAccessory.show(nil)
+    compositionPreview.show(nil)
     input.resignFirstResponder()
     input.text = ""
     resetting = false
   }
 
-  override func paste(itemProviders: [NSItemProvider]) {
-    guard let revision, input.isFirstResponder, pendingPaste == nil else { return }
-    let providers = itemProviders.filter { $0.canLoadObject(ofClass: NSString.self) }
-    guard !providers.isEmpty else { return }
+  @objc private func pasteFromClipboard() {
+    guard let revision, nextRevision == revision, input.isFirstResponder, pendingPaste == nil else { return }
     let pasteID = UUID()
     pendingPaste = pasteID
-    keyboardAccessory.pasteControl.isEnabled = false
+    pasteButton.isEnabled = false
+    let providers = readPasteboard().filter { $0.canLoadObject(ofClass: NSString.self) }
+    guard pendingPaste == pasteID, self.revision == revision, input.isFirstResponder else {
+      if pendingPaste == pasteID { pendingPaste = nil }
+      return
+    }
     let loading = DispatchGroup()
     var fragments = [String?](repeating: nil, count: providers.count)
     for (index, provider) in providers.enumerated() {
@@ -170,8 +183,8 @@ final class BittyBrowserKeyboardView: ExpoView, UITextViewDelegate {
     loading.notify(queue: .main) { [weak self] in
       guard let self, self.pendingPaste == pasteID else { return }
       self.pendingPaste = nil
-      self.keyboardAccessory.pasteControl.isEnabled = true
       guard self.revision == revision, self.input.isFirstResponder else { return }
+      self.pasteButton.isEnabled = true
       let text = fragments.compactMap { $0 }.joined(separator: "\n")
       guard !text.isEmpty else { return }
       self.input.unmarkText()
@@ -206,10 +219,10 @@ final class BittyBrowserKeyboardView: ExpoView, UITextViewDelegate {
   private func updateCompositionPreview() {
     guard !resetting, revision != nil, let range = input.markedTextRange,
       let text = input.text(in: range), !text.isEmpty else {
-      keyboardAccessory.show(nil)
+      compositionPreview.show(nil)
       return
     }
-    keyboardAccessory.show(input.isSecureTextEntry ? String(repeating: "•", count: text.count) : text)
+    compositionPreview.show(input.isSecureTextEntry ? String(repeating: "•", count: text.count) : text)
   }
 
   func textViewDidChange(_ textView: UITextView) { sendCommittedText() }
