@@ -10,6 +10,8 @@ import type { ConversationMessage } from "../types/appTypes";
 import { BrowserControlContext } from "../contexts/BrowserControlContext";
 import type { BrowserControlRequest } from "../hooks/useBrowserControl";
 
+jest.mock("../components/ChatMediaImages", () => ({ ChatMediaImages: () => null }));
+
 let mockImageResolver: ((url: string) => any) | undefined;
 const mockStartStreamingStt = jest.fn(async () => undefined);
 const mockStopStreamingStt = jest.fn();

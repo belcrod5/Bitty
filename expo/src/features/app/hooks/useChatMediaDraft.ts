@@ -1,0 +1,430 @@
+import { parseSlashCommandInput } from "../utils/statusText";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { NativeModules } from "react-native";
+import * as Crypto from "expo-crypto";
+import * as FileSystem from "expo-file-system/legacy";
+import { getAgentBackendStatus } from "../../agent/client";
+import { mediaScopeKey, parseMediaImages, type MediaImage, type MediaSend } from "../../agent/media";
+import type { RunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketManager";
+import { requestChatMedia, uploadChatImage, type MediaConnection, type MediaDraftSnapshot, type MediaServer } from "../utils/chatMedia";
+import type { PastedImage } from "./useComposerImagePaste";
+
+type Attachment = { uploadId: string; uri?: string; sourceUri?: string; mimeType: string; image?: MediaImage };
+type LocalDraft = {
+  draftId: string; revision: number; text: string; attachments: Attachment[];
+  managed: boolean; operationId?: string; operationRevision?: number; operationText?: string; operationImages?: MediaImage[];
+  conflict?: boolean; operationRetryAllowed?: boolean; admitted?: boolean;
+};
+type Binding = {
+  connection: MediaConnection; backendId: string; scopeId: string; server: MediaServer;
+  directory: string; file: string; local: LocalDraft; alive: boolean; queue: Promise<unknown>; ioQueue: Promise<unknown>; stagingQueue: Promise<unknown>;
+  legacyRevision?: number; inputSupported: boolean;
+  consumers: Map<symbol, (extra: Record<string, unknown>) => void>; registryKey: string; generation: number;
+};
+
+const activeBindings = new Map<string, Binding>();
+const sentBindings = new WeakMap<MediaSend, Binding>();
+
+async function persist(binding: Binding) {
+  const contents = JSON.stringify(binding.local);
+  const write = binding.ioQueue.then(async () => {
+    await FileSystem.makeDirectoryAsync(binding.directory, { intermediates: true });
+    await FileSystem.writeAsStringAsync(`${binding.file}.pending`, contents);
+    await FileSystem.moveAsync({ from: `${binding.file}.pending`, to: binding.file });
+  });
+  binding.ioQueue = write.catch(() => {});
+  return write;
+}
+
+export function useChatMediaDraft(options: MediaConnection & {
+  backendId: string; scopeId: string; text: string; setText: (text: string) => void;
+  manager?: RunnerWebSocketManager; setManaged?: (backendId: string, scopeId: string, managed: boolean) => void;
+}) {
+  const generation = useSyncExternalStore(options.manager?.subscribeSnapshot || (() => () => {}),
+    () => options.manager?.getSnapshot?.().generation || 0);
+  const latest = useRef(options); latest.current = options;
+  const bindingRef = useRef<Binding | null>(null);
+  const edits = useRef(0);
+  const consumerId = useRef(Symbol("composer"));
+  const currentBinding = () => {
+    const binding = bindingRef.current;
+    const current = latest.current;
+    return binding && binding.connection.runnerUrl === current.runnerUrl && binding.connection.runnerToken === current.runnerToken
+      && binding.backendId === current.backendId && binding.scopeId === current.scopeId
+      && binding.generation === (current.manager?.getSnapshot?.().generation || 0) ? binding : null;
+  };
+  const [state, setState] = useState({ images: [] as Attachment[], busy: false, managed: false, supported: false, unknown: false, error: "" });
+  const publish = (binding: Binding, extra: Partial<typeof state> = {}) => {
+    for (const listener of binding.consumers.values()) listener(extra);
+  };
+  const enqueue = <T,>(binding: Binding, task: () => Promise<T>): Promise<T> => {
+    const result = binding.queue.then(task);
+    binding.queue = result.catch(() => {});
+    return result;
+  };
+  const save = async (binding: Binding, submittedText?: string) => {
+    if (!binding.local.managed || binding.local.operationId) return;
+    if (binding.local.conflict) throw new Error("別の端末の下書きと競合しています。再読込してください。");
+    const local = binding.local;
+    const text = submittedText ?? local.text;
+    if (local.revision === 0) {
+      const before = await requestChatMedia<MediaDraftSnapshot>(binding.connection,
+        `/drafts?backendId=${encodeURIComponent(binding.backendId)}&scopeId=${encodeURIComponent(binding.scopeId)}`);
+      if (before.draft && before.draft.draftId !== local.draftId) {
+        local.conflict = true;
+        throw new Error("別の端末で下書きが更新されました。画像は端末に保持しています。");
+      }
+      binding.legacyRevision = before.legacyDraft?.clientStateRevision;
+    }
+    let snapshot: MediaDraftSnapshot;
+    try {
+      snapshot = await requestChatMedia<MediaDraftSnapshot>(binding.connection, "/drafts", {
+      backendId: binding.backendId, scopeId: binding.scopeId, draftId: local.draftId,
+      expectedRevision: local.revision, text, mediaIds: local.attachments.flatMap((entry) => entry.image ? [entry.image.mediaId] : []),
+      ...(local.revision === 0 && binding.legacyRevision !== undefined ? { expectedClientStateRevision: binding.legacyRevision } : {}),
+      });
+    } catch (error) {
+      if ((error as { status?: number }).status === 409) { local.conflict = true; await persist(binding); }
+      throw error;
+    }
+    if (snapshot.storeId !== binding.server.storeId || snapshot.subjectId !== binding.server.subjectId || !snapshot.draft) {
+      throw new Error("画像の保存先が変わりました。チャットを開き直してください。");
+    }
+    local.revision = snapshot.draft.revision;
+    await persist(binding); publish(binding);
+  };
+  useEffect(() => {
+    let cancelled = false;
+    const startEdits = edits.current;
+    bindingRef.current = null;
+    setState({ images: [], busy: false, managed: false, supported: false, unknown: false, error: "" });
+    if (!options.runnerUrl || !options.runnerToken || !options.scopeId || !options.manager) return;
+    const connection = { runnerUrl: options.runnerUrl, runnerToken: options.runnerToken };
+    void (async () => {
+      const [server, status] = await Promise.all([
+        requestChatMedia<MediaServer>(connection, ""), getAgentBackendStatus(options.manager!, options.backendId),
+      ]);
+      if (cancelled || !server.storeId || !server.subjectId) return;
+      const digest = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, mediaScopeKey(server, options.backendId, options.scopeId));
+      const directory = `${FileSystem.documentDirectory}chat-media-drafts/${digest}/`;
+      const file = `${directory}draft.json`;
+      const snapshot = await requestChatMedia<MediaDraftSnapshot>(connection,
+        `/drafts?backendId=${encodeURIComponent(options.backendId)}&scopeId=${encodeURIComponent(options.scopeId)}`);
+      let cached: LocalDraft | null = null;
+      // legacy move replaces the destination in two operations. Recover a
+      // complete pending manifest if the process stopped between them.
+      for (const candidate of [`${file}.pending`, file]) {
+        try {
+          const info = await FileSystem.getInfoAsync(candidate);
+          if (!info.exists || ("size" in info && info.size > 2 * 1024 * 1024)) continue;
+          const value = JSON.parse(await FileSystem.readAsStringAsync(candidate));
+          if (typeof value?.draftId !== "string" || typeof value.text !== "string"
+            || !Number.isSafeInteger(value.revision) || value.revision < 0 || !Array.isArray(value.attachments)
+            || value.attachments.length > 8 || !value.attachments.every((entry: Attachment) => entry && typeof entry.uploadId === "string"
+              && typeof entry.mimeType === "string" && (!entry.uri || entry.uri.startsWith(directory))
+              && (!entry.sourceUri || entry.sourceUri.startsWith("file://")))) continue;
+          cached = value; break;
+        } catch {}
+      }
+      if (snapshot.storeId !== server.storeId || snapshot.subjectId !== server.subjectId) throw new Error("保存先が変わりました。");
+      const remote = snapshot.draft;
+      const usable = cached && typeof cached.draftId === "string" && Array.isArray(cached.attachments)
+        && cached.attachments.length <= 8 && cached.attachments.every((entry) => !entry.uri || entry.uri.startsWith(directory));
+      const local: LocalDraft = usable ? cached! : {
+        draftId: remote?.draftId || Crypto.randomUUID(), revision: remote?.revision || 0,
+        text: remote?.text ?? latest.current.text,
+        attachments: parseMediaImages(remote?.images).map((image) => ({ uploadId: Crypto.randomUUID(), mimeType: image.mimeType, image })),
+        managed: Boolean(remote),
+      };
+      const conflict = Boolean(usable && remote && !local.operationId && (local.draftId !== remote.draftId || local.revision !== remote.revision));
+      local.conflict = conflict;
+      const registryKey = mediaScopeKey(server, options.backendId, options.scopeId);
+      const binding: Binding = activeBindings.get(registryKey) || { connection, backendId: options.backendId, scopeId: options.scopeId,
+        server, directory, file, local, alive: true, queue: Promise.resolve(), ioQueue: Promise.resolve(), stagingQueue: Promise.resolve(), registryKey, generation, consumers: new Map(),
+        legacyRevision: snapshot.legacyDraft?.clientStateRevision,
+        inputSupported: status?.capabilities?.mediaReferences?.version === 1 && status.capabilities.mediaReferences.input === true };
+      if (cancelled) return;
+      bindingRef.current = binding;
+      binding.generation = generation;
+      binding.connection = connection;
+      if (!activeBindings.has(registryKey) && edits.current !== startEdits) binding.local.text = latest.current.text;
+      activeBindings.set(registryKey, binding);
+      binding.alive = true;
+      binding.consumers.set(consumerId.current, (extra) => {
+        if (cancelled || currentBinding() !== binding) return;
+        setState((current) => ({ ...current, images: [...binding.local.attachments], managed: binding.local.managed,
+          supported: binding.inputSupported && !binding.local.conflict, unknown: Boolean(binding.local.operationId) && !binding.local.admitted, ...extra }));
+        latest.current.setManaged?.(binding.backendId, binding.scopeId, binding.local.managed);
+        if (binding.local.managed && latest.current.text !== binding.local.text) latest.current.setText(binding.local.text);
+      });
+      publish(binding, { error: conflict ? "別の端末で下書きが更新されました。画像付き下書きを再読込してください。" : "" });
+      if (binding.local.operationId) void retry(false).catch(() => {});
+
+    })().catch(() => { /* Older Runners keep the existing text-only composer. */ });
+    return () => {
+      cancelled = true;
+      const binding = bindingRef.current;
+      if (binding) {
+        binding.consumers.delete(consumerId.current);
+        binding.alive = binding.consumers.size > 0;
+        void Promise.allSettled([binding.queue, binding.ioQueue, binding.stagingQueue]).then(() => {
+          if (!binding.consumers.size && activeBindings.get(binding.registryKey) === binding) activeBindings.delete(binding.registryKey);
+        });
+      }
+    };
+  }, [options.runnerUrl, options.runnerToken, options.backendId, options.scopeId, options.manager, generation]);
+
+  const changeText = useCallback((text: string) => {
+    edits.current += 1;
+    latest.current.setText(text);
+    const binding = currentBinding();
+    if (binding) {
+      binding.local.text = text;
+      if (binding.local.managed) publish(binding);
+      if (binding.local.managed) void persist(binding).catch((error) => publish(binding, { error: String(error.message || error) }));
+    }
+  }, []);
+  // CAS updates are debounced; local text is persisted immediately before upload/send.
+  useEffect(() => {
+    const binding = currentBinding();
+    if (!binding || binding.local.operationId || state.busy) return;
+    binding.local.text = options.text;
+    if (!binding.local.managed) return;
+    const timer = setTimeout(() => {
+      void enqueue(binding, () => save(binding)).catch((error) => publish(binding, { error: String(error.message || error) }));
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [options.text, state.managed, state.busy]);
+
+  const uploadPending = async (binding: Binding, verifyExisting = false) => {
+    await binding.stagingQueue;
+    for (const entry of binding.local.attachments) {
+      if (verifyExisting && entry.image && entry.uri) {
+        let available = false;
+        try {
+          const uploaded = await requestChatMedia<{ image: unknown }>(binding.connection, `/uploads/${encodeURIComponent(entry.uploadId)}`);
+          available = parseMediaImages([uploaded.image])[0]?.status === "ready";
+        } catch (error) { if ((error as { status?: number }).status !== 404) throw error; }
+        if (!available) {
+          entry.image = undefined;
+          entry.uploadId = Crypto.randomUUID();
+          await persist(binding);
+        }
+      }
+      if (entry.image) continue;
+      if (!entry.uri) throw new Error("画像の原本が端末にありません。もう一度貼り付けてください。");
+      const original = await FileSystem.getInfoAsync(entry.uri);
+      if (!original.exists && !entry.sourceUri) throw new Error("画像の原本が端末にありません。もう一度貼り付けてください。");
+      if (entry.sourceUri) {
+        const target = await FileSystem.getInfoAsync(entry.uri);
+        if (!target.exists) await FileSystem.copyAsync({ from: entry.sourceUri, to: entry.uri });
+        if (entry.sourceUri.startsWith(`${FileSystem.documentDirectory}chat-media-staging/`)) {
+          NativeModules.BittyComposerPaste?.releaseStagedImage?.(entry.sourceUri);
+          await FileSystem.deleteAsync(entry.sourceUri, { idempotent: true });
+        }
+        entry.sourceUri = undefined;
+        await persist(binding);
+      }
+      const uploaded = await uploadChatImage(binding.connection, entry.uploadId, entry.uri, entry.mimeType);
+      if (uploaded.storeId !== binding.server.storeId || uploaded.subjectId !== binding.server.subjectId) throw new Error("画像の保存先が変わりました。");
+      entry.image = uploaded.image;
+      await persist(binding); publish(binding);
+    }
+    await save(binding);
+  };
+  const paste = useCallback(async (image: PastedImage) => {
+    const binding = currentBinding();
+    if (!binding?.inputSupported || binding.local.conflict) throw new Error("この接続先では画像を送信できません。");
+    if (binding.local.operationId) throw new Error("前の画像送信の受付状態を確認してください。");
+    if (binding.local.attachments.length >= binding.server.maxImages) throw new Error(`画像は${binding.server.maxImages}枚までです。`);
+    if (!binding.server.supportedMimeTypes.includes(image.mimeType)) throw new Error("PNG・JPEG・WebP画像を貼り付けてください。");
+    const info = await FileSystem.getInfoAsync(image.uri);
+    if (!info.exists || ("size" in info && info.size > binding.server.maxBytes)) throw new Error("画像を読み込めないか、25MBを超えています。");
+    const entry: Attachment = { uploadId: Crypto.randomUUID(), mimeType: image.mimeType, sourceUri: image.uri };
+    entry.uri = `${binding.directory}${entry.uploadId}`;
+    const stage = binding.stagingQueue.then(async () => {
+      if (binding.local.operationId || binding.local.conflict) throw new Error("送信または下書きの状態を確認してください。");
+      if (binding.local.attachments.length >= binding.server.maxImages) throw new Error(`画像は${binding.server.maxImages}枚までです。`);
+      binding.local.managed = true;
+      binding.local.attachments.push(entry);
+      // Reserve the destination and source in the manifest before copying. A
+      // crash cannot leave an unrecorded durable original behind.
+      await persist(binding);
+      await FileSystem.copyAsync({ from: image.uri, to: entry.uri! });
+      if (image.uri.startsWith(`${FileSystem.documentDirectory}chat-media-staging/`)) {
+        NativeModules.BittyComposerPaste?.releaseStagedImage?.(image.uri);
+        await FileSystem.deleteAsync(image.uri, { idempotent: true });
+      }
+      entry.sourceUri = undefined;
+      await persist(binding); publish(binding, { busy: true, error: "" });
+    });
+    binding.stagingQueue = stage.catch(() => {});
+    await stage;
+    return enqueue(binding, async () => {
+      try { await uploadPending(binding); }
+      catch (error) { publish(binding, { error: String((error as Error).message || error) }); }
+      finally { publish(binding, { busy: false }); }
+    });
+  }, []);
+
+  const remove = useCallback((uploadId: string) => {
+    const binding = currentBinding();
+    if (!binding || binding.local.operationId) return;
+    void enqueue(binding, async () => {
+      const entry = binding.local.attachments.find((item) => item.uploadId === uploadId);
+      binding.local.attachments = binding.local.attachments.filter((item) => item.uploadId !== uploadId);
+      await persist(binding); publish(binding);
+      await save(binding);
+      if (entry?.uri) await FileSystem.deleteAsync(entry.uri, { idempotent: true });
+    }).catch((error) => publish(binding, { error: String(error.message || error) }));
+  }, []);
+
+  const prepare = useCallback(async (text: string): Promise<MediaSend | undefined> => {
+    text = text.trim();
+    const binding = currentBinding();
+    if (!binding?.local.managed) return;
+    return enqueue(binding, async () => {
+      if (binding.local.conflict) throw new Error("別の端末の下書きと競合しています。再読込してください。");
+      if (binding.local.operationId) {
+        if (!binding.local.operationRetryAllowed) throw new Error("前の画像送信の受付状態が不明です。再送を止めています。");
+        binding.local.operationRetryAllowed = false;
+        await persist(binding); publish(binding);
+        const originalText = binding.local.operationText || "";
+        const images = binding.local.operationImages || [];
+        const send: MediaSend = { images, clientOperationId: binding.local.operationId,
+          identity: { storeId: binding.server.storeId, subjectId: binding.server.subjectId },
+          draft: { draftId: binding.local.draftId, scopeId: binding.scopeId, revision: binding.local.operationRevision || binding.local.revision },
+          input: { blocks: [...(originalText ? [{ type: "text" as const, text: originalText }] : []),
+            ...images.map((entry) => ({ type: "image" as const, mediaId: entry.mediaId }))] } };
+        sentBindings.set(send, binding); return send;
+      }
+      if (binding.local.attachments.some((entry) => !entry.image)) throw new Error("画像のアップロードを完了してください。");
+      await save(binding, text);
+      const images = binding.local.attachments.flatMap((entry) => entry.image ? [entry.image] : []);
+      if (!images.length && parseSlashCommandInput(text)) return;
+      const clientOperationId = Crypto.randomUUID();
+      binding.local.operationId = clientOperationId;
+      binding.local.operationRevision = binding.local.revision;
+      binding.local.operationText = text;
+      binding.local.operationImages = images;
+      await persist(binding); publish(binding);
+      const send: MediaSend = { images, clientOperationId, identity: { storeId: binding.server.storeId, subjectId: binding.server.subjectId }, draft: { draftId: binding.local.draftId, scopeId: binding.scopeId, revision: binding.local.revision },
+        input: { blocks: [...(text ? [{ type: "text" as const, text }] : []), ...images.map((entry) => ({ type: "image" as const, mediaId: entry.mediaId }))] } };
+      sentBindings.set(send, binding); return send;
+    });
+  }, []);
+  const commandAccepted = useCallback(async (text: string) => {
+    const binding = currentBinding();
+    if (!binding?.local.managed || binding.local.operationId) return;
+    await enqueue(binding, async () => {
+      if (binding.local.text !== text && binding.local.text !== "") return;
+      binding.local.text = "";
+      await persist(binding); await save(binding, ""); publish(binding);
+    });
+  }, []);
+  const admitted = useCallback(async (send: MediaSend) => {
+    const sent = sentBindings.get(send);
+    const binding = (sent && activeBindings.get(sent.registryKey)) || sent || currentBinding();
+    if (!binding || binding.local.operationId !== send.clientOperationId) return;
+    await enqueue(binding, async () => {
+      if (binding.local.operationId !== send.clientOperationId) return;
+      binding.local.admitted = true;
+      if (binding.local.text.trim() === binding.local.operationText) binding.local.text = "";
+      await persist(binding); publish(binding);
+    });
+  }, []);
+  const accepted = useCallback(async (send: MediaSend) => {
+    const sent = sentBindings.get(send);
+    const binding = (sent && activeBindings.get(sent.registryKey)) || sent || currentBinding();
+    if (!binding || binding.local.operationId !== send.clientOperationId) return;
+    await enqueue(binding, async () => {
+      if (binding.local.operationId !== send.clientOperationId) return;
+      const snapshot = await requestChatMedia<MediaDraftSnapshot>(binding.connection,
+        `/drafts?backendId=${encodeURIComponent(binding.backendId)}&scopeId=${encodeURIComponent(binding.scopeId)}`);
+      const remote = snapshot.draft;
+      // The Runner consumes exactly the sent revision. A newer remote edit is
+      // authoritative; never adopt its revision while clearing its attachments.
+      const sentRevision = binding.local.operationRevision || send.draft.revision;
+      const files = binding.local.attachments;
+      const currentText = binding.local.text;
+      const sentText = binding.local.operationText ?? "";
+      const localTextChanged = Boolean(currentText) && currentText.trim() !== sentText;
+      const remotelyChanged = remote && (remote.draftId !== send.draft.draftId || remote.revision > sentRevision + 1
+        || remote.mediaIds.length > 0 || Boolean(remote.text));
+      if (remotelyChanged && localTextChanged) {
+        binding.local.conflict = true;
+        binding.local.operationId = undefined;
+        await persist(binding);
+        publish(binding, { error: "別の端末で下書きが更新されました。送信後の入力は端末に保持しています。" });
+        return;
+      }
+      binding.local = {
+        draftId: remote?.draftId || binding.local.draftId, revision: remote?.revision ?? sentRevision + 1,
+        managed: true, text: remotelyChanged ? remote!.text : localTextChanged ? currentText : "",
+        attachments: remotelyChanged ? parseMediaImages(remote!.images).map((image) => ({ uploadId: Crypto.randomUUID(), mimeType: image.mimeType, image })) : [],
+      };
+      await persist(binding); publish(binding, { error: "" });
+      for (const file of files) if (file.uri) await FileSystem.deleteAsync(file.uri, { idempotent: true });
+      if (localTextChanged && !remotelyChanged) await save(binding);
+    });
+  }, []);
+  const retry = useCallback(async (allowRetry = true) => {
+    const binding = currentBinding();
+    if (!binding) return;
+    if (binding.local.operationId) {
+      const operation = await requestChatMedia<{ status: string; nativeAccepted: boolean }>(binding.connection,
+        `/operations/${encodeURIComponent(binding.local.operationId)}`);
+      if (operation.nativeAccepted === true) {
+        await accepted({ clientOperationId: binding.local.operationId,
+          draft: { scopeId: binding.scopeId, draftId: binding.local.draftId, revision: binding.local.operationRevision || binding.local.revision },
+          images: binding.local.operationImages || [], input: { blocks: [{ type: "text", text: binding.local.operationText || "" }] } });
+        return;
+      }
+      if (operation.status === "not_started") {
+        binding.local.operationId = undefined;
+        binding.local.admitted = false;
+        if (!binding.local.text) binding.local.text = binding.local.operationText || "";
+        await enqueue(binding, async () => { await save(binding); await persist(binding); });
+        publish(binding, { error: "前の送信は開始されていません。下書きから送信できます。" });
+        return;
+      }
+      if (allowRetry && (operation.status === "missing" || operation.status === "prepared")) {
+        binding.local.operationRetryAllowed = true;
+        await enqueue(binding, () => persist(binding));
+        publish(binding, { error: "送信ボタンで前と同じ内容を再試行できます。二重送信は防止されます。" });
+        return;
+      }
+      throw new Error("送信の受付状態がまだ確定していません。画像を保持して二重送信を止めています。");
+    }
+    publish(binding, { busy: true, error: "" });
+    try { await enqueue(binding, () => uploadPending(binding)); }
+    finally { publish(binding, { busy: false }); }
+  }, []);
+  const resolveConflict = useCallback(async (useRemote: boolean) => {
+    const binding = currentBinding();
+    if (!binding || binding.local.operationId) throw new Error("先に送信の受付状態を確認してください。");
+    await enqueue(binding, async () => {
+      const snapshot = await requestChatMedia<MediaDraftSnapshot>(binding.connection,
+        `/drafts?backendId=${encodeURIComponent(binding.backendId)}&scopeId=${encodeURIComponent(binding.scopeId)}`);
+      if (snapshot.storeId !== binding.server.storeId || snapshot.subjectId !== binding.server.subjectId) throw new Error("保存先が変わりました。");
+      const remote = snapshot.draft;
+      const previousFiles = binding.local.attachments;
+      binding.local = { ...binding.local, draftId: remote?.draftId || binding.local.draftId,
+        revision: remote?.revision || 0, conflict: false,
+        ...(useRemote ? { text: remote?.text || snapshot.legacyDraft?.text || "",
+          attachments: parseMediaImages(remote?.images).map((image) => ({ uploadId: Crypto.randomUUID(), mimeType: image.mimeType, image })) } : {}),
+      };
+      await persist(binding);
+      if (!useRemote) await uploadPending(binding, true);
+      publish(binding, { error: "" });
+      if (useRemote) for (const entry of previousFiles) if (entry.uri) await FileSystem.deleteAsync(entry.uri, { idempotent: true });
+    });
+  }, []);
+  const binding = currentBinding();
+  const identity = binding?.alive && binding.generation === generation && binding.connection.runnerUrl === options.runnerUrl
+    && binding.connection.runnerToken === options.runnerToken && binding.backendId === options.backendId && binding.scopeId === options.scopeId
+    ? { storeId: binding.server.storeId, subjectId: binding.server.subjectId } : undefined;
+  return { ...state, identity, conflict: Boolean(binding?.local.conflict), retryReady: Boolean(binding?.local.operationRetryAllowed),
+    pending: Boolean(binding?.local.operationId && binding.local.admitted),
+    paste, remove, prepare, commandAccepted, admitted, accepted, retry, resolveConflict, changeText };
+}

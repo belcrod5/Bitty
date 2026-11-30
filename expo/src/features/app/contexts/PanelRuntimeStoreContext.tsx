@@ -5,6 +5,7 @@ import type { SessionActivity } from "../utils/statusIcons";
 export type PanelRuntimeMarkerColor = "none" | "gray" | "red" | "yellow" | "green" | "black";
 
 export type PanelRuntimeSnapshot = {
+  historyVerified?: boolean;
   panelId: string;
   backendId?: string;
   selectedSessionId: string;

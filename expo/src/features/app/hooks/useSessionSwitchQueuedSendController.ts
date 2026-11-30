@@ -1,3 +1,4 @@
+import type { MediaSend } from "../../agent/media";
 import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import type {
   ComposerInputDisposition,
@@ -10,6 +11,8 @@ import { parseSlashCommandInput } from "../utils/statusText";
 type QueuedSendOptions = {
   inputDisposition?: ComposerInputDisposition;
   onAccepted?: () => void;
+  media?: MediaSend;
+  onNativeAccepted?: () => void;
   sttMeta?: SttMessageMeta;
   panelId?: string;
   sessionSnapshot?: ReplyRequestSessionSnapshot;
@@ -53,6 +56,10 @@ export function useSessionSwitchQueuedSendController({
     source: SessionSwitchQueuedSend["source"] = "send_reply_request"
   ) => {
     if (!isSessionRestoreSwitching()) return false;
+    if (options?.media) {
+      showChatBottomToast("assistant", "画像付き送信はチャットの読込完了後に再試行してください。");
+      return true;
+    }
     const normalized = String((transcriptOverride ?? transcript) || "").trim();
     if (!normalized) {
       options?.onAccepted?.();

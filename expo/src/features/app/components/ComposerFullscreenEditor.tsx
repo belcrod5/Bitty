@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useComposerImagePaste, type PastedImage } from "../hooks/useComposerImagePaste";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Ionicons } from "@expo/vector-icons";
 import {
   Platform,
@@ -25,6 +26,11 @@ import { createStylesByTheme, type VisualTheme } from "../theme/visualThemes";
 type SubmitKeyEvent = (typeof MACOS_CHAT_SUBMIT_KEY_EVENTS)[number];
 
 type ComposerFullscreenEditorProps = {
+  pasteScope?: string;
+  onImagePaste?: (image: PastedImage) => void;
+  onImagePasteError?: (message: string) => void;
+  attachments?: ReactNode;
+  hasAttachments?: boolean;
   visible: boolean;
   inputRef: RefObject<TextInput | null>;
   value: string;
@@ -38,6 +44,7 @@ type ComposerFullscreenEditorProps = {
 };
 
 export function ComposerFullscreenEditor({
+  pasteScope, onImagePaste, onImagePasteError, attachments, hasAttachments,
   visible,
   inputRef,
   value,
@@ -59,6 +66,7 @@ export function ComposerFullscreenEditor({
       <ModalTextInputDraft value={value} onChangeText={onChangeText}>
         {(draft) => (
           <ComposerFullscreenContent
+            pasteScope={pasteScope} onImagePaste={onImagePaste} onImagePasteError={onImagePasteError} attachments={attachments} hasAttachments={hasAttachments}
             inputRef={inputRef}
             draft={draft}
             history={history}
@@ -82,6 +90,7 @@ type ComposerFullscreenContentProps = Omit<
 };
 
 function ComposerFullscreenContent({
+  pasteScope, onImagePaste, onImagePasteError, attachments, hasAttachments,
   inputRef,
   draft,
   history,
@@ -91,6 +100,7 @@ function ComposerFullscreenContent({
   onFocus,
   onBlur,
 }: ComposerFullscreenContentProps) {
+  const pasteProps = useComposerImagePaste(onImagePaste, onImagePasteError, pasteScope);
   const { theme, themeId } = useVisualTheme();
   const componentStyles = componentStylesByTheme[themeId];
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -109,7 +119,7 @@ function ComposerFullscreenContent({
 
   const submit = (event?: NativeSyntheticEvent<TextInputSubmitEditingEventData>) => {
     const submittedDraft = event?.nativeEvent.text ?? draft.getValue();
-    if (!submittedDraft.trim() || submitPendingRef.current) return;
+    if ((!submittedDraft.trim() && !hasAttachments) || submitPendingRef.current) return;
     if (submittedDraft !== draft.getValue()) draft.changeText(submittedDraft);
     submitPendingRef.current = true;
     void onSubmit(submittedDraft, () => {
@@ -181,8 +191,10 @@ function ComposerFullscreenContent({
             )}
           </View>
         ) : null}
+        {attachments}
         <View style={componentStyles.inputWrap}>
           <TextInput
+            {...pasteProps}
             testID="composer-fullscreen-input"
             ref={inputRef}
             style={componentStyles.input}

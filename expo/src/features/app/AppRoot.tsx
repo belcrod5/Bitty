@@ -1,3 +1,4 @@
+import type { MediaSend } from "../agent/media";
 import { getVoiceOrchestrators } from "./utils/voiceOrchestratorClient";
 import { getVoiceControl } from "../appControl/voiceControl";
 import { useBrowserControl } from "./hooks/useBrowserControl";
@@ -691,12 +692,14 @@ function AppContent({ onReady }: { onReady?: () => void }) {
   const { mutate: mutateRunnerClientState, sessionNotesById, saveSessionNote,
     titleModelId, titleReasoningEffort, changeTitleSettings,
     messages: composerMessageHistory, recordMessage: recordComposerMessageHistory,
+    managedDraftKeys: managedComposerDraftKeys, setManagedDraft: setComposerManaged,
     drafts: composerDrafts, draftsLoaded: composerDraftsLoaded, setDraft: setComposerDraft, clearDraft: clearComposerDraft,
     scopeId: runnerClientStateScopeId, connectionInterrupted: runnerClientStateConnectionInterrupted } = useRunnerClientState({
       settingsLoaded, runnerUrl, localRunnerUrl, cloudflareRunnerUrl, runnerToken, backendId: llmBackend,
       setRegisteredDirectories, setSessionTitleOverridesById, setSessionMarkerColorsById,
     });
   useComposerDraftSync({ backendId: llmBackend, sessionId: selectedLlmSessionId, scopeId: runnerClientStateScopeId,
+    enabled: !managedComposerDraftKeys.includes(JSON.stringify([llmBackend, selectedLlmSessionId])),
     text: transcript, drafts: composerDrafts, loaded: composerDraftsLoaded, setText: setTranscript, setDraft: setComposerDraft });
   const [composerInputFocused, setComposerInputFocused] = useState(false);
   const [systemPrompt, setSystemPrompt] = useState("返答は1文で");
@@ -825,6 +828,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
   // /session-messages のメモリ+ファイルキャッシュ。キャッシュがあれば sinceCursor 差分
   // 取得に置き換わる。olderページング(cursor指定)は素通しで従来どおりサーバーへ。
   const { fetchRunnerSessionMessagesCached } = useSessionMessagesCacheController({
+    runnerUrl, runnerToken, manager: runnerWebSocketManager,
     fetchSessionMessages: fetchRunnerSessionMessages,
     onSessionDiagLog: handleSessionDiagLog,
   });
@@ -4329,6 +4333,8 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     source?: string;
   };
   type SendReplyOptions = {
+    media?: MediaSend;
+    onNativeAccepted?: () => void;
     inputDisposition?: ComposerInputDisposition;
     sttMeta?: SttMessageMeta;
     panelId?: string;
@@ -5493,7 +5499,21 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       requestedReasoningEffortHint: reasoningEffortHint,
     }, { throttleMs: 0, detailed: true });
     try {
-      const restored = await fetchRunnerSessionMessagesCached(sessionId, directory, { backendId });
+      const restored = await fetchRunnerSessionMessagesCached(sessionId, directory, { backendId,
+        onCached: (messages) => {
+          if (!isCurrentHydration()) return;
+          const preview = buildRestoredPanelConversation({ messages, panelId, sessionId });
+          setPanelRuntimeEntriesById((entries) => {
+            const entry = entries[panelId];
+            if (!entry || String(entry.snapshot.selectedSessionId || "") !== sessionId) return entries;
+            return { ...entries, [panelId]: { ...entry, snapshot: { ...entry.snapshot,
+              conversationMessages: preview.filter((message) => !message.inheritedFromParent),
+              inheritedConversationMessages: preview.filter((message) => message.inheritedFromParent),
+              historyVerified: false,
+            } } };
+          });
+        },
+      });
       const restoredSessionId = parseOptionalSessionId(restored.threadId);
       if (restoredSessionId && restoredSessionId !== sessionId) {
         throw new Error(`restored session mismatch: requested=${sessionId} received=${restoredSessionId}`);
@@ -5513,6 +5533,11 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       if (parseOptionalSessionId(hydratedPanelEntry?.snapshot.selectedSessionId || hydratedPanelEntry?.sessionId) !== sessionId) {
         return "superseded" as const;
       }
+      setPanelRuntimeEntriesById((entries) => {
+        const entry = entries[panelId];
+        return entry && entry.snapshot.selectedSessionId === sessionId
+          ? { ...entries, [panelId]: { ...entry, snapshot: { ...entry.snapshot, historyVerified: true } } } : entries;
+      });
       const restoredContextUsedPct = clampContextUsedPct(restored.contextUsedPct);
       const contextUsedPct = restoredContextUsedPct ?? contextUsedPctHint;
       const panelModelRef = normalizeModelRef(restored.modelRef || modelRefHint);
@@ -5852,6 +5877,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     void stopTtsPlayback({ interruptStream: true, reason: "streaming_stt_speech_begin" });
   }, [stopTtsPlayback, ttsLoading, ttsQueueProcessing, voiceInputDuringTtsAllowed]);
   const chatComposerContextValue = useChatComposerContextValue({
+    managedComposerDraftKeys, setComposerManaged,
     composerMessageHistory,
     composerDrafts, composerDraftsLoaded, setComposerDraft, runnerClientStateScopeId,
     chatComposerInputRef,

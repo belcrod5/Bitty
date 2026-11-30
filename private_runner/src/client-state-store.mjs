@@ -13,7 +13,7 @@ export class ClientStateStoreUnavailableError extends Error {
   }
 }
 
-export function createClientStateStore(storePath) {
+export function createClientStateStore(storePath, { mediaStore, ownerSubjectId } = {}) {
   let loaded = false;
   let queue = Promise.resolve();
   let state = {
@@ -158,6 +158,10 @@ export function createClientStateStore(storePath) {
 
   async function mutate(operation, { includeChanges = false } = {}) {
     return serialize(async () => {
+      if (mediaStore && operation?.type === "draft.set") {
+        const managed = await mediaStore.getDraft({ owner: ownerSubjectId(), backendId: operation.backendId, scopeId: operation.sessionId });
+        if (managed.draft) throw Object.assign(new Error("画像付き下書きは対応した入力欄で更新してください。"), { status: 409, code: "managed_media_draft" });
+      }
       const { previousSnapshot, changes } = await commit(() => apply(operation));
       const next = snapshot();
       return includeChanges
@@ -193,5 +197,19 @@ export function createClientStateStore(storePath) {
     getTitleSettings,
     setGeneratedTitle,
     getRegisteredDirectoryPaths: () => serialize(() => state.directories.map(({ path }) => path)),
+    readManagedDraft: (request) => serialize(async () => {
+      const result = await mediaStore.getDraft(request);
+      if (!result.draft) result.legacyDraft = {
+        text: state.drafts[sessionKey(request.backendId, request.scopeId)]?.text || "", clientStateRevision: state.revision,
+      };
+      return result;
+    }),
+    saveManagedDraft: (request) => serialize(async () => {
+      const current = await mediaStore.getDraft(request);
+      if (!current.draft && request.expectedClientStateRevision !== state.revision) {
+        throw Object.assign(new Error("下書きが更新されました。読み直してください。"), { status: 409, code: "media_draft_conflict" });
+      }
+      return mediaStore.putDraft(request);
+    }),
   };
 }

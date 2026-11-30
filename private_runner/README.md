@@ -2,6 +2,38 @@
 
 ローカルまたは自前環境でのみ動かす想定の API サーバーです。現在は `runner` 単体起動で、LLMは `runner -> /runner-ws -> codex app-server` の中継を使います。
 
+Node.js 22.13.0 以上を使用してください。チャット画像の参照管理に Node 同梱の SQLite を使用します。
+
+## チャット画像の保存
+
+画像機能は実装・検証中です。実画像の decode・縮小は FFmpeg で検証し、実機・実モデルでの受入確認は残っています。
+Runner の PATH に `ffmpeg` と `ffprobe` が必要です。FFmpeg 6.1 以上で PNG/JPEG/WebP decoder と `libwebp` encoder を含む構成を使用してください。
+macOS の既存 FFmpeg 7.1.1 で実画像テストを実行しています。Ubuntu の CI は `apt-get install ffmpeg` 後に同じテストを実行します。
+音声機能でも使う既存の FFmpeg を再利用し、sharp・ImageMagick の追加や engine 自動切替は行いません。
+
+貼り付け画像と生成画像の原本は、macOS では `~/Library/Application Support/Bitty/Runner/media/` に保存します。
+worktree・一時領域・会話本文へ原本を置かず、履歴と端末キャッシュには小さい画像参照を保持します。
+Linux はユーザーの data 領域、Windows は LocalAppData 配下の同じ `Bitty/Runner/media` を使用します。
+隔離した Runner やテストだけは `BITTY_MEDIA_DIRECTORY` で別の永続ディレクトリを指定できます。
+テストでは既存の環境値を使わず、テスト専用の一時ディレクトリを明示してください。
+
+画像 API は既存の認証 subject で所有権を確認します。画像本体は `GET /media/<mediaId>?variant=thumbnail|original` で別取得し、
+upload は `PUT /media/uploads/<uploadId>` のバイナリ body を使います。原本は最大 25 MiB、1 メッセージ最大 8 枚、
+PNG・JPEG・WebP の静止画に限定します。最大 40M pixels・1 辺 16384px で、サムネイルは EXIF の向きと透過を反映して最大 512px に別保存します。
+画像検査・変換は shell を使わず、ローカル画像の protocol/format/codec のみ許可し、decoder の pixel 上限を両処理へ設定します。
+各処理 10 秒・1 thread・stdout/stderr 各 64KiB・1 allocation 512MiB を上限にします（総 RSS の hard cap ではありません）。
+壊れた CRC・未完了ファイル・複数 frame は拒否します。原本の byte は再圧縮しません。
+native Codex の保存パスまたは inline 画像から取り込み、正式な取得 API のない fileId-only の結果は未取得として表示します。
+
+下書きは本文と画像参照を同じ revision で保存します。古い端末の更新や送信後の遅い clear で、新しい下書きを消しません。
+再接続で native 受付が不明な送信は、原本を保護して重複送信を止めます。
+送信済み原本と生成画像は保守的に保持し、再生成できるサムネイルと期限を過ぎた未使用 upload から段階的に整理します。
+親会話が消えたことだけでは、外部 fork が使っている可能性のある原本を削除しません。
+外部 fork での画像の継承表示と同一画像 ID の再利用は未対応です。現在の Bitty に fork 操作はありません。
+バックアップは `index.sqlite` と原本を整合した状態で一緒に保存してください。表示 cache は再作成できます。
+
+画像の設計・対応範囲と残る実機検証は [チャット画像の設計](../docs/chat-media-design.md) を参照してください。
+
 ## 認証モデル（setup と deploy の分離）
 この runner は API キー入力ではなく、`codex login` の OAuth ログイン状態を使います。
 

@@ -103,11 +103,12 @@ export function conversationItem(item) {
     .map((block) => block.text)
     .join("\n\n")
     .trim();
-  if (!text) return null;
+  const imageCount = (Array.isArray(item?.content) ? item.content : []).filter((block) => block?.type === "image").length;
+  if (!text && !imageCount) return null;
   return {
     id: String(item?.id || "").slice(0, 1024),
     role,
-    text,
+    text: text || `画像 ${imageCount} 枚`,
     ...(item?.createdAt ? { createdAt: String(item.createdAt).slice(0, 64) } : {}),
   };
 }

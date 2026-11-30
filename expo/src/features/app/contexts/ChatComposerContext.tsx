@@ -4,6 +4,8 @@ import type { SlashCommandOption } from "../components/SlashCommandSelectMenu";
 import type { ComposerDraft } from "../hooks/useComposerPersistence";
 
 export type ChatComposerContextValue = {
+  managedComposerDraftKeys?: readonly string[];
+  setComposerManaged?: (backendId: string, scopeId: string, managed: boolean) => void;
   composerMessageHistory: readonly string[];
   composerDrafts: readonly ComposerDraft[];
   composerDraftsLoaded: boolean;

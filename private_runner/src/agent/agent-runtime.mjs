@@ -5,6 +5,8 @@ import { createCodexBackend } from "../codex-turn-execution.mjs";
 import { createAgentService } from "./agent-service.mjs";
 import { createAgentHttpHandler, createAgentWsConnection } from "./agent-transport.mjs";
 import { createAgentWorkspaceAdmission } from "./agent-workspace-admission.mjs";
+import path from "node:path";
+import { createCodexMediaAdapter, codexImageSources } from "../codex-media.mjs";
 
 export const CONVERSATION_HISTORY_TOOL_INSTRUCTIONS = [
   "When asked to find a previous Bitty conversation, use the read-only `bitty-history` command instead of reading Codex or Claude session files.",
@@ -21,6 +23,7 @@ function historyContent(message) {
   const blocks = [];
   const text = String(message?.content || "");
   if (text) blocks.push({ type: "text", text });
+  if (Array.isArray(message?.images)) blocks.push(...message.images);
   const command = message?.commandExecution;
   if (command && typeof command === "object") {
     blocks.push({
@@ -38,6 +41,8 @@ function historyContent(message) {
 export function createPrivateRunnerAgentRuntime({
   claudeBinary,
   ownerSubjectId,
+  mediaService,
+  mediaNativeStoreId,
   dynamicTools,
   handleDynamicTool,
   stores,
@@ -72,6 +77,8 @@ export function createPrivateRunnerAgentRuntime({
   }
   if (typeof ownerSubjectId !== "string" || !ownerSubjectId.trim()) throw new TypeError("ownerSubjectId is required");
   const subjectId = ownerSubjectId;
+  const codexMedia = mediaService ? createCodexMediaAdapter({ store: mediaService, owner: subjectId,
+    nativeStoreId: mediaNativeStoreId, generatedRoot: path.join(mediaNativeStoreId, "generated_images") }) : null;
   const sessionStore = {
     bind: stores.bindSession,
     getBinding: stores.getSessionBinding,
@@ -107,6 +114,7 @@ export function createPrivateRunnerAgentRuntime({
   }
 
   const codexBackend = createCodexBackend({
+    ...(codexMedia ? { media: codexMedia } : {}),
     createClient: createCodexClient,
     listModels: listCodexModels,
     resolveSessionCwd: resolveCodexSessionCwd,
@@ -178,13 +186,82 @@ export function createPrivateRunnerAgentRuntime({
       const page = await listMessages(sessionRef.nativeSessionId, {
         source: "all", directory: cwd, cursor, sinceCursor, limit,
       });
+      let messages = page.messages;
+      let mediaSnapshot;
+      if (mediaService) {
+        const scope = { owner: subjectId, backendId: "codex", sessionId: sessionRef.nativeSessionId };
+        const paths = [...new Set(messages.flatMap((message) => message.nativeImagePaths || []))];
+        const inputPage = paths.length && mediaService.findInputHistoryByPaths
+          ? await mediaService.findInputHistoryByPaths({ ...scope, paths: paths.slice(0, 128) }) : { inputs: [] };
+        const unmatched = !cursor && !sinceCursor ? await mediaService.getInputHistory(scope) : { inputs: [] };
+        const inputs = new Map([...inputPage.inputs, ...unmatched.inputs].map((input) => [input.operationId, input]));
+        const matchedOperations = new Set();
+        messages = messages.map((message) => {
+          const input = [...inputs.values()].find((candidate) => candidate.itemId === message.itemId
+            || ((message.nativeImagePaths || []).length && message.nativeImagePaths.every((imagePath) =>
+              Object.values(candidate.paths || {}).includes(imagePath))));
+          if (!input) return message;
+          matchedOperations.add(input.operationId);
+          return { ...message, itemId: `media-operation:${input.operationId}`, clientOperationId: input.operationId,
+            role: "user", kind: undefined, content: input.text, images: input.images };
+        });
+        // One operation may be represented by both event_msg and response_item.
+        // Only its verified private path/native ID establishes this alias.
+        const seen = new Set();
+        messages = messages.filter((message) => {
+          if (!message.clientOperationId) return true;
+          if (seen.has(message.clientOperationId)) return false;
+          seen.add(message.clientOperationId);
+          return true;
+        });
+        const firstAt = messages.find((message) => message.at)?.at || "";
+        for (const input of unmatched.inputs.slice(-Math.min(20, limit || 20))) {
+          if (!matchedOperations.has(input.operationId) && input.itemId.startsWith("media-operation:")
+            && (!firstAt || input.at >= firstAt)) messages.push({
+            itemId: `media-operation:${input.operationId}`, clientOperationId: input.operationId,
+            role: "user", content: input.text, images: input.images, at: input.at,
+          });
+        }
+        messages.sort((left, right) => String(left.at || "").localeCompare(String(right.at || "")));
+        mediaSnapshot = await mediaService.snapshot({ ...scope, itemIds: messages.map((message) => message.imageItem?.id || message.itemId) });
+        const byItem = new Map(mediaSnapshot.items.map((item) => [item.itemId, item]));
+        for (const message of messages) {
+          const item = byItem.get(message.imageItem?.id || message.itemId);
+          if (item?.images.length) message.images = item.images;
+          message.mediaSnapshotRevision = mediaSnapshot.mediaRevision;
+          if (message.imageItem && !message.images?.length) {
+            for (const block of codexImageSources(message.imageItem)) {
+              const source = { nativeStoreId: mediaNativeStoreId, backendId: "codex", sessionId: sessionRef.nativeSessionId,
+                itemId: message.imageItem.id, blockId: block.blockId,
+                ...(message.imageItem.fileId ? { nativeFileId: message.imageItem.fileId } : {}) };
+              await (block.localPath ? mediaService.beginImport({ owner: subjectId, source })
+                : mediaService.markUnavailable({ owner: subjectId, source, reason: "history_source_unavailable" }));
+            }
+            if (message.imageItem.savedPath) {
+              void codexMedia.importItem(message.imageItem, { sessionId: sessionRef.nativeSessionId, cwd })
+                .catch(() => log.warn("[codex-media] History image could not be retained"));
+            }
+          }
+        }
+        // markUnavailable is a metadata commit; read all item states and revision
+        // from the same final snapshot before returning this page.
+        mediaSnapshot = await mediaService.snapshot({ ...scope, itemIds: messages.map((message) => message.imageItem?.id || message.itemId) });
+        const finalItems = new Map(mediaSnapshot.items.map((item) => [item.itemId, item]));
+        for (const message of messages) {
+          const item = finalItems.get(message.imageItem?.id || message.itemId);
+          message.images = item?.images || [];
+          message.mediaSnapshotRevision = mediaSnapshot.mediaRevision;
+        }
+      }
       return {
-        items: page.messages.map((message, index) => ({
+        items: messages.map((message, index) => ({
           id: String(message.itemId || `${sessionRef.nativeSessionId}:${index}`),
           role: String(message.role || "assistant"),
           content: historyContent(message),
           ...(message.at ? { createdAt: String(message.at) } : {}),
-          ...(message.kind ? { itemType: String(message.kind) } : {}),
+          ...(message.kind && message.kind !== "image" ? { itemType: String(message.kind) } : {}),
+          ...(message.clientOperationId ? { clientOperationId: message.clientOperationId } : {}),
+          ...(message.mediaSnapshotRevision !== undefined ? { mediaSnapshotRevision: message.mediaSnapshotRevision } : {}),
           ...(Number.isSafeInteger(message.outputTokens) && message.outputTokens >= 0
             ? { outputTokens: message.outputTokens } : {}),
         })),
@@ -195,6 +272,8 @@ export function createPrivateRunnerAgentRuntime({
         ...(page.contextUsage ? { contextUsage: page.contextUsage } : {}),
         modelId: String(page.modelRef || ""),
         reasoningEffort: String(page.reasoningEffort || ""),
+        ...(mediaSnapshot ? { storeId: mediaSnapshot.storeId, subjectId: mediaSnapshot.subjectId,
+          mediaRevision: mediaSnapshot.mediaRevision } : {}),
       };
     },
   });
@@ -218,6 +297,7 @@ export function createPrivateRunnerAgentRuntime({
     onRevoke: (workspace) => service?.cancelRunsInWorkspace(workspace),
   });
   service = createAgentService({
+    mediaService,
     backends: [codexBackend, claudeBackend],
     operationStore: {
       inspect: stores.inspectOperation,
@@ -278,6 +358,7 @@ export function createPrivateRunnerAgentRuntime({
   return {
     service,
     ownerSubjectId: subjectId,
+    media: codexMedia,
     workspaceAdmission,
     httpHandler,
     close: async () => Promise.allSettled([codexBackend.close(), claudeBackend.close()]),

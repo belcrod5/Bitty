@@ -26,6 +26,8 @@ import { createLlmFileExecutionTools } from "./llm-file-execution-tools.mjs";
 import { createLlmFilePatchTools } from "./llm-file-patch-tools.mjs";
 import { createLlmAcpSessionStore } from "./llm-acp-session-store.mjs";
 import { ClientStateStoreUnavailableError, createClientStateStore } from "./client-state-store.mjs";
+import { createChatMediaStore } from "./chat-media-store.mjs";
+import { createChatMediaHttpHandler } from "./chat-media-http.mjs";
 import { createLlmCliRolloutWriter } from "./llm-cli-rollout-writer.mjs";
 import { createLlmCliSessionIndex } from "./llm-cli-session-index.mjs";
 import { parseLlmSessionRelationship } from "./llm-session-metadata.mjs";
@@ -76,6 +78,7 @@ import { createOrchestratorActivity } from "./orchestrator-activity.mjs";
 import { createSkiaBoardIngest } from "./skia-board-ingest.mjs";
 import { createApprovalPushService } from "./approval-push-service.mjs";
 import { createPrivateRunnerAgentRuntime } from "./agent/agent-runtime.mjs";
+import { codexMediaItems, projectCodexMediaForLegacy } from "./codex-media.mjs";
 import { createCodexRawSessionOwnership } from "./agent/codex-raw-session-ownership.mjs";
 import {
   createTurnCompletionNotifier,
@@ -323,6 +326,7 @@ const CODEX_WS_RELAY_EVENT_MAX = Math.max(
   100,
   Number(process.env.CODEX_WS_RELAY_EVENT_MAX || 6000)
 );
+const CODEX_WS_MAX_PAYLOAD_BYTES = 100 * 1024 * 1024;
 const CODEX_WS_RELAY_IDLE_TTL_MS = Math.max(
   10000,
   Number(process.env.CODEX_WS_RELAY_IDLE_TTL_MS || 30 * 60 * 1000)
@@ -519,7 +523,10 @@ const CLIENT_STATE_STORE_PATH = path.resolve(
   WORKSPACE_ROOT,
   process.env.CLIENT_STATE_STORE_PATH || "private_runner/logs/client_state.json"
 );
-const clientStateStore = createClientStateStore(CLIENT_STATE_STORE_PATH);
+const mediaService = createChatMediaStore({ directory: process.env.BITTY_MEDIA_DIRECTORY });
+const clientStateStore = createClientStateStore(CLIENT_STATE_STORE_PATH, {
+  mediaStore: mediaService, ownerSubjectId: () => runnerLoginService.ownerSubjectId,
+});
 const SKIA_BOARD_STORE_PATH = path.resolve(
   WORKSPACE_ROOT,
   process.env.SKIA_BOARD_STORE_PATH || "private_runner/logs/skia_board_state.json"
@@ -1587,6 +1594,7 @@ const orchestratorActivity = createOrchestratorActivity({ broadcast: (payload) =
   }
 }, log: RUNNER_LOG_REQUESTS ? (message) => console.log(message) : null });
 const agentRuntime = createPrivateRunnerAgentRuntime({
+  mediaService, mediaNativeStoreId: CODEX_HOME,
   claudeBinary: AGENT_CLAUDE_BINARY, ownerSubjectId: runnerLoginService.ownerSubjectId, dynamicTools: calendarConversationDynamicTools(), handleDynamicTool: dispatchCalendarTool,
   stores: {
     bindSession: bindAgentSession, getSessionBinding: getAgentSessionBinding, getSessionMode: getAgentSessionMode,
@@ -1638,6 +1646,14 @@ const agentRuntime = createPrivateRunnerAgentRuntime({
 });
 ({ service: agentService } = agentRuntime);
 const { httpHandler: agentHttpHandler, ownerSubjectId: agentOwnerSubjectId } = agentRuntime;
+const chatMediaHttpHandler = createChatMediaHttpHandler({ store: mediaService, clientStateStore, json, readJsonBody });
+if (!RUNNER_SKIP_SERVER_START) {
+  let maintenance;
+  setInterval(() => {
+    if (!maintenance) maintenance = mediaService.recover({ limit: 4 }).then(() => mediaService.collectGarbage({ limit: 64 }))
+      .catch(() => {}).finally(() => { maintenance = null; });
+  }, 60_000).unref();
+}
 const appControlService = createAppControlService({
   sendEnvelope: sendRunnerWsEnvelope,
   validateTarget: async (target, context) => {
@@ -6356,8 +6372,8 @@ const handleRunnerRequest = async (req, res) => {
       }
       return json(res, 200, patch ? { ok: true, patch } : { ok: true, snapshot }, headers);
     } catch (error) {
-      return json(res, error instanceof ClientStateStoreUnavailableError ? 503 : 400, {
-        error: "client_state_unavailable",
+      return json(res, error instanceof ClientStateStoreUnavailableError ? 503 : error.status || 400, {
+        error: error.code || "client_state_unavailable",
         message: errorMessage(error),
       });
     }
@@ -6455,6 +6471,7 @@ const handleRunnerRequest = async (req, res) => {
   }
 
   if (await appControlHttpHandler(req, res, reqUrl, pathname)) return;
+  if (await chatMediaHttpHandler(req, res, reqUrl, pathname)) return;
   if (await agentHttpHandler(req, res, reqUrl, pathname)) return;
 
   if (req.method === "GET" && (pathname === "/directories" || pathname === "/computer")) {
@@ -8359,117 +8376,6 @@ function pickFirstNonEmptyString(...values) {
   return "";
 }
 
-function extractImageGenerationCompactSummary(item) {
-  const readImageUrl = (candidate) => {
-    if (typeof candidate === "string") {
-      const trimmed = candidate.trim();
-      return trimmed || "";
-    }
-    if (!candidate || typeof candidate !== "object") return "";
-    return pickFirstNonEmptyString(
-      candidate.url,
-      candidate.imageUrl,
-      candidate.image_url,
-      candidate.uri,
-      candidate.src
-    );
-  };
-  const readImageCollection = (candidate) => {
-    if (!Array.isArray(candidate)) return { count: 0, coverImageUrl: "" };
-    const count = candidate.length;
-    let coverImageUrl = "";
-    for (const entry of candidate) {
-      const next = readImageUrl(entry);
-      if (next) {
-        coverImageUrl = next;
-        break;
-      }
-    }
-    return { count, coverImageUrl };
-  };
-  const candidates = [
-    item.images,
-    item.imageUrls,
-    item.results,
-    item.generatedImages,
-    item.output?.images,
-    item.output?.results,
-    item.payload?.images,
-    item.payload?.results,
-  ];
-  for (const candidate of candidates) {
-    const summary = readImageCollection(candidate);
-    if (summary.count > 0) return summary;
-  }
-  const directUrl = pickFirstNonEmptyString(
-    item.coverImageUrl,
-    item.thumbnailUrl,
-    item.previewUrl,
-    item.imageUrl,
-    item.image_url
-  );
-  if (directUrl) {
-    return { count: 1, coverImageUrl: directUrl };
-  }
-  return { count: 0, coverImageUrl: "" };
-}
-
-function compactImageGenerationItemForResume(item) {
-  if (!item || typeof item !== "object" || Array.isArray(item)) return item;
-  const summary = extractImageGenerationCompactSummary(item);
-  const compact = {
-    id: pickFirstNonEmptyString(item.id),
-    type: "imageGeneration",
-    status: pickFirstNonEmptyString(item.status, item.state, item.phase),
-    createdAt: pickFirstNonEmptyString(item.createdAt),
-    startedAt: pickFirstNonEmptyString(item.startedAt),
-    completedAt: pickFirstNonEmptyString(item.completedAt),
-    updatedAt: pickFirstNonEmptyString(item.updatedAt),
-    error: item.error && typeof item.error === "object"
-      ? {
-          message: pickFirstNonEmptyString(item.error.message),
-          code: pickFirstNonEmptyString(item.error.code),
-        }
-      : undefined,
-    summary: {
-      count: Number.isFinite(Number(summary.count)) ? Number(summary.count) : 0,
-      coverImageUrl: summary.coverImageUrl || undefined,
-    },
-  };
-  if (!compact.id) delete compact.id;
-  if (!compact.status) delete compact.status;
-  if (!compact.createdAt) delete compact.createdAt;
-  if (!compact.startedAt) delete compact.startedAt;
-  if (!compact.completedAt) delete compact.completedAt;
-  if (!compact.updatedAt) delete compact.updatedAt;
-  if (!compact.error?.message && !compact.error?.code) delete compact.error;
-  if (!compact.summary.count && !compact.summary.coverImageUrl) delete compact.summary;
-  return compact;
-}
-
-function sanitizeRunnerResumePayload(payload, responseRpcMethod) {
-  if (String(responseRpcMethod || "").trim() !== "thread/resume") return payload;
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return payload;
-  const result = payload.result;
-  if (!result || typeof result !== "object" || Array.isArray(result)) return payload;
-  const thread = result.thread;
-  if (!thread || typeof thread !== "object" || Array.isArray(thread)) return payload;
-  const turns = Array.isArray(thread.turns) ? thread.turns : [];
-  if (turns.length === 0) return payload;
-  for (const turn of turns) {
-    if (!turn || typeof turn !== "object" || Array.isArray(turn)) continue;
-    const items = Array.isArray(turn.items) ? turn.items : [];
-    if (items.length === 0) continue;
-    for (let i = 0; i < items.length; i += 1) {
-      const item = items[i];
-      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-      if (String(item.type || "").trim() !== "imageGeneration") continue;
-      items[i] = compactImageGenerationItemForResume(item);
-    }
-  }
-  return payload;
-}
-
 function sendCodexRelayControl(relay, ws, payload) {
   if (!isCodexRelayEnvelopeClient(ws)) {
     return sendRelayControl(ws, payload);
@@ -8594,8 +8500,7 @@ function sendCodexRelayRpcToClient(relay, ws, text, seq, options = {}) {
   const responseRpcMethod = String(options.responseRpcMethod || "").trim();
   const operationId = String(options.operationId || relay.runnerWsLlmOperationId || "").trim();
   const sessionId = String(options.sessionId || relay.runnerWsLlmSessionId || "").trim();
-  const parsedPayload = parseCodexRelayJsonPayload(text);
-  const envelopePayload = sanitizeRunnerResumePayload(parsedPayload, responseRpcMethod);
+  const envelopePayload = parseCodexRelayJsonPayload(text);
   return sendRunnerWsEnvelope(ws, {
     channel: "llm",
     op: "rpc",
@@ -8627,7 +8532,7 @@ const {
   handleClientTurnLifecycle: handleCalendarClientTurnLifecycle,
 } = calendarRelayService;
 
-function parseCodexRpcMeta(rawData, isBinary) {
+function parseCodexRpcMeta(rawData, isBinary, parsedPayload) {
   if (isBinary) return null;
   try {
     const pickFirstString = (...values) => {
@@ -8701,11 +8606,8 @@ function parseCodexRpcMeta(rawData, isBinary) {
         return "";
       }
     };
-    const text = Buffer.isBuffer(rawData)
-      ? rawData.toString("utf8")
-      : String(rawData ?? "");
-    if (!text || text.length > 200000) return null;
-    const payload = JSON.parse(text);
+    const payload = parsedPayload || parseCodexRpcObject(rawData, isBinary);
+    if (!payload) return null;
     const method = typeof payload?.method === "string" ? payload.method : "";
     const id = (typeof payload?.id === "number" && Number.isFinite(payload.id)) || typeof payload?.id === "string"
       ? payload.id
@@ -9337,8 +9239,19 @@ function handleCodexRelayUpstreamMessage(relay, data, isBinary, params = {}) {
   const remote = String(params.remote || relay.remote || "unknown");
   const endpoint = String(params.endpoint || relay.endpoint || RUNNER_WS_PATH);
   relay.updatedAtMs = codexRelayNowMs();
-  const meta = parseCodexRpcMeta(data, isBinary);
-  const rpcPayload = parseCodexRpcObject(data, isBinary);
+  // A 25 MiB image expands to about 34 MiB in native JSON. Parse that bounded
+  // frame once before metadata, replay, or client delivery; an unparsed frame
+  // must never bypass the media projection.
+  const frameBytes = Buffer.isBuffer(data) ? data.length : Buffer.byteLength(String(data || ""));
+  const nativePayload = !isBinary && frameBytes <= CODEX_WS_MAX_PAYLOAD_BYTES
+    ? parseCodexRpcObject(data, false, CODEX_WS_MAX_PAYLOAD_BYTES) : null;
+  if (!nativePayload) {
+    void appendCodexWsProxyDebug("upstream_frame_omitted", { relayId: relay.relayId, frameBytes, isBinary: Boolean(isBinary) });
+    relay.upstreamWs?.close(frameBytes > CODEX_WS_MAX_PAYLOAD_BYTES ? 1009 : 1002, "Invalid Codex JSON-RPC frame");
+    return;
+  }
+  const meta = parseCodexRpcMeta(null, false, nativePayload);
+  let rpcPayload = nativePayload;
   if (rpcPayload?.method) void observeRawSessionChildren(rpcPayload.method, rpcPayload.params).catch(() => {});
   if (relay.usageAccount && rpcPayload?.method) observeCodexUsageNotification(relay.usageAccount, rpcPayload.method, rpcPayload.params);
   if (meta?.method === "account/chatgptAuthTokens/refresh" && meta.id !== null) {
@@ -9371,6 +9284,17 @@ function handleCodexRelayUpstreamMessage(relay, data, isBinary, params = {}) {
     });
     return;
   }
+  for (const item of codexMediaItems(nativePayload).slice(-8)) {
+    if (["in_progress", "inProgress", "running"].includes(item.status)) continue;
+    void agentRuntime.media?.importItem(item, {
+      sessionId: nativePayload?.params?.threadId || nativePayload?.result?.thread?.id || relay.threadId,
+      turnId: item.mediaTurnId || nativePayload?.params?.turnId || relay.currentTurnId || "",
+      cwd: relay.threadCwd || "",
+    }).catch(() => console.warn("[codex-media] Generated image could not be retained"));
+  }
+  rpcPayload = projectCodexMediaForLegacy(nativePayload);
+  if (nativePayload && !rpcPayload) return;
+  if (rpcPayload) data = JSON.stringify(rpcPayload);
   if (handleCalendarUpstreamToolCall(relay, rpcPayload, data)) return;
   // The legacy relay has no question UI. Settle in the Runner instead of leaving Codex waiting.
   if (rpcPayload?.method === "item/tool/requestUserInput" &&
@@ -9861,6 +9785,7 @@ function createCodexRelayWithUpstream(params = {}) {
   ensureCodexRelayCapacity();
   const upstreamWs = new WebSocket(upstreamUrl, protocols, {
     headers: upstreamHeaders,
+    maxPayload: CODEX_WS_MAX_PAYLOAD_BYTES,
   });
   const relay = createCodexRelayContext({
     endpoint,

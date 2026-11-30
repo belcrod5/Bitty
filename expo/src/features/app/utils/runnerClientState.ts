@@ -116,7 +116,7 @@ export async function requestRunnerClientState(options: {
       if (!(error instanceof SyntaxError)) throw new RunnerClientStateConnectionError(error);
       return {};
     });
-    if (!response.ok) throw new Error(String(payload?.message || `Runner HTTP ${response.status}`));
+    if (!response.ok) throw Object.assign(new Error(String(payload?.message || `Runner HTTP ${response.status}`)), { code: payload?.error, status: response.status });
     let snapshot = payload?.snapshot as RunnerClientState | undefined;
     if (payload && Object.hasOwn(payload, "patch")) {
       const patch = payload.patch;

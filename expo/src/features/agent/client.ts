@@ -1,3 +1,4 @@
+import { parseMediaImages } from "./media";
 import { isApprovalAction, type ApprovalRequest } from "../codex/approvalFlow";
 import type { UserInputRequest } from "../codex/userInput";
 import type {
@@ -77,6 +78,7 @@ export type BackendStatus = {
       catalog?: Array<{ modelId?: string; label?: string; effortOptions?: string[]; serviceTiers?: string[] }>;
     };
     workspace?: { admission?: boolean };
+    mediaReferences?: { version?: number; input?: boolean; output?: boolean };
     operations?: { compact?: boolean; schedule?: boolean };
   };
 };
@@ -189,6 +191,9 @@ function agentItemAsCodexItem(payload: Record<string, unknown>) {
     id: String(payload.itemId || ""),
     type: itemType === "assistant" ? "agentMessage" : itemType,
     ...(Array.isArray(payload.content) ? { content: payload.content } : {}),
+    ...(typeof payload.storeId === "string" && typeof payload.subjectId === "string" ? {
+      storeId: payload.storeId, subjectId: payload.subjectId, mediaSnapshotRevision: payload.mediaSnapshotRevision,
+    } : {}),
   };
 }
 
@@ -425,12 +430,12 @@ function createAgentRunEventPump(options: AgentRunEventPumpOptions) {
       }
     } else if (event.type === "item.completed") {
       const content = Array.isArray(payload.content) ? payload.content : [];
-      const finalText = content
+      const finalText = (payload.itemType === "assistant" ? content : [])
         .filter((block) => object(block).type === "text")
         .map((block) => String(object(block).text || ""))
         .join("");
-      if (finalText) {
-        if (!reply) options.onDelta?.(finalText, payload);
+      if (finalText || parseMediaImages(content).length) {
+        if (finalText && !reply) options.onDelta?.(finalText, payload);
         reply = finalText;
         options.onAgentMessageCompleted?.(finalText, payload);
       }
@@ -564,6 +569,7 @@ export function startAgentTurnWithRawFallback(
 
   const promise = (async (): Promise<CodexAppServerTurnResult> => {
     if (!manager || (!options.preferNeutralAgent && !options.backendId)) {
+      if (options.input || options.draft) throw new Error("Managed images require the Agent connection");
       const raw = startRaw();
       activeInterrupt = raw.interrupt;
       if (interrupted) await raw.interrupt();
@@ -575,6 +581,8 @@ export function startAgentTurnWithRawFallback(
     } catch {
       status = null;
     }
+    if ((options.input || options.draft) && (status?.capabilities?.mediaReferences?.version !== 1
+      || !status.capabilities.mediaReferences.input)) throw new Error("This backend does not support managed images");
     if (!status?.readiness?.ready) {
       if (!options.rawFallbackBackendId || backendId !== options.rawFallbackBackendId) {
         throw new Error(status?.readiness?.reason || "Selected Agent Backend is unavailable");
@@ -618,7 +626,7 @@ export function startAgentTurnWithRawFallback(
       }
     }
 
-    const clientOperationId = operationId(String(options.traceId || ""));
+    const clientOperationId = options.clientOperationId || operationId(String(options.traceId || ""));
     const requestedSessionId = String(options.threadId || "").trim();
     if (requestedSessionId) {
       const handoff = await manager.request({
@@ -704,7 +712,8 @@ export function startAgentTurnWithRawFallback(
           backendId,
           ...(options.appControlOrigin ? { appControlOrigin: options.appControlOrigin } : {}),
           ...(requestedSessionId ? { sessionRef: { backendId, nativeSessionId: requestedSessionId } } : { cwd: options.cwd }),
-          input: { blocks: [{ type: "text", text: options.inputText }] },
+          input: options.input || { blocks: [{ type: "text", text: options.inputText }] },
+          ...(options.draft ? { draft: options.draft } : {}),
           ...(capabilities.model?.select && options.model ? { model: options.model } : {}),
           ...(capabilities.model?.effort && options.effort ? { effort: options.effort } : {}),
           ...(capabilities.model?.serviceTier && options.serviceTier ? { serviceTier: options.serviceTier } : {}),

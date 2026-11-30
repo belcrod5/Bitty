@@ -1,3 +1,4 @@
+import { parseMediaImages } from "../../agent/media";
 import type { RunnerSessionMessage } from "../hooks/useLlmSessionExplorer";
 import { utf8ByteLength } from "../../ws/networkUsageMetrics";
 
@@ -7,7 +8,7 @@ import { utf8ByteLength } from "../../ws/networkUsageMetrics";
 
 // キャッシュフォーマットのバージョン。行スキーマやヘッダを変えるときはインクリメントする。
 // 不一致のキャッシュは読み込まず破棄する(旧フォーマットのマイグレーションはしない)。
-export const SESSION_MESSAGES_CACHE_VERSION = 3;
+export const SESSION_MESSAGES_CACHE_VERSION = 4;
 export const SESSION_MESSAGES_CACHE_DIR_NAME = "session-messages-cache";
 export const SESSION_MESSAGES_CACHE_INDEX_FILE_NAME = "index.json";
 // 容量とmoreAfter連鎖の上限。⑤(通信量計測)の結果に合わせてここだけ調整する。
@@ -185,6 +186,13 @@ function parseCachedRow(raw: unknown): RunnerSessionMessage | null {
     outputTokens: typeof item.outputTokens === "number" && Number.isSafeInteger(item.outputTokens)
       && item.outputTokens >= 0 ? item.outputTokens : undefined,
     commandExecution,
+    ...(parseMediaImages(item.images).length ? { images: parseMediaImages(item.images) } : {}),
+    ...(item.mediaIdentity && typeof item.mediaIdentity === "object"
+      && typeof (item.mediaIdentity as Record<string, unknown>).storeId === "string"
+      && typeof (item.mediaIdentity as Record<string, unknown>).subjectId === "string" ? {
+        mediaIdentity: { storeId: String((item.mediaIdentity as Record<string, unknown>).storeId), subjectId: String((item.mediaIdentity as Record<string, unknown>).subjectId) },
+        mediaSnapshotRevision: Number.isSafeInteger(item.mediaSnapshotRevision) ? Number(item.mediaSnapshotRevision) : 0,
+      } : {}),
   };
 }
 

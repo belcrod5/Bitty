@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		B17A0D10100000000000000D /* BittyComposerPaste.mm in Sources */ = {isa = PBXBuildFile; fileRef = B17A0D10100000000000000E /* BittyComposerPaste.mm */; };
 		0BE0BDC49CF831386E0F92D0 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 8B33778D31332FC949F76036 /* PrivacyInfo.xcprivacy */; };
 		45C4E427092B229B6F74F39D /* libPods-bitty-macOS.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 6C67466977E94B24522DDD18 /* libPods-bitty-macOS.a */; };
 		5142014D2437B4B30078DB4F /* AppDelegate.mm in Sources */ = {isa = PBXBuildFile; fileRef = 5142014C2437B4B30078DB4F /* AppDelegate.mm */; };
@@ -23,6 +24,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		B17A0D10100000000000000E /* BittyComposerPaste.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = BittyComposerPaste.mm; sourceTree = "<group>"; };
 		514201492437B4B30078DB4F /* bitty.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = bitty.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		5142014B2437B4B30078DB4F /* AppDelegate.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = AppDelegate.h; sourceTree = "<group>"; };
 		5142014C2437B4B30078DB4F /* AppDelegate.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = AppDelegate.mm; sourceTree = "<group>"; };
@@ -79,6 +81,7 @@
 			children = (
 				5142014B2437B4B30078DB4F /* AppDelegate.h */,
 				5142014C2437B4B30078DB4F /* AppDelegate.mm */,
+				B17A0D10100000000000000E /* BittyComposerPaste.mm */,
 				B17A0D101000000000000002 /* BittyAudioModule.mm */,
 				B17A0D101000000000000004 /* BittyMicrophoneModule.mm */,
 				B17A0D101000000000000006 /* BittyTtsEffectsModule.mm */,
@@ -339,6 +342,7 @@
 			files = (
 				514201582437B4B40078DB4F /* main.m in Sources */,
 				5142014D2437B4B30078DB4F /* AppDelegate.mm in Sources */,
+				B17A0D10100000000000000D /* BittyComposerPaste.mm in Sources */,
 				B17A0D101000000000000001 /* BittyAudioModule.mm in Sources */,
 				B17A0D101000000000000003 /* BittyMicrophoneModule.mm in Sources */,
 				B17A0D101000000000000005 /* BittyTtsEffectsModule.mm in Sources */,

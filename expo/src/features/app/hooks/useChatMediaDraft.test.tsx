@@ -1,0 +1,309 @@
+import { useState } from "react";
+import { act, renderHook, waitFor } from "@testing-library/react-native";
+import { useChatMediaDraft } from "./useChatMediaDraft";
+import type { MediaSend } from "../../agent/media";
+import type { RunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketManager";
+
+const mockFiles = new Map<string, string>();
+const mockRemote = new Map<string, any>();
+const mockUpload = jest.fn();
+const mockRequest = jest.fn();
+let mockCount = 0;
+let mockOperation = { status: "unknown", nativeAccepted: false };
+let mockExpired = false;
+jest.mock("expo-crypto", () => ({
+  CryptoDigestAlgorithm: { SHA256: "SHA256" }, randomUUID: () => `operation-${++mockCount}`,
+  digestStringAsync: async (_algorithm: string, text: string) => require("node:crypto").createHash("sha256").update(text).digest("hex"),
+}));
+jest.mock("expo-file-system/legacy", () => ({
+  documentDirectory: "file:///documents/",
+  getInfoAsync: async (uri: string) => ({ exists: mockFiles.has(uri), size: (mockFiles.get(uri) || "").length }),
+  makeDirectoryAsync: async () => {},
+  writeAsStringAsync: async (uri: string, text: string) => { mockFiles.set(uri, text); },
+  readAsStringAsync: async (uri: string) => { if (!mockFiles.has(uri)) throw new Error("missing"); return mockFiles.get(uri); },
+  moveAsync: async ({ from, to }: { from: string; to: string }) => { mockFiles.set(to, mockFiles.get(from)!); mockFiles.delete(from); },
+  copyAsync: async ({ from, to }: { from: string; to: string }) => { mockFiles.set(to, mockFiles.get(from)!); },
+  deleteAsync: async (uri: string) => { mockFiles.delete(uri); },
+}));
+jest.mock("../../agent/client", () => ({ getAgentBackendStatus: async () => ({ capabilities: { mediaReferences: { version: 1, input: true } } }) }));
+jest.mock("../utils/chatMedia", () => ({ requestChatMedia: (...args: unknown[]) => mockRequest(...args), uploadChatImage: (...args: unknown[]) => mockUpload(...args) }));
+const identity = { storeId: "store", subjectId: "owner" };
+const descriptor = { type: "image", mediaId: "image1", mimeType: "image/png", byteSize: 11, width: 20, height: 10, status: "ready", revision: 1 };
+const manager = {} as RunnerWebSocketManager;
+const paste = { uri: "file:///documents/chat-media-staging/paste", mimeType: "image/png" };
+
+beforeEach(() => {
+  mockFiles.clear(); mockRemote.clear(); mockCount = 0; mockOperation = { status: "unknown", nativeAccepted: false }; mockExpired = false;
+  mockFiles.set(paste.uri, "IMAGE-BYTES");
+  mockUpload.mockReset().mockResolvedValue({ ...identity, image: descriptor });
+  mockRequest.mockReset().mockImplementation(async (_connection: unknown, path: string, body?: any) => {
+    if (path === "") return { ...identity, maxBytes: 25 * 1024 * 1024, maxImages: 8, supportedMimeTypes: ["image/png"] };
+    if (path.startsWith("/operations/")) return mockOperation;
+    if (path.startsWith("/uploads/")) {
+      if (mockExpired) throw Object.assign(new Error("expired"), { status: 404 });
+      return { ...identity, image: descriptor };
+    }
+    const scope = body?.scopeId || new URL(`https://runner${path}`).searchParams.get("scopeId")!;
+    const remote = mockRemote.get(scope);
+    if (body) {
+      if ((remote?.revision || 0) !== body.expectedRevision) throw Object.assign(new Error("conflict"), { status: 409 });
+      mockRemote.set(scope, { ...body, revision: body.expectedRevision + 1, images: body.mediaIds.length ? [descriptor] : [] });
+    }
+    return { ...identity, draft: mockRemote.get(scope) || null, legacyDraft: { text: "caption", clientStateRevision: 3 } };
+  });
+});
+
+async function renderComposer(scope = "session") {
+  const hook = await renderHook(() => {
+    const [text, setText] = useState("caption");
+    const draft = useChatMediaDraft({ runnerUrl: "https://runner", runnerToken: "token", backendId: "codex", scopeId: scope, text, setText, manager });
+    return { draft, text };
+  });
+  await waitFor(() => expect(hook.result.current.draft.supported).toBe(true));
+  return hook;
+}
+
+async function attach(hook: Awaited<ReturnType<typeof renderComposer>>) {
+  await act(async () => { await hook.result.current.draft.paste(paste); });
+  expect(hook.result.current.draft.images).toHaveLength(1);
+}
+
+function consume(scope: string) {
+  const remote = mockRemote.get(scope);
+  mockRemote.set(scope, { ...remote, text: "", mediaIds: [], images: [], revision: remote.revision + 1 });
+}
+
+test("durable draft stores local paths and server references, never image bytes", async () => {
+  const hook = await renderComposer();
+  await attach(hook);
+  const manifest = [...mockFiles].find(([name]) => name.endsWith("draft.json"))![1];
+  expect(manifest).not.toContain("IMAGE-BYTES");
+  expect(manifest).not.toContain("base64");
+  expect(JSON.parse(manifest).attachments[0]).toMatchObject({ image: { mediaId: "image1" } });
+  expect(mockRemote.get("session").mediaIds).toEqual(["image1"]);
+  await hook.unmount();
+});
+
+test("image-only sends use one CAS manifest and survive an uncertain acceptance", async () => {
+  const hook = await renderComposer(); await attach(hook);
+  await act(async () => hook.result.current.draft.changeText("  \n"));
+  let send!: MediaSend;
+  await act(async () => { send = (await hook.result.current.draft.prepare("  \n"))!; });
+  expect(send.input.blocks).toEqual([{ type: "image", mediaId: "image1" }]);
+  expect(mockRemote.get("session").text).toBe("");
+  expect(hook.result.current.draft.unknown).toBe(true);
+  await expect(hook.result.current.draft.prepare("again")).rejects.toThrow("受付状態");
+  expect(hook.result.current.draft.images).toHaveLength(1);
+  await hook.unmount();
+});
+
+test("Runner acknowledgement keeps text typed after sending and clears only the sent attachments", async () => {
+  const hook = await renderComposer(); await attach(hook);
+  let send!: MediaSend;
+  await act(async () => { send = (await hook.result.current.draft.prepare("caption"))!; });
+  await act(async () => hook.result.current.draft.changeText("next message"));
+  consume("session");
+  await act(async () => { await hook.result.current.draft.accepted(send); });
+  expect(hook.result.current.text).toBe("next message");
+  expect(hook.result.current.draft.images).toEqual([]);
+  expect(mockRemote.get("session").text).toBe("next message");
+  expect(mockRemote.get("session").mediaIds).toEqual([]);
+  await hook.unmount();
+});
+
+test("a newer remote draft cannot be cleared while adopting its revision", async () => {
+  const hook = await renderComposer(); await attach(hook);
+  let send!: MediaSend;
+  await act(async () => { send = (await hook.result.current.draft.prepare("caption"))!; });
+  await act(async () => hook.result.current.draft.changeText("local next"));
+  const remote = mockRemote.get("session");
+  mockRemote.set("session", { ...remote, revision: remote.revision + 2, text: "remote next", mediaIds: ["image1"] });
+  await act(async () => { await hook.result.current.draft.accepted(send); });
+  expect(mockRemote.get("session").text).toBe("remote next");
+  expect(hook.result.current.text).toBe("local next");
+  await expect(hook.result.current.draft.prepare("local next")).rejects.toThrow("競合");
+  await hook.unmount();
+});
+
+test("two panels share one binding and one local manifest for the same owner/session", async () => {
+  const a = await renderComposer(); const b = await renderComposer();
+  await attach(a);
+  expect(b.result.current.draft.images).toHaveLength(1);
+  await act(async () => a.result.current.draft.changeText("shared"));
+  expect(b.result.current.text).toBe("shared");
+  expect([...mockFiles.keys()].filter((name) => name.endsWith("draft.json"))).toHaveLength(1);
+  await a.unmount(); await b.unmount();
+});
+
+test("failed upload retains the local original and can resume without repasting", async () => {
+  mockUpload.mockRejectedValueOnce(new Error("offline"));
+  const hook = await renderComposer(); await attach(hook);
+  expect(hook.result.current.draft.images[0].image).toBeUndefined();
+  const uri = hook.result.current.draft.images[0].uri!;
+  expect(mockFiles.get(uri)).toBe("IMAGE-BYTES");
+  await act(async () => { await hook.result.current.draft.retry(); });
+  expect(hook.result.current.draft.images[0].image?.mediaId).toBe("image1");
+  await hook.unmount();
+});
+
+
+test("queue admission keeps the sent manifest pending until native consumption", async () => {
+  const hook = await renderComposer(); await attach(hook);
+  let send!: MediaSend;
+  await act(async () => { send = (await hook.result.current.draft.prepare("caption"))!; });
+  await act(async () => { await hook.result.current.draft.admitted(send); });
+  expect(mockRemote.get("session").text).toBe("caption");
+  expect(mockRemote.get("session").mediaIds).toEqual(["image1"]);
+  expect(hook.result.current.draft.pending).toBe(true);
+  expect(hook.result.current.draft.conflict).toBe(false);
+  expect(hook.result.current.text).toBe("");
+  await act(async () => hook.result.current.draft.changeText("after admission"));
+  consume("session");
+  await act(async () => { await hook.result.current.draft.accepted(send); });
+  expect(hook.result.current.draft.pending).toBe(false);
+  expect(hook.result.current.text).toBe("after admission");
+  expect(hook.result.current.draft.images).toEqual([]);
+  await hook.unmount();
+});
+
+test("managed text-only drafts retain the CAS reference after all images are removed", async () => {
+  const hook = await renderComposer(); await attach(hook);
+  await act(async () => hook.result.current.draft.remove(hook.result.current.draft.images[0].uploadId));
+  await waitFor(() => expect(mockRemote.get("session").mediaIds).toEqual([]));
+  let send!: MediaSend;
+  await act(async () => { send = (await hook.result.current.draft.prepare("text only"))!; });
+  expect(send.images).toEqual([]);
+  expect(send.draft.revision).toBeGreaterThan(0);
+  expect(send.input.blocks).toEqual([{ type: "text", text: "text only" }]);
+  consume("session");
+  await act(async () => { await hook.result.current.draft.accepted(send); });
+  expect(hook.result.current.draft.unknown).toBe(false);
+  await hook.unmount();
+});
+
+test("lost acknowledgements followed by an interrupted native run reconcile by nativeAccepted", async () => {
+  const hook = await renderComposer(); await attach(hook);
+  await act(async () => { await hook.result.current.draft.prepare("caption"); });
+  consume("session");
+  mockOperation = { status: "interrupted", nativeAccepted: true };
+  await act(async () => { await hook.result.current.draft.retry(); });
+  expect(hook.result.current.draft.unknown).toBe(false);
+  expect(hook.result.current.draft.images).toEqual([]);
+  await hook.unmount();
+});
+
+test("an expired unsent reference is reuploaded from its local original only after choosing the local draft", async () => {
+  const hook = await renderComposer(); await attach(hook);
+  consume("session"); // Models expiration into a newer tombstone.
+  await expect(hook.result.current.draft.prepare("caption")).rejects.toThrow("conflict");
+  mockExpired = true;
+  mockUpload.mockResolvedValueOnce({ ...identity, image: { ...descriptor, mediaId: "image2" } });
+  await act(async () => { await hook.result.current.draft.resolveConflict(false); });
+  expect(mockRemote.get("session").mediaIds).toEqual(["image2"]);
+  expect(mockUpload).toHaveBeenCalledTimes(2);
+  expect(hook.result.current.draft.conflict).toBe(false);
+  await hook.unmount();
+});
+
+test("managed commands without images keep slash handling and preserve compact input", async () => {
+  const hook = await renderComposer(); await attach(hook);
+  await act(async () => hook.result.current.draft.remove(hook.result.current.draft.images[0].uploadId));
+  await waitFor(() => expect(mockRemote.get("session").mediaIds).toEqual([]));
+  await act(async () => hook.result.current.draft.changeText("/compact"));
+  await act(async () => expect(await hook.result.current.draft.prepare("/compact")).toBeUndefined());
+  expect(mockRemote.get("session").text).toBe("/compact");
+  expect(hook.result.current.draft.unknown).toBe(false);
+  await act(async () => hook.result.current.draft.changeText("/status"));
+  await act(async () => expect(await hook.result.current.draft.prepare("/status")).toBeUndefined());
+  await act(async () => hook.result.current.draft.commandAccepted("/status"));
+  expect(mockRemote.get("session").text).toBe("");
+  await hook.unmount();
+});
+
+test("a complete pending manifest recovers when destination replacement was interrupted", async () => {
+  const hook = await renderComposer(); await attach(hook);
+  const [path, serialized] = [...mockFiles].find(([name]) => name.endsWith("draft.json"))!;
+  await hook.unmount(); await new Promise((resolve) => setTimeout(resolve, 0));
+  mockFiles.set(`${path}.pending`, JSON.stringify({ ...JSON.parse(serialized), text: "recovered after crash" }));
+  mockFiles.delete(path);
+  const restored = await renderComposer();
+  expect(restored.result.current.text).toBe("recovered after crash");
+  expect(restored.result.current.draft.images).toHaveLength(1);
+  await restored.unmount();
+});
+
+test("proven not_started releases protection and the next explicit send uses a fresh operation ID", async () => {
+  const hook = await renderComposer(); await attach(hook);
+  let first!: MediaSend;
+  await act(async () => { first = (await hook.result.current.draft.prepare("caption"))!; });
+  mockOperation = { status: "not_started", nativeAccepted: false };
+  await act(async () => { await hook.result.current.draft.retry(); });
+  let next!: MediaSend;
+  await act(async () => { next = (await hook.result.current.draft.prepare("caption"))!; });
+  expect(next.clientOperationId).not.toBe(first.clientOperationId);
+  await hook.unmount();
+});
+
+test("normalized captions clear on admission while later input stays intact", async () => {
+  const hook = await renderComposer(); await attach(hook);
+  await act(async () => hook.result.current.draft.changeText(" caption \n"));
+  let send!: MediaSend;
+  await act(async () => { send = (await hook.result.current.draft.prepare(" caption \n"))!; });
+  expect(mockRemote.get("session").text).toBe("caption");
+  await act(async () => { await hook.result.current.draft.admitted(send); });
+  expect(hook.result.current.text).toBe("");
+  consume("session");
+  await act(async () => { await hook.result.current.draft.accepted(send); });
+  expect(hook.result.current.text).toBe("");
+  await hook.unmount();
+});
+
+test("a sent draft completes in its original scope after the UI adopts a native session ID", async () => {
+  const hook = await renderHook(({ scope }: { scope: string }) => {
+    const [text, setText] = useState("caption");
+    return { draft: useChatMediaDraft({ runnerUrl: "https://runner", runnerToken: "token", backendId: "codex", scopeId: scope, text, setText, manager }), text };
+  }, { initialProps: { scope: "provisional" } });
+  await waitFor(() => expect(hook.result.current.draft.supported).toBe(true));
+  await act(async () => { await hook.result.current.draft.paste(paste); });
+  let send!: MediaSend;
+  await act(async () => { send = (await hook.result.current.draft.prepare("caption"))!; });
+  const admitted = hook.result.current.draft.admitted; const accepted = hook.result.current.draft.accepted;
+  await hook.rerender({ scope: "native" });
+  await waitFor(() => expect(hook.result.current.draft.supported).toBe(true));
+  await act(async () => hook.result.current.draft.changeText("new scope input"));
+  await act(async () => { await admitted(send); }); consume("provisional");
+  await act(async () => { await accepted(send); });
+  expect(hook.result.current.text).toBe("new scope input");
+  const manifests = [...mockFiles].filter(([path]) => path.endsWith("draft.json")).map(([,value]) => JSON.parse(value));
+  expect(manifests.find((entry) => entry.draftId === send.draft.draftId)).toMatchObject({ attachments: [], text: "" });
+  await hook.unmount();
+});
+
+test("old acknowledgement uses the canonical binding after the same chat is reopened", async () => {
+  const first = await renderComposer(); await attach(first);
+  let send!: MediaSend;
+  await act(async () => { send = (await first.result.current.draft.prepare("caption"))!; });
+  const admitted = first.result.current.draft.admitted; const accepted = first.result.current.draft.accepted;
+  await first.unmount(); await new Promise((resolve) => setTimeout(resolve, 0));
+  const reopened = await renderComposer();
+  await act(async () => reopened.result.current.draft.changeText("new input after reopening"));
+  await act(async () => { await admitted(send); }); consume("session");
+  await act(async () => { await accepted(send); });
+  expect(reopened.result.current.text).toBe("new input after reopening");
+  const manifest = JSON.parse([...mockFiles].find(([name]) => name.endsWith("draft.json"))![1]);
+  expect(manifest.text).toBe("new input after reopening");
+  expect(manifest.attachments).toEqual([]);
+  await reopened.unmount();
+});
+
+test("voice or programmatic text entered before the first attachment joins the same draft", async () => {
+  const hook = await renderHook(() => {
+    const [text, setText] = useState("caption");
+    return { text, setText, draft: useChatMediaDraft({ runnerUrl: "https://runner", runnerToken: "token", backendId: "codex", scopeId: "voice", text, setText, manager }) };
+  });
+  await waitFor(() => expect(hook.result.current.draft.supported).toBe(true));
+  await act(async () => hook.result.current.setText("dictated text"));
+  await act(async () => { await hook.result.current.draft.paste(paste); });
+  expect(mockRemote.get("voice").text).toBe("dictated text");
+  await hook.unmount();
+});
