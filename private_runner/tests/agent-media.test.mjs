@@ -12,10 +12,10 @@ import { createPrivateRunnerAgentRuntime } from "../src/agent/agent-runtime.mjs"
 import { createLlmSessionRolloutReaders } from "../src/llm-session-rollout-readers.mjs";
 import { operationStore, sessionStore } from "./agent-service-fixtures.mjs";
 
-async function fixture(t) {
+async function fixture(t, options = {}) {
   const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "bitty-agent-media-test-")));
   const media = createChatMediaStore({ directory: path.join(directory, "media"),
-    processImage: async () => ({ mimeType: "image/png", width: 1, height: 1 }) });
+    processImage: async () => ({ mimeType: "image/png", width: 1, height: 1 }), ...options });
   t.after(async () => { await media.close(); await fs.rm(directory, { recursive: true, force: true }); });
   const uploaded = await media.upload({ owner: "owner", uploadId: "upload-1", data: Buffer.from("synthetic-image-bytes") });
   return { directory, media, uploaded };
@@ -200,7 +200,7 @@ test("one tool item saves every supported image block without tripping concurren
   }
 });
 
-function runtimeForHistory(media, cwd, rows) {
+function runtimeForHistory(media, cwd, rows, pageMetadata = {}) {
   const sessions = sessionStore();
   const operations = operationStore();
   return createPrivateRunnerAgentRuntime({ ownerSubjectId: "owner", mediaService: media, mediaNativeStoreId: "/native",
@@ -214,7 +214,7 @@ function runtimeForHistory(media, cwd, rows) {
     createCodexClient: () => { throw new Error("history must not resume native"); }, listCodexModels: async () => [],
     normalizeSessionId: (value) => value, findSession: async () => ({ sessionId: "session-1", cwd }),
     resolveSessionDirectory: (session) => session.cwd, listSessionsForDirectories: async () => [],
-    listMessages: async () => ({ messages: rows() }), resolveCanonicalCwd: async (value) => value,
+    listMessages: async () => ({ messages: rows(), ...pageMetadata }), resolveCanonicalCwd: async (value) => value,
     json() {}, normalizeSessionListLimit: (value) => value, normalizeSessionMessagesLimit: (value) => value,
     readJsonBody: async () => ({}),
   });
@@ -365,4 +365,46 @@ test("pinned Codex local image framing pairs with native event paths without exp
   assert.equal(JSON.stringify(page).includes(path.join(directory, "media", "inputs")), false);
   assert.equal(page.items.some((item) => JSON.stringify(item).includes("ordinary user text")), true);
   assert.equal(JSON.stringify(page).includes("A".repeat(100)), false);
+});
+
+
+test("unmatched media fallback never overflows a full native history page or drops native cursor contents", async (t) => {
+  const { directory, media, uploaded } = await fixture(t);
+  await media.pinInput({ owner: "owner", operationId: "pending", backendId: "codex", sessionId: "session-1",
+    text: "pending native user item", mediaIds: [uploaded.mediaId] });
+  await media.bindInput({ owner: "owner", operationId: "pending", sessionId: "session-1", nativeTurnId: "native-turn", accepted: true });
+  const rows = Array.from({ length: 20 }, (_, index) => ({ itemId: `native-${index}`, role: "assistant",
+    content: `native text ${index}`, at: "2000-01-01T00:00:00.000Z" }));
+  const runtime = runtimeForHistory(media, directory, () => rows, { olderCursor: "native-older", latestCursor: "native-latest", moreAfter: false });
+  t.after(() => runtime.close());
+  const sessionRef = { backendId: "codex", nativeSessionId: "session-1" };
+  for (const cursor of [undefined, "native-older"]) {
+    const page = await runtime.service.readHistory({ sessionRef, limit: 20, cursor }, { subjectId: "owner" });
+    assert.equal(page.items.length, 20);
+    assert.deepEqual(page.items.map((item) => item.id), rows.map((row) => row.itemId));
+    assert.deepEqual(page.items.map((item) => item.content[0].text), rows.map((row) => row.content));
+    assert.equal(page.olderCursor, "native-older");
+    assert.equal(page.newerCursor, "native-latest");
+    assert.equal(page.moreAfter, false);
+  }
+  assert.equal((await media.getOperation({ owner: "owner", operationId: "pending" })).nativeAccepted, true);
+  assert.equal((await media.getInputHistory({ owner: "owner", backendId: "codex", sessionId: "session-1" })).inputs.length, 1);
+});
+
+test("unmatched media history uses only spare page slots for the newest pending operations", async (t) => {
+  let clock = Date.parse("2026-12-01T00:00:00Z");
+  const { directory, media, uploaded } = await fixture(t, { now: () => clock });
+  for (const operationId of ["pending-old", "pending-new"]) {
+    await media.pinInput({ owner: "owner", operationId, backendId: "codex", sessionId: "session-1", text: operationId, mediaIds: [uploaded.mediaId] });
+    await media.bindInput({ owner: "owner", operationId, sessionId: "session-1", nativeTurnId: operationId, accepted: true });
+    clock += 1000;
+  }
+  const rows = Array.from({ length: 19 }, (_, index) => ({ itemId: `native-${index}`, role: "assistant",
+    content: `native text ${index}`, at: "2000-01-01T00:00:00.000Z" }));
+  const runtime = runtimeForHistory(media, directory, () => rows);
+  t.after(() => runtime.close());
+  const page = await runtime.service.readHistory({ sessionRef: { backendId: "codex", nativeSessionId: "session-1" }, limit: 20 }, { subjectId: "owner" });
+  assert.equal(page.items.length, 20);
+  assert.deepEqual(page.items.slice(0, 19).map((item) => item.id), rows.map((row) => row.itemId));
+  assert.equal(page.items.at(-1).clientOperationId, "pending-new");
 });

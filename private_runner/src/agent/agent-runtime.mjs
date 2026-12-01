@@ -215,9 +215,11 @@ export function createPrivateRunnerAgentRuntime({
           return true;
         });
         const firstAt = messages.find((message) => message.at)?.at || "";
-        for (const input of unmatched.inputs.slice(-Math.min(20, limit || 20))) {
-          if (!matchedOperations.has(input.operationId) && input.itemId.startsWith("media-operation:")
-            && (!firstAt || input.at >= firstAt)) messages.push({
+        const fallbackLimit = Math.min(20, Math.max(0, (limit || 20) - messages.length));
+        if (fallbackLimit) {
+          const fallback = unmatched.inputs.filter((input) => !matchedOperations.has(input.operationId)
+            && input.itemId.startsWith("media-operation:") && (!firstAt || input.at >= firstAt));
+          for (const input of fallback.slice(-fallbackLimit)) messages.push({
             itemId: `media-operation:${input.operationId}`, clientOperationId: input.operationId,
             role: "user", content: input.text, images: input.images, at: input.at,
           });
