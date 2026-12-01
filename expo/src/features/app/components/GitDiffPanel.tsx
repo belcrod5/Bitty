@@ -462,7 +462,7 @@ export const GitDiffPanel = memo(function GitDiffPanel({
               }}
               disabled={gitPanelTab === "running" ? runningJobsLoading : !!gitChangedFilesLoading}
               accessibilityRole="button"
-              accessibilityLabel={gitPanelTab === "running" ? "実行ジョブを再読み込み" : "差分を再読み込み"}
+              accessibilityLabel={gitPanelTab === "running" ? "実行履歴を再読み込み" : "差分を再読み込み"}
             >
               <Ionicons name="refresh" size={15} color={theme.colors.textPrimary} />
             </TouchableOpacity>
@@ -520,7 +520,7 @@ export const GitDiffPanel = memo(function GitDiffPanel({
             ]}
             onPress={() => setGitPanelTab("running")}
             accessibilityRole="button"
-            accessibilityLabel="実行中タブを表示"
+            accessibilityLabel="実行履歴タブを表示"
           >
             <Text
               style={[
@@ -528,7 +528,7 @@ export const GitDiffPanel = memo(function GitDiffPanel({
                 gitPanelTab === "running" ? styles.gitDiffPanelTabButtonTextActive : null,
               ]}
             >
-              実行中
+              実行履歴
             </Text>
           </TouchableOpacity>
         </View>

@@ -151,3 +151,16 @@ test("loads the shared file explorer when its tab opens", async () => {
   );
   fetchSpy.mockRestore();
 });
+
+test("opens execution history and log details from the history tab", async () => {
+  const fetchSpy = jest.spyOn(global, "fetch").mockResolvedValue({
+    ok: true,
+    json: async () => ({ jobs: [{ jobId: "run-1", path: "build.sh", status: "failed", exitCode: 2, stderr: "Build failed" }] }),
+  } as Response);
+  const panel = await renderPanel({ visible: true });
+  await fireEvent.press(panel.getByLabelText("実行履歴タブを表示"));
+  expect(await panel.findByText("実行履歴 (1)")).toBeTruthy();
+  await fireEvent.press(panel.getByLabelText("build.sh (失敗) 開始 不明 の実行詳細"));
+  expect(panel.getByText("Build failed")).toBeTruthy();
+  fetchSpy.mockRestore();
+});
