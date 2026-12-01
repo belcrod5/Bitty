@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { NativeModules } from "react-native";
 import { act, renderHook, waitFor } from "@testing-library/react-native";
-import { useChatMediaDraft } from "./useChatMediaDraft";
+import { useChatMediaDraft as useDraft } from "./useChatMediaDraft";
 import type { MediaSend } from "../../agent/media";
 import type { RunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketManager";
 
@@ -14,6 +14,7 @@ let mockCount = 0;
 let mockOperation = { status: "unknown", nativeAccepted: false };
 let mockExpired = false;
 let mockCopyFailure = false;
+let mockOperationWriteFailure = false;
 jest.mock("expo-crypto", () => ({
   CryptoDigestAlgorithm: { SHA256: "SHA256" }, randomUUID: () => `00000000-0000-4000-8000-${String(++mockCount).padStart(12, "0")}`,
   digestStringAsync: async (_algorithm: string, text: string) => require("node:crypto").createHash("sha256").update(text).digest("hex"),
@@ -22,7 +23,10 @@ jest.mock("expo-file-system/legacy", () => ({
   documentDirectory: "file:///documents/",
   getInfoAsync: async (uri: string) => ({ exists: mockFiles.has(uri), size: (mockFiles.get(uri) || "").length }),
   makeDirectoryAsync: async () => {},
-  writeAsStringAsync: async (uri: string, text: string) => { mockFiles.set(uri, text); },
+  writeAsStringAsync: async (uri: string, text: string) => {
+    if (mockOperationWriteFailure && text.includes('"operationId"')) throw new Error("write failed");
+    mockFiles.set(uri, text);
+  },
   readAsStringAsync: async (uri: string) => { if (!mockFiles.has(uri)) throw new Error("missing"); return mockFiles.get(uri); },
   moveAsync: async ({ from, to }: { from: string; to: string }) => { mockFiles.set(to, mockFiles.get(from)!); mockFiles.delete(from); },
   copyAsync: async ({ from, to }: { from: string; to: string }) => { if (mockCopyFailure) throw new Error("copy failed"); mockFiles.set(to, mockFiles.get(from)!); },
@@ -34,10 +38,25 @@ const identity = { storeId: "store", subjectId: "owner" };
 const descriptor = { type: "image", mediaId: "image1", mimeType: "image/png", byteSize: 11, width: 20, height: 10, status: "ready", revision: 1 };
 const manager = { getSnapshot: () => ({ generation: 1, connectionState: "ready" }) } as RunnerWebSocketManager;
 const paste = { uri: "file:///documents/chat-media-staging/paste", mimeType: "image/png" };
+const submissions = new Map<MediaSend, () => Promise<void>>();
+// A submit promise may outlive its editor. Model its final settlement when a
+// test ends, just as ChatScreen's finally does in the application.
+function useChatMediaDraft(options: Parameters<typeof useDraft>[0]) {
+  const draft = useDraft(options);
+  return { ...draft, prepare: async (text: string) => {
+    const send = await draft.prepare(text);
+    if (send) submissions.set(send, () => draft.sendFinished(send));
+    return send;
+  } };
+}
+afterEach(async () => {
+  await Promise.allSettled([...submissions.values()].map((finish) => finish())); submissions.clear();
+  jest.useRealTimers();
+});
 
 beforeEach(() => {
   mockFiles.clear(); mockRemote.clear(); mockCount = 0; mockOperation = { status: "unknown", nativeAccepted: false }; mockExpired = false;
-  mockCopyFailure = false;
+  mockCopyFailure = false; mockOperationWriteFailure = false;
   NativeModules.BittyComposerPaste = { releaseStagedImage: jest.fn() };
   mockFiles.set(paste.uri, "IMAGE-BYTES");
   mockUpload.mockReset().mockResolvedValue({ ...identity, image: descriptor });
@@ -223,13 +242,17 @@ test("two panels share one binding and one local manifest for the same owner/ses
 });
 
 test("failed upload retains the local original and can resume without repasting", async () => {
-  mockUpload.mockRejectedValueOnce(new Error("offline"));
+  mockUpload.mockRejectedValueOnce(new Error("offline")).mockRejectedValueOnce(new Error("still offline"));
   const hook = await renderComposer(); await attach(hook);
   expect(hook.result.current.draft.images[0].image).toBeUndefined();
   const uri = hook.result.current.draft.images[0].uri!;
   expect(mockFiles.get(uri)).toBe("IMAGE-BYTES");
+  await act(async () => { await expect(hook.result.current.draft.retry()).rejects.toThrow("still offline"); });
+  expect(hook.result.current.draft.error).toBe("still offline"); expect(hook.result.current.draft.busy).toBe(false);
+  expect(mockFiles.get(uri)).toBe("IMAGE-BYTES");
   await act(async () => { await hook.result.current.draft.retry(); });
   expect(hook.result.current.draft.images[0].image?.mediaId).toBe("image1");
+  expect(hook.result.current.draft.error).toBe("");
   await hook.unmount();
 });
 
@@ -468,5 +491,101 @@ test("removing an offline attachment releases its local file even when the remot
   await waitFor(() => expect(mockFiles.has(entry.uri!)).toBe(false));
   expect(hook.result.current.draft.images).toEqual([]);
   expect(hook.result.current.text).toBe("caption");
+  await hook.unmount();
+});
+
+test("automatic checks ignore missing during submission and expose one same-ID retry only after it settles", async () => {
+  const hook = await renderComposer("auto-missing"); await attach(hook); jest.useFakeTimers();
+  mockOperation = { status: "missing", nativeAccepted: false };
+  let send!: MediaSend;
+  await act(async () => { send = (await hook.result.current.draft.prepare("caption"))!; });
+  await act(async () => { jest.advanceTimersByTime(2000); });
+  expect(hook.result.current.draft.retryReady).toBe(false); expect(hook.result.current.draft.error).toBe("");
+  await act(async () => { await hook.result.current.draft.sendFinished(send); });
+  expect(hook.result.current.draft.retryReady).toBe(true);
+  expect(hook.result.current.draft.error).toBe("送信できませんでした。");
+  const queries = mockRequest.mock.calls.filter(([, path]) => path.startsWith("/operations/")).length;
+  await act(async () => { jest.advanceTimersByTime(20000); });
+  expect(mockRequest.mock.calls.filter(([, path]) => path.startsWith("/operations/"))).toHaveLength(queries);
+  let retried!: MediaSend;
+  await act(async () => { retried = (await hook.result.current.draft.prepare("edited"))!; });
+  expect(retried.clientOperationId).toBe(send.clientOperationId);
+  expect(retried.input).toEqual(send.input); expect(hook.result.current.draft.error).toBe("");
+  await hook.unmount();
+});
+
+test("a failed operation manifest write does not leave a submission permanently in flight", async () => {
+  const hook = await renderComposer("failed-operation-write"); await attach(hook); jest.useFakeTimers();
+  mockOperation = { status: "missing", nativeAccepted: false }; mockOperationWriteFailure = true;
+  await act(async () => { await expect(hook.result.current.draft.prepare("caption")).rejects.toThrow("write failed"); });
+  mockOperationWriteFailure = false;
+  await act(async () => { jest.advanceTimersByTime(2000); });
+  expect(hook.result.current.draft.retryReady).toBe(true);
+  expect(hook.result.current.draft.error).toBe("送信できませんでした。");
+  await hook.unmount();
+});
+
+test("ordinary queued submission stays silent and automatically converges when native acceptance arrives", async () => {
+  const hook = await renderComposer("auto-queued"); await attach(hook); jest.useFakeTimers();
+  mockOperation = { status: "missing", nativeAccepted: false };
+  let send!: MediaSend;
+  await act(async () => { send = (await hook.result.current.draft.prepare("caption"))!; await hook.result.current.draft.admitted(send); });
+  await act(async () => { await hook.result.current.draft.sendFinished(send); });
+  expect(hook.result.current.draft.pending).toBe(true); expect(hook.result.current.draft.error).toBe("");
+  expect(hook.result.current.draft.retryReady).toBe(false);
+  await act(async () => hook.result.current.draft.changeText("next message"));
+  consume("auto-queued"); mockOperation = { status: "completed", nativeAccepted: true };
+  await act(async () => { jest.advanceTimersByTime(2000); });
+  expect(hook.result.current.draft.pending).toBe(false); expect(hook.result.current.draft.images).toEqual([]);
+  expect(hook.result.current.text).toBe("next message"); expect(hook.result.current.draft.error).toBe("");
+  await hook.unmount();
+});
+
+test("unmounting and reopening does not forget that the original submission is still in flight", async () => {
+  const first = await renderComposer("reopen-sending"); await attach(first);
+  let send!: MediaSend;
+  await act(async () => { send = (await first.result.current.draft.prepare("caption"))!; });
+  const finish = first.result.current.draft.sendFinished;
+  await first.unmount(); await new Promise((resolve) => setTimeout(resolve, 0));
+  mockOperation = { status: "missing", nativeAccepted: false };
+  const reopened = await renderComposer("reopen-sending");
+  expect(reopened.result.current.draft.retryReady).toBe(false); expect(reopened.result.current.draft.error).toBe("");
+  await act(async () => { await finish(send); });
+  expect(reopened.result.current.draft.retryReady).toBe(true);
+  await reopened.unmount();
+});
+
+test("multiple editors and concurrent checks share one request and release their timer on unmount", async () => {
+  const first = await renderComposer("shared-check"); const second = await renderComposer("shared-check"); await attach(first);
+  jest.useFakeTimers(); let resolve!: (value: unknown) => void;
+  const request = mockRequest.getMockImplementation()!;
+  mockRequest.mockImplementation((connection: unknown, path: string, body?: unknown) => path.startsWith("/operations/")
+    ? new Promise((finish) => { resolve = finish; }) : request(connection, path, body));
+  await act(async () => { await first.result.current.draft.prepare("caption"); });
+  let one!: Promise<void>; let two!: Promise<void>;
+  await act(async () => { one = first.result.current.draft.retry(); two = second.result.current.draft.retry(); });
+  expect(mockRequest.mock.calls.filter(([, path]) => path.startsWith("/operations/"))).toHaveLength(1);
+  await first.unmount(); await second.unmount();
+  await act(async () => { resolve({ status: "unknown", nativeAccepted: false }); await Promise.all([one, two]); });
+  const count = mockRequest.mock.calls.length;
+  await act(async () => { jest.advanceTimersByTime(20000); }); expect(mockRequest).toHaveBeenCalledTimes(count);
+});
+
+test("a late old-operation response cannot clear a newly prepared draft", async () => {
+  const hook = await renderComposer("late-check"); await attach(hook);
+  let send!: MediaSend; await act(async () => { send = (await hook.result.current.draft.prepare("caption"))!; });
+  let resolve!: (value: unknown) => void;
+  const request = mockRequest.getMockImplementation()!;
+  mockRequest.mockImplementation((connection: unknown, path: string, body?: unknown) => path.startsWith("/operations/")
+    ? new Promise((finish) => { resolve = finish; }) : request(connection, path, body));
+  let checking!: Promise<void>;
+  await act(async () => { checking = hook.result.current.draft.retry(); });
+  consume("late-check"); await act(async () => { await hook.result.current.draft.accepted(send); });
+  mockFiles.set(paste.uri, "NEXT-IMAGE");
+  await attach(hook); let next!: MediaSend;
+  await act(async () => { next = (await hook.result.current.draft.prepare("new message"))!; });
+  await act(async () => { resolve({ status: "completed", nativeAccepted: true }); await checking; });
+  expect(hook.result.current.draft.images).toHaveLength(1);
+  expect(hook.result.current.draft.unknown).toBe(true); expect(next.clientOperationId).not.toBe(send.clientOperationId);
   await hook.unmount();
 });

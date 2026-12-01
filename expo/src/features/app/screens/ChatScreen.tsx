@@ -5,6 +5,7 @@ import { useChatMediaSnapshot } from "../hooks/useChatMediaSnapshot";
 import { ChatMediaImages } from "../components/ChatMediaImages";
 import { ComposerImageAttachment } from "../components/ComposerImageAttachment";
 import type { PastedImage } from "../hooks/useComposerImagePaste";
+import type { MediaSend } from "../../agent/media";
 import * as FileSystem from "expo-file-system/legacy";
 import { getCloudflareAccessHeadersForUrl } from "../utils/cloudflareAccessFetch";
 import { resolveRunnerMarkdownImage } from "../utils/runnerFileResources";
@@ -1172,18 +1173,21 @@ export function ChatScreen({
       }, { throttleMs: 0 });
       return Promise.resolve();
     }
+    let media: MediaSend | undefined;
     try {
-      const media = await mediaDraft.prepare(text);
-      const sentText = media ? media.input.blocks.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n") : text;
-      const managedCommand = mediaDraft.managed && !media && Boolean(parseSlashCommandInput(text));
-      const sendOptions = media || onAccepted || managedCommand ? { ...(media ? { media } : {}), onAccepted: () => {
-        if (media) void mediaDraft.admitted(media).catch((error) => showChatBottomToast("assistant", error.message));
+      const prepared = await mediaDraft.prepare(text); media = prepared;
+      const sentText = prepared ? prepared.input.blocks.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n") : text;
+      const managedCommand = mediaDraft.managed && !prepared && Boolean(parseSlashCommandInput(text));
+      const sendOptions = prepared || onAccepted || managedCommand ? { ...(prepared ? { media: prepared } : {}), onAccepted: () => {
+        if (prepared) void mediaDraft.admitted(prepared).catch((error) => showChatBottomToast("assistant", error.message));
         else if (managedCommand) void mediaDraft.commandAccepted(text).catch((error) => showChatBottomToast("assistant", error.message));
         onAccepted?.();
-      }, ...(media ? { onNativeAccepted: () => void mediaDraft.accepted(media).catch((error) => showChatBottomToast("assistant", error.message)) } : {}) } : undefined;
-      return usesPanelComposerState ? sendReplyTranscriptForPanel(panelId, sentText, sendOptions) : sendReplyTranscript(media ? sentText : transcriptOverride, sendOptions);
+      }, ...(prepared ? { onNativeAccepted: () => void mediaDraft.accepted(prepared).catch((error) => showChatBottomToast("assistant", error.message)) } : {}) } : undefined;
+      return await (usesPanelComposerState ? sendReplyTranscriptForPanel(panelId, sentText, sendOptions) : sendReplyTranscript(media ? sentText : transcriptOverride, sendOptions));
     } catch (error) {
       showChatBottomToast("assistant", error instanceof Error ? error.message : String(error));
+    } finally {
+      if (media) void mediaDraft.sendFinished(media).catch(() => {});
     }
   }, [
     mediaDraft, showChatBottomToast,
@@ -1742,7 +1746,7 @@ export function ChatScreen({
       showChatBottomToast("assistant", error instanceof Error ? error.message : String(error));
     });
   }, [mediaDraft.paste, showChatBottomToast]);
-  const composerAttachments = mediaDraft.images.length || mediaDraft.error || mediaDraft.unknown || mediaDraft.pending ? (
+  const composerAttachments = mediaDraft.images.length || mediaDraft.error ? (
     <View style={{ paddingHorizontal: 8, paddingVertical: 6, gap: 4 }}>
       <ScrollView horizontal keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 8 }}>
         {mediaDraft.images.map((entry, index) => <ComposerImageAttachment
@@ -1751,7 +1755,6 @@ export function ChatScreen({
           label={`画像 ${index + 1}`} disabled={mediaDraft.busy || mediaDraft.unknown || mediaDraft.pending}
           onRemove={() => mediaDraft.remove(entry.uploadId)} />)}
       </ScrollView>
-      {mediaDraft.pending ? <Text style={{ color: theme.colors.textSecondary }}>送信を受け付けました。実行を待っています…</Text> : null}
       {mediaDraft.busy ? <Text style={{ color: theme.colors.textSecondary }}>画像をアップロード中…</Text> : null}
       {mediaDraft.error ? <Text style={{ color: theme.colors.textSecondary }}>{mediaDraft.error}</Text> : null}
       {mediaDraft.conflict ? <TouchableOpacity accessibilityLabel="下書きの競合を解決"
@@ -1760,10 +1763,13 @@ export function ChatScreen({
           { text: "接続先の下書きを使う", onPress: () => void mediaDraft.resolveConflict(true).catch((error) => showChatBottomToast("assistant", error.message)) },
           { text: "この端末の下書きを保存", onPress: () => void mediaDraft.resolveConflict(false).catch((error) => showChatBottomToast("assistant", error.message)) },
         ])}><Text style={{ color: theme.colors.primaryAction }}>下書きを選ぶ</Text></TouchableOpacity> : null}
-      {!mediaDraft.busy && (mediaDraft.unknown || mediaDraft.pending || mediaDraft.images.some((entry) => !entry.image)) ? <TouchableOpacity
-        accessibilityLabel={mediaDraft.unknown || mediaDraft.pending ? "画像送信の受付状態を確認" : "画像のアップロードを再開"}
-        onPress={() => void mediaDraft.retry().catch((error) => showChatBottomToast("assistant", error.message))}>
-        <Text style={{ color: theme.colors.primaryAction }}>{mediaDraft.unknown || mediaDraft.pending ? "送信の受付状態を確認" : "アップロードを再開"}</Text>
+      {!mediaDraft.busy && !mediaDraft.conflict && mediaDraft.error ? <TouchableOpacity
+        accessibilityLabel="再試行"
+        onPress={() => {
+          if (mediaDraft.retryReady) void sendReplyTranscriptByPanel();
+          else void mediaDraft.retry().catch((error) => showChatBottomToast("assistant", error.message));
+        }}>
+        <Text style={{ color: theme.colors.primaryAction }}>再試行</Text>
       </TouchableOpacity> : null}
     </View>
   ) : null;
