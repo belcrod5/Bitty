@@ -1,10 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
   Platform,
   SafeAreaView,
-  ScrollView,
+  SectionList,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -67,6 +67,20 @@ function formatDuration(ms: number) {
   return `${seconds}秒`;
 }
 
+function splitLogRows(output: string) {
+  const rows: string[] = [];
+  for (const line of output.replace(/\u001b\[[0-9;:]*m/g, "").split(/\r\n?|\n|\u2028|\u2029/)) {
+    if (!line.trim()) {
+      if (rows.length && rows.at(-1) !== "") rows.push("");
+      continue;
+    }
+    // Bound native text layout even for compiler commands without line breaks.
+    rows.push(...line.match(/.{1,2000}/gu) || []);
+  }
+  if (rows.at(-1) === "") rows.pop();
+  return rows;
+}
+
 export function GitDiffRunningJobsSection({
   active, runnerUrl, runnerToken, refreshSignal, showInfoToast, onLoadingChange,
 }: GitDiffRunningJobsSectionProps) {
@@ -79,6 +93,10 @@ export function GitDiffRunningJobsSection({
   const [selectedJobId, setSelectedJobId] = useState("");
   const [refreshVersion, setRefreshVersion] = useState(0);
   const selectedJob = jobs.find((job) => job.jobId === selectedJobId);
+  const logSections = useMemo(() => [
+    { key: "stderr", title: "標準エラー · stderr", data: splitLogRows(selectedJob?.stderr || "") },
+    { key: "stdout", title: "標準出力 · stdout", data: splitLogRows(selectedJob?.stdout || "") },
+  ], [selectedJob?.stderr, selectedJob?.stdout]);
   const baseUrl = runnerUrl.trim().replace(/\/+$/, "");
   const token = runnerToken.trim();
 
@@ -210,47 +228,50 @@ export function GitDiffRunningJobsSection({
             </TouchableOpacity>
           </View>
           {selectedJob ? <>
-            <ScrollView contentContainerStyle={styles.content}>
-              {error ? <Text accessibilityRole="alert" style={appStyles.gitDiffPanelErrorText}>{`最新情報を取得できません: ${error}`}</Text> : null}
-              <View style={styles.summary}>
-                {renderStatus(selectedJob)}
-                <Text selectable style={styles.title}>{selectedJob.path.split("/").pop() || selectedJob.jobId}</Text>
-                <Text selectable style={styles.path}>{selectedJob.path}</Text>
-                <Text style={styles.result}>
-                  {selectedJob.status === "timed_out" ? `制限時間 ${formatDuration(selectedJob.timeoutMs)} を超えたため停止しました。`
-                    : selectedJob.status === "killed" ? "停止要求によって終了しました。"
-                      : selectedJob.status === "stopping" ? "停止を待っています。"
-                        : selectedJob.status === "running" ? "実行中です。ログは自動更新されます。"
-                          : `${selectedJob.status === "completed" ? "正常に終了しました。" : "正常に終了しませんでした。"} 終了コード: ${selectedJob.exitCode ?? "不明"}`}
-                  {selectedJob.signal ? ` (${selectedJob.signal})` : ""}
-                </Text>
-              </View>
-              <View style={styles.card}>
-                {[
-                  ["開始日時", formatDateTime(selectedJob.startedAtMs)],
-                  ["終了日時", selectedJob.finishedAtMs ? formatDateTime(selectedJob.finishedAtMs) : "—"],
-                  [selectedJob.finishedAtMs ? "所要時間" : "経過時間", formatDuration(selectedJob.durationMs)],
-                  ["作業ディレクトリ", selectedJob.cwd],
-                  ["実行プログラム", selectedJob.command],
-                  ["引数（1行に1つ）", selectedJob.args.join("\n") || "—"],
-                  ["プロセス ID", String(selectedJob.pid || "—")],
-                  ["実行 ID", selectedJob.jobId],
-                ].map(([label, value]) => <View key={label} style={styles.field}>
-                  <Text style={styles.label}>{label}</Text><Text selectable style={styles.value}>{value}</Text>
-                </View>)}
-              </View>
-              <Text style={styles.heading}>実行ログ</Text>
-              <Text style={styles.meta}>標準エラーにも進捗が出る場合があります。両方の出力を確認できます。</Text>
-              {[
-                ["標準エラー · stderr", selectedJob.stderr],
-                ["標準出力 · stdout", selectedJob.stdout],
-              ].map(([label, output]) => <View key={label} style={styles.logSection}>
-                <Text style={styles.logLabel}>{label}</Text>
-                {output ? <ScrollView horizontal>
-                  <Text selectable style={styles.logText}>{output}</Text>
-                </ScrollView> : <Text style={styles.logEmpty}>出力はありません</Text>}
-              </View>)}
-            </ScrollView>
+            <SectionList
+              style={styles.detailsList}
+              contentContainerStyle={styles.content}
+              sections={logSections}
+              keyExtractor={(_row, index) => String(index)}
+              stickySectionHeadersEnabled
+              renderSectionHeader={({ section }) => <View style={styles.logHeader}>
+                <Text style={styles.logLabel}>{section.title}</Text>
+                {!section.data.length ? <Text style={styles.logEmpty}>出力はありません</Text> : null}
+              </View>}
+              renderItem={({ item }) => <Text selectable style={styles.logText}>{item || " "}</Text>}
+              ListHeaderComponent={<View style={styles.detailsHeader}>
+                {error ? <Text accessibilityRole="alert" style={appStyles.gitDiffPanelErrorText}>{`最新情報を取得できません: ${error}`}</Text> : null}
+                <View style={styles.summary}>
+                  {renderStatus(selectedJob)}
+                  <Text selectable style={styles.title}>{selectedJob.path.split("/").pop() || selectedJob.jobId}</Text>
+                  <Text selectable style={styles.path}>{selectedJob.path}</Text>
+                  <Text style={styles.result}>
+                    {selectedJob.status === "timed_out" ? `制限時間 ${formatDuration(selectedJob.timeoutMs)} を超えたため停止しました。`
+                      : selectedJob.status === "killed" ? "停止要求によって終了しました。"
+                        : selectedJob.status === "stopping" ? "停止を待っています。"
+                          : selectedJob.status === "running" ? "実行中です。ログは自動更新されます。"
+                            : `${selectedJob.status === "completed" ? "正常に終了しました。" : "正常に終了しませんでした。"} 終了コード: ${selectedJob.exitCode ?? "不明"}`}
+                    {selectedJob.signal ? ` (${selectedJob.signal})` : ""}
+                  </Text>
+                </View>
+                <View style={styles.card}>
+                  {[
+                    ["開始日時", formatDateTime(selectedJob.startedAtMs)],
+                    ["終了日時", selectedJob.finishedAtMs ? formatDateTime(selectedJob.finishedAtMs) : "—"],
+                    [selectedJob.finishedAtMs ? "所要時間" : "経過時間", formatDuration(selectedJob.durationMs)],
+                    ["作業ディレクトリ", selectedJob.cwd],
+                    ["実行プログラム", selectedJob.command],
+                    ["引数（1行に1つ）", selectedJob.args.join("\n") || "—"],
+                    ["プロセス ID", String(selectedJob.pid || "—")],
+                    ["実行 ID", selectedJob.jobId],
+                  ].map(([label, value]) => <View key={label} style={styles.field}>
+                    <Text style={styles.label}>{label}</Text><Text selectable style={styles.value}>{value}</Text>
+                  </View>)}
+                </View>
+                <Text style={styles.heading}>実行ログ</Text>
+                <Text style={styles.meta}>標準エラーにも進捗が出る場合があります。両方の出力を確認できます。</Text>
+              </View>}
+            />
             <View style={styles.actions}>
               <TouchableOpacity style={styles.actionButton} accessibilityRole="button" onPress={() => confirmRerun(selectedJob)}><Text style={styles.actionText}>再実行する</Text></TouchableOpacity>
               {selectedJob.status === "running" ? <TouchableOpacity style={styles.actionButton} accessibilityRole="button" onPress={() => confirmStop(selectedJob)}><Text style={styles.dangerText}>停止する</Text></TouchableOpacity> : null}
@@ -275,7 +296,9 @@ const stylesByTheme = createStylesByTheme((theme: VisualTheme) => StyleSheet.cre
   header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 20, borderBottomWidth: theme.borders.divider, borderBottomColor: theme.colors.borderMuted },
   heading: { fontSize: theme.typography.subtitle.fontSize, fontWeight: "700", color: theme.colors.textStrong },
   closeButton: { minHeight: 48, justifyContent: "center", paddingLeft: 16 },
-  content: { padding: 20, gap: 16 },
+  detailsList: { flex: 1 },
+  content: { padding: 20 },
+  detailsHeader: { gap: 16, paddingBottom: 16 },
   summary: { gap: 10 },
   title: { fontSize: theme.typography.title.fontSize, fontWeight: "700", color: theme.colors.textStrong },
   result: { fontSize: theme.typography.compact.fontSize, lineHeight: theme.typography.compactRelaxed.lineHeight, color: theme.colors.textPrimary },
@@ -283,9 +306,9 @@ const stylesByTheme = createStylesByTheme((theme: VisualTheme) => StyleSheet.cre
   field: { gap: 4 },
   label: { fontSize: theme.typography.caption.fontSize, color: theme.colors.textMuted },
   value: { fontSize: theme.typography.small.fontSize, color: theme.colors.textPrimary },
-  logSection: { borderWidth: theme.borders.thin, borderColor: theme.colors.userCodeBorder, borderRadius: 10, overflow: "hidden", backgroundColor: theme.colors.userCodeBlockSurface },
+  logHeader: { backgroundColor: theme.colors.canvas, paddingTop: 12 },
   logLabel: { fontSize: theme.typography.small.fontSize, fontWeight: "700", color: theme.colors.textPrimary, backgroundColor: theme.colors.surfaceMuted, padding: 12 },
-  logText: { padding: 12, fontFamily: Platform.OS === "ios" || Platform.OS === "macos" ? "Menlo" : "monospace", fontSize: theme.typography.small.fontSize, lineHeight: theme.typography.small.lineHeight, color: theme.colors.userCodeText },
+  logText: { paddingHorizontal: 12, backgroundColor: theme.colors.userCodeBlockSurface, fontFamily: Platform.OS === "ios" || Platform.OS === "macos" ? "Menlo" : "monospace", fontSize: theme.typography.small.fontSize, lineHeight: theme.typography.small.lineHeight, color: theme.colors.userCodeText },
   logEmpty: { padding: 12, color: theme.colors.textMuted, fontSize: theme.typography.small.fontSize },
   actions: { flexDirection: "row", gap: 12, padding: 16, borderTopWidth: theme.borders.divider, borderTopColor: theme.colors.borderMuted, backgroundColor: theme.colors.surface },
   actionButton: { flex: 1, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 8, borderWidth: theme.borders.thin, borderColor: theme.colors.border },

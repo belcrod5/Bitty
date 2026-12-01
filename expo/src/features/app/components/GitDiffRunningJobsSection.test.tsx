@@ -31,12 +31,12 @@ test("shows a start date in the list and readable execution details with both lo
   expect(view.getByText("bash")).toBeTruthy();
   expect(view.getByText("引数（1行に1つ）")).toBeTruthy();
   expect(view.getByText("標準エラー · stderr")).toBeTruthy();
-  expect(view.getByText(job.stderr).props.selectable).toBe(true);
+  for (const line of job.stderr.split("\n")) expect(view.getByText(line).props.selectable).toBe(true);
   expect(view.getByText("標準出力 · stdout")).toBeTruthy();
-  expect(view.getByText(job.stdout).props.selectable).toBe(true);
+  for (const line of job.stdout.split("\n")) expect(view.getByText(line).props.selectable).toBe(true);
   expect(view.getByText("script-1")).toBeTruthy();
   await fireEvent.press(view.getByLabelText("実行詳細を閉じる"));
-  expect(view.queryByText(job.stderr)).toBeNull();
+  expect(view.queryByText(job.stderr.split("\n")[0])).toBeNull();
 });
 
 test("keeps an open run live, preserves null exit codes and displays output even with empty stderr", async () => {
@@ -92,11 +92,11 @@ test("clears details and ignores a connection's late response after deactivation
   const view = await render(<GitDiffRunningJobsSection {...props} />);
   await waitFor(() => expect(view.getByText("build.sh")).toBeTruthy());
   await fireEvent.press(view.getByRole("button", { name: /の実行詳細$/ }));
-  expect(view.getByText(job.stderr)).toBeTruthy();
+  expect(view.getByText(job.stderr.split("\n")[0])).toBeTruthy();
   let resolveNew: (response: Response) => void = () => {};
   jest.mocked(fetch).mockImplementation(() => new Promise((resolve) => { resolveNew = resolve; }));
   await view.rerender(<GitDiffRunningJobsSection {...props} runnerUrl="http://new-runner" />);
-  expect(view.queryByText(job.stderr)).toBeNull();
+  expect(view.queryByText(job.stderr.split("\n")[0])).toBeNull();
   expect(view.queryByText("build.sh")).toBeNull();
   await view.rerender(<GitDiffRunningJobsSection {...props} active={false} />);
   await act(async () => { resolveNew(response({ jobs: [job] })); });
@@ -111,5 +111,60 @@ test("shows refresh failures inside open details while preserving the last logs"
   jest.mocked(fetch).mockRejectedValue(new Error("Network request failed"));
   await act(async () => { jest.advanceTimersByTime(1500); });
   expect(view.getByText("最新情報を取得できません: Network request failed")).toBeTruthy();
-  expect(view.getByText(job.stderr)).toBeTruthy();
+  expect(view.getByText(job.stderr.split("\n")[0])).toBeTruthy();
+});
+
+test.each(["stdout", "stderr"] as const)("virtualizes large multiline %s output", async (stream) => {
+  const output = Array.from({ length: 12000 }, (_, index) => `CompileC file-${index}.o`).join("\n");
+  jest.mocked(fetch).mockResolvedValue(response({ jobs: [{ ...job, stdout: "", stderr: "", [stream]: output }] }));
+  const view = await render(<GitDiffRunningJobsSection {...props} />);
+  await waitFor(() => expect(view.getByText("build.sh")).toBeTruthy());
+  await fireEvent.press(view.getByRole("button", { name: /の実行詳細$/ }));
+
+  expect(view.queryByText(output)).toBeNull();
+  const visibleLines = view.getAllByText(/^CompileC file-\d+\.o$/);
+  expect(visibleLines.length).toBeGreaterThan(1);
+  expect(visibleLines.length).toBeLessThan(12000);
+  expect(view.getByText("CompileC file-0.o").props.selectable).toBe(true);
+});
+
+test.each(["stdout", "stderr"] as const)("bounds native text rows for a long %s compiler command without losing its start", async (stream) => {
+  const output = "X".repeat(900000);
+  jest.mocked(fetch).mockResolvedValue(response({ jobs: [{ ...job, stdout: "", stderr: "", [stream]: output }] }));
+  const view = await render(<GitDiffRunningJobsSection {...props} />);
+  await waitFor(() => expect(view.getByText("build.sh")).toBeTruthy());
+  await fireEvent.press(view.getByRole("button", { name: /の実行詳細$/ }));
+
+  expect(view.queryByText(output)).toBeNull();
+  const visibleChunks = view.getAllByText(/^X+$/);
+  expect(visibleChunks.length).toBeGreaterThan(1);
+  expect(visibleChunks.length).toBeLessThan(450);
+  expect(visibleChunks.every((node) => String(node.props.children).length === 2000 && node.props.selectable)).toBe(true);
+});
+
+test("renders line endings and colored build logs as readable rows without whitespace gaps", async () => {
+  const stdout = "\n \n\u001b[32m   Compile build\u001b[0m\rProgress 50%\r\n\n\nDone\n\t\n";
+  jest.mocked(fetch).mockResolvedValue(response({ jobs: [{ ...job, stdout, stderr: " \r\n\t" }] }));
+  const view = await render(<GitDiffRunningJobsSection {...props} />);
+  await waitFor(() => expect(view.getByText("build.sh")).toBeTruthy());
+  await fireEvent.press(view.getByRole("button", { name: /の実行詳細$/ }));
+
+  expect(view.getByText("出力はありません")).toBeTruthy();
+  expect(view.getByText("Compile build").props.children).toBe("   Compile build");
+  expect(view.getByText("Progress 50%").props.selectable).toBe(true);
+  expect(view.getByText("Done")).toBeTruthy();
+  expect(view.getAllByText(" ", { normalizer: (text) => text })).toHaveLength(1);
+  expect(view.queryByText(/\u001b/)).toBeNull();
+});
+
+test("preserves every character and Unicode boundaries when wrapping a long log line into rows", async () => {
+  const first = `${"a".repeat(1999)}🙂`;
+  const middle = "b".repeat(2000);
+  const last = "last compiler argument";
+  jest.mocked(fetch).mockResolvedValue(response({ jobs: [{ ...job, stdout: first + middle + last, stderr: "" }] }));
+  const view = await render(<GitDiffRunningJobsSection {...props} />);
+  await waitFor(() => expect(view.getByText("build.sh")).toBeTruthy());
+  await fireEvent.press(view.getByRole("button", { name: /の実行詳細$/ }));
+  const visibleRows = [first, middle, last].map((chunk) => view.getByText(chunk).props.children);
+  expect(visibleRows.join("")).toBe(first + middle + last);
 });
