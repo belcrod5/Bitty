@@ -1,3 +1,12 @@
+import { parseSlashCommandInput } from "../utils/statusText";
+import { useRunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketContext";
+import { useChatMediaDraft } from "../hooks/useChatMediaDraft";
+import { useChatMediaSnapshot } from "../hooks/useChatMediaSnapshot";
+import { ChatMediaImages } from "../components/ChatMediaImages";
+import { ComposerImageAttachment } from "../components/ComposerImageAttachment";
+import type { PastedImage } from "../hooks/useComposerImagePaste";
+import type { MediaSend } from "../../agent/media";
+import * as FileSystem from "expo-file-system/legacy";
 import { getCloudflareAccessHeadersForUrl } from "../utils/cloudflareAccessFetch";
 import { resolveRunnerMarkdownImage } from "../utils/runnerFileResources";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
@@ -234,12 +243,11 @@ export function ChatScreen({
     pixelStatusAnimations,
     llmElapsedLiveMs,
     error,
-    chatBottomToast,
-    chatBottomToastAnimRef,
   } = useChatVisual();
   const {
     composerMessageHistory,
     composerDrafts, composerDraftsLoaded, setComposerDraft, runnerClientStateScopeId,
+    managedComposerDraftKeys, setComposerManaged,
     chatComposerInputRef,
     showComposerFullscreenToggle,
     setComposerInputFocused,
@@ -567,26 +575,33 @@ export function ChatScreen({
   const miniBoardMountLoggedRef = useRef(false);
   const miniBoardPrevSessionIdRef = useRef("");
   const usesPanelComposerState = isMiniBoardPopupMode && !!panelId;
+  const runnerWebSocketManager = useRunnerWebSocketManager();
+  const transcriptForView = usesPanelComposerState ? panelTranscript : transcript;
+  const setRawTranscriptForView = usesPanelComposerState ? setPanelTranscript : setTranscript;
+  const mediaDraft = useChatMediaDraft({ runnerUrl, runnerToken, backendId: backendIdForView,
+    scopeId: selectedSessionIdForView, text: transcriptForView, setText: setRawTranscriptForView,
+    manager: runnerWebSocketManager, setManaged: setComposerManaged });
   useComposerDraftSync({
     backendId: backendIdForView, sessionId: selectedSessionIdForView, scopeId: runnerClientStateScopeId,
-    text: panelTranscript, enabled: usesPanelComposerState,
+    text: panelTranscript, enabled: usesPanelComposerState && !mediaDraft.managed
+      && !managedComposerDraftKeys?.includes(JSON.stringify([backendIdForView, selectedSessionIdForView])),
     drafts: composerDrafts, loaded: composerDraftsLoaded,
     setText: setPanelTranscript, setDraft: setComposerDraft,
   });
-  const transcriptForView = usesPanelComposerState ? panelTranscript : transcript;
-  const setTranscriptForView = usesPanelComposerState ? setPanelTranscript : setTranscript;
+  const setTranscriptForView = mediaDraft.changeText;
   const [composerSubmitRequestId, setComposerSubmitRequestId] = useState(0);
-  const hasComposerTextForView = useMemo(() => !!transcriptForView.trim(), [transcriptForView]);
+  const hasComposerTextForView = Boolean(transcriptForView.trim() || mediaDraft.images.length);
   const showComposerFullscreenToggleForView = usesPanelComposerState
     ? Platform.OS === "macos" || panelComposerFocused
     : showComposerFullscreenToggle;
   const hasRunnerWsEndpoint = !!suggestRunnerWsUrlFromRunnerUrl(runnerUrl);
   const baseCanSendForView = usesPanelComposerState
     ? hasComposerTextForView && !replyLoadingForView && !llmSessionRestoreLoadingForView && hasRunnerWsEndpoint
-    : canSend;
-  const canSendForView = codexCompactRunningForView
+    : (hasComposerTextForView && !replyLoadingForView && !llmSessionRestoreLoadingForView && hasRunnerWsEndpoint);
+  const canSendForView = (codexCompactRunningForView
     ? hasComposerTextForView && !llmSessionRestoreLoadingForView && hasRunnerWsEndpoint
-    : baseCanSendForView;
+    : baseCanSendForView) && !mediaDraft.busy && !mediaDraft.conflict
+      && (!mediaDraft.unknown || mediaDraft.retryReady) && !mediaDraft.pending && panelSnapshot.historyVerified !== false;
   const selectedSessionExecutionFactForView = useMemo(() => {
     if (!isMiniBoardPopupMode) return selectedSessionExecutionFact;
     const panelSessionId = String(panelSnapshot.selectedSessionId || "").trim();
@@ -631,7 +646,8 @@ export function ChatScreen({
   const browserTyping = useBrowserControlTyping(browserInputs);
   const timelineItems = useMemo(() => browserControlTimeline(conversationMessagesForView, browserInputs), [conversationMessagesForView, browserInputs]);
   const messageIndexById = useMemo(() => new Map(conversationMessagesForView.map((message, index) => [message.id, index])), [conversationMessagesForView]);
-  const showMessagesSkeletonForView = isMiniBoardPopupMode && (showPopupMessagesSkeleton || panelHydrating);
+  const showMessagesSkeletonForView = isMiniBoardPopupMode && (showPopupMessagesSkeleton || panelHydrating)
+    && !(panelSnapshot.historyVerified === false && conversationMessagesForView.length > 0);
   const connectionDataSync = useMemo<RunnerWsDataSyncStatus>(() => {
     const selectedSessionIdForSync = isPanelSnapshotView
       ? String(panelSnapshot.selectedSessionId || "").trim()
@@ -1144,9 +1160,10 @@ export function ChatScreen({
     panelSnapshot.selectedSessionId,
     panelSnapshot.selectedSessionTitle,
   ]);
-  const sendReplyTranscriptByPanel = useCallback((transcriptOverride?: string, onAccepted?: () => void) => {
+  const sendReplyTranscriptByPanel = useCallback(async (transcriptOverride?: string, onAccepted?: () => void) => {
     const text = (transcriptOverride ?? transcriptForView).trim();
-    const blockedReason = !text ? "empty_text"
+    const blockedReason = panelSnapshot.historyVerified === false ? "history_verifying"
+      : !text && !mediaDraft.images.length ? "empty_text"
       : llmSessionRestoreLoadingForView ? "session_restoring"
       : !hasRunnerWsEndpoint ? "runner_endpoint_missing"
       : replyLoadingForView && !codexCompactRunningForView ? "reply_loading" : "";
@@ -1156,9 +1173,24 @@ export function ChatScreen({
       }, { throttleMs: 0 });
       return Promise.resolve();
     }
-    const options = onAccepted ? { onAccepted } : undefined;
-    return usesPanelComposerState ? sendReplyTranscriptForPanel(panelId, text, options) : sendReplyTranscript(transcriptOverride, options);
+    let media: MediaSend | undefined;
+    try {
+      const prepared = await mediaDraft.prepare(text); media = prepared;
+      const sentText = prepared ? prepared.input.blocks.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n") : text;
+      const managedCommand = mediaDraft.managed && !prepared && Boolean(parseSlashCommandInput(text));
+      const sendOptions = prepared || onAccepted || managedCommand ? { ...(prepared ? { media: prepared } : {}), onAccepted: () => {
+        if (prepared) void mediaDraft.admitted(prepared).catch((error) => showChatBottomToast("assistant", error.message));
+        else if (managedCommand) void mediaDraft.commandAccepted(text).catch((error) => showChatBottomToast("assistant", error.message));
+        onAccepted?.();
+      }, ...(prepared ? { onNativeAccepted: () => void mediaDraft.accepted(prepared).catch((error) => showChatBottomToast("assistant", error.message)) } : {}) } : undefined;
+      return await (usesPanelComposerState ? sendReplyTranscriptForPanel(panelId, sentText, sendOptions) : sendReplyTranscript(media ? sentText : transcriptOverride, sendOptions));
+    } catch (error) {
+      showChatBottomToast("assistant", error instanceof Error ? error.message : String(error));
+    } finally {
+      if (media) void mediaDraft.sendFinished(media).catch(() => {});
+    }
   }, [
+    mediaDraft, showChatBottomToast,
     codexCompactRunningForView,
     hasRunnerWsEndpoint,
     llmSessionRestoreLoadingForView,
@@ -1706,6 +1738,41 @@ export function ChatScreen({
     theme.tones,
   ]);
 
+  const mediaSnapshot = useChatMediaSnapshot({ runnerUrl, runnerToken, backendId: backendIdForView,
+    sessionId: selectedSessionIdForView, messages: conversationMessagesForView, identity: mediaDraft.identity });
+  const handlePastedImage = useCallback((image: PastedImage) => {
+    void mediaDraft.paste(image).catch(async (error) => {
+      if (image.uri.startsWith(`${FileSystem.documentDirectory}chat-media-staging/`)) await FileSystem.deleteAsync(image.uri, { idempotent: true }).catch(() => {});
+      showChatBottomToast("assistant", error instanceof Error ? error.message : String(error));
+    });
+  }, [mediaDraft.paste, showChatBottomToast]);
+  const composerAttachments = mediaDraft.images.length || mediaDraft.error ? (
+    <View style={{ paddingHorizontal: 8, paddingVertical: 6, gap: 4 }}>
+      <ScrollView horizontal keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 8 }}>
+        {mediaDraft.images.map((entry, index) => <ComposerImageAttachment
+          key={JSON.stringify([backendIdForView, selectedSessionIdForView, entry.uploadId])}
+          uri={entry.uri} image={entry.image} identity={mediaDraft.identity} connection={{ runnerUrl, runnerToken }}
+          label={`画像 ${index + 1}`} disabled={mediaDraft.busy || mediaDraft.unknown || mediaDraft.pending}
+          onRemove={() => mediaDraft.remove(entry.uploadId)} />)}
+      </ScrollView>
+      {mediaDraft.busy ? <Text style={{ color: theme.colors.textSecondary }}>画像をアップロード中…</Text> : null}
+      {mediaDraft.error ? <Text style={{ color: theme.colors.textSecondary }}>{mediaDraft.error}</Text> : null}
+      {mediaDraft.conflict ? <TouchableOpacity accessibilityLabel="下書きの競合を解決"
+        onPress={() => Alert.alert("別の端末で下書きが更新されています", "どちらの下書きを使うか選んでください。", [
+          { text: "キャンセル", style: "cancel" },
+          { text: "接続先の下書きを使う", onPress: () => void mediaDraft.resolveConflict(true).catch((error) => showChatBottomToast("assistant", error.message)) },
+          { text: "この端末の下書きを保存", onPress: () => void mediaDraft.resolveConflict(false).catch((error) => showChatBottomToast("assistant", error.message)) },
+        ])}><Text style={{ color: theme.colors.primaryAction }}>下書きを選ぶ</Text></TouchableOpacity> : null}
+      {!mediaDraft.busy && !mediaDraft.conflict && mediaDraft.error ? <TouchableOpacity
+        accessibilityLabel="再試行"
+        onPress={() => {
+          if (mediaDraft.retryReady) void sendReplyTranscriptByPanel();
+          else void mediaDraft.retry().catch((error) => showChatBottomToast("assistant", error.message));
+        }}>
+        <Text style={{ color: theme.colors.primaryAction }}>再試行</Text>
+      </TouchableOpacity> : null}
+    </View>
+  ) : null;
   const renderConversationMessage = ({
     item: message,
     index,
@@ -1799,6 +1866,9 @@ export function ChatScreen({
               onSelectedTextTtsPress={(selectedText) => readSelectedMessageText(message, selectedText)}
             />
           ) : null}
+          {mediaSnapshot.imagesForMessage(message).length > 0 ? <ChatMediaImages images={mediaSnapshot.imagesForMessage(message)} active={mediaSnapshot.isVisible(message)}
+            identity={message.mediaIdentity && JSON.stringify(message.mediaIdentity) !== JSON.stringify(mediaDraft.identity) ? undefined : mediaDraft.identity}
+            connection={{ runnerUrl, runnerToken }} /> : null}
           {isUser && messageSttMetaChips.length > 0 ? (
             <View style={styles.chatUserMetaRow}>
               {messageSttMetaChips.map((chip: string, chipIndex: number) => (
@@ -2191,7 +2261,7 @@ export function ChatScreen({
               onStartReachedThreshold={0.1}
               estimatedItemSize={CHAT_ESTIMATED_ITEM_SIZE}
               estimatedListSize={estimatedChatListSize}
-              extraData={chatListExtraData}
+              extraData={`${chatListExtraData}|media:${mediaSnapshot.revisionKey}`}
               getItemType={(item) => "browserInput" in item ? "browser_input" : getConversationMessageItemType(item)}
               getEstimatedItemSize={(index, item, type) => "browserInput" in item ? 280 : getEstimatedConversationMessageSize(index, item, type)}
               suggestEstimatedItemSize={__DEV__}
@@ -2210,7 +2280,13 @@ export function ChatScreen({
                 updateChatViewportSizeForView(Number(layout?.width || 0), Number(layout?.height || 0));
               }}
               onScroll={handleChatScrollForView}
-              onViewableItemsChanged={handleChatViewableItemsChanged}
+              onViewableItemsChanged={(event) => {
+                handleChatViewableItemsChanged(event);
+                mediaSnapshot.onVisible(event.viewableItems.flatMap((entry) => {
+                  const message = entry.item as ConversationMessage;
+                  return message.itemId ? [message.itemId] : [];
+                }));
+              }}
               scrollEventThrottle={16}
               onContentSizeChange={handleChatContentSizeChangeForView}
               onItemSizeChanged={handleChatItemSizeChangedForView}
@@ -2352,37 +2428,6 @@ export function ChatScreen({
             </Animated.View>
           </View>
         ) : null}
-        {chatBottomToast ? (
-          <Animated.View
-            pointerEvents="none"
-            style={[
-              styles.chatBottomToastWrap,
-              {
-                opacity: chatBottomToastAnimRef.current,
-                transform: [{
-                  translateY: chatBottomToastAnimRef.current.interpolate({
-                    inputRange: [0, 1],
-                    outputRange: [22, 0],
-                  }),
-                }],
-              },
-            ]}
-          >
-            <View
-              style={[
-                styles.chatBottomToast,
-                chatBottomToast.role === "user"
-                  ? styles.chatBottomToastUser
-                  : styles.chatBottomToastAssistant,
-              ]}
-            >
-              <Text style={styles.chatBottomToastRole}>
-                {chatBottomToast.role === "user" ? "YOU" : "ASSISTANT"}
-              </Text>
-              <Text style={styles.chatBottomToastText}>{chatBottomToast.text}</Text>
-            </View>
-          </Animated.View>
-        ) : null}
         <GitDiffPanel
           visible={gitDiffPanelOpen && !approvalDialogPending}
           runnerUrl={runnerUrl}
@@ -2490,8 +2535,13 @@ export function ChatScreen({
               />
             </Reanimated.View>
           ) : (
+          <View>
+          {composerAttachments}
           <View testID="chat-composer-input-wrapper" style={[styles.chatInputWrapper, serviceTierForView !== "default" && styles.chatInputWrapperFast]}>
             <ChatComposerInput
+                pasteScope={JSON.stringify([backendIdForView, selectedSessionIdForView, mediaDraft.identity])}
+                onImagePaste={handlePastedImage}
+                onImagePasteError={(message) => showChatBottomToast("assistant", message)}
                 inputRef={chatComposerInputRef}
                 value={transcriptForView}
                 showFullscreenButton={showComposerFullscreenToggleForView}
@@ -2573,6 +2623,7 @@ export function ChatScreen({
               })()}
             </View>
           </View>
+          </View>
           )}
         </View>
         <View accessibilityElementsHidden={browserTyping} importantForAccessibility={browserTyping ? "no-hide-descendants" : "auto"}
@@ -2610,6 +2661,9 @@ export function ChatScreen({
           </View>
         </View>
         <ComposerFullscreenEditor
+          pasteScope={JSON.stringify([backendIdForView, selectedSessionIdForView, mediaDraft.identity])}
+          onImagePaste={handlePastedImage} onImagePasteError={(message) => showChatBottomToast("assistant", message)}
+          attachments={composerAttachments} hasAttachments={mediaDraft.images.length > 0}
           visible={popupComposerFullscreenOpen && !approvalDialogPending && !browserTyping}
           inputRef={popupComposerFullscreenInputRef}
           value={transcriptForView}

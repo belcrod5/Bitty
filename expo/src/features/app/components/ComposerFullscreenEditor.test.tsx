@@ -2,8 +2,10 @@ import React from "react";
 import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { Platform, StyleSheet } from "react-native";
 import { ComposerFullscreenEditor } from "./ComposerFullscreenEditor";
+import { ComposerImageAttachment } from "./ComposerImageAttachment";
 
 jest.mock("@expo/vector-icons", () => ({ Ionicons: () => null }));
+jest.mock("../utils/chatMediaThumbnailCache", () => ({ acquireChatThumbnail: jest.fn() }));
 jest.mock("../keyboardController", () => {
   const { View } = require("react-native");
   return { KeyboardAvoidingView: View };
@@ -272,4 +274,17 @@ test("closes an accepted macOS send without clearing text entered while it was p
   expect(view.getByTestId("composer-fullscreen-input").props.value).toBe("next message");
   expect(onChangeText).not.toHaveBeenCalledWith("");
   await view.unmount();
+});
+
+
+test("the fullscreen editor shows the same local attachment preview and removal control", async () => {
+  const remove = jest.fn();
+  const attachments = <ComposerImageAttachment uri="file:///draft/image.png" label="画像 1" disabled={false} onRemove={remove}
+    connection={{ runnerUrl: "https://runner", runnerToken: "token" }} identity={{ storeId: "store", subjectId: "owner" }} />;
+  const view = await render(<ComposerFullscreenEditor visible inputRef={{ current: null }} value="" history={[]}
+    onChangeText={jest.fn()} onSubmit={jest.fn()} onClose={jest.fn()} onFocus={jest.fn()} onBlur={jest.fn()}
+    attachments={attachments} hasAttachments />);
+  expect(view.getByLabelText("画像 1").props.source).toEqual({ uri: "file:///draft/image.png" });
+  await fireEvent.press(view.getByLabelText("画像 1 を取り除く"));
+  expect(remove).toHaveBeenCalledTimes(1); await view.unmount();
 });

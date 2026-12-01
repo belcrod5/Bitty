@@ -1,3 +1,4 @@
+import type { MediaImage, MediaIdentity } from "../../agent/media";
 import type { CodexCommandExecutionInfo } from "../../codex/client/types";
 import type { LlmUiStatus } from "../hooks/useLlmRequestStatus";
 import type { LlmSessionSource } from "../hooks/useLlmSessionExplorer";
@@ -25,6 +26,10 @@ export type SttMessageMeta = {
 };
 
 export type ConversationMessage = {
+  images?: MediaImage[];
+  mediaIdentity?: MediaIdentity;
+  mediaSnapshotRevision?: number;
+  itemId?: string;
   id: string;
   role: "user" | "assistant";
   content: string;

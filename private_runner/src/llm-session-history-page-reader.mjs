@@ -88,14 +88,20 @@ export function createLlmSessionHistoryPageReader(deps) {
       String(row?.role || ""),
       String(row?.at || ""),
       String(row?.content || ""),
+      ...(row?.nativeImagePaths?.length ? [JSON.stringify(row.nativeImagePaths)] : []),
       String(row?.commandExecution?.command || ""),
     ])}`;
   }
 
   function resolveMessageCandidates(candidates, scannedLineCount, reachedStart) {
     const resolved = [];
+    const imageItems = new Set();
     for (let index = 0; index < candidates.length; index += 1) {
       const candidate = candidates[index];
+      if (candidate.row.kind === "image") {
+        if (imageItems.has(candidate.row.itemId)) continue;
+        imageItems.add(candidate.row.itemId);
+      }
       const older = candidates[index + 1];
       const pair = older
         && candidate.pairRole
@@ -104,6 +110,7 @@ export function createLlmSessionHistoryPageReader(deps) {
         && candidate.source !== "other"
         && older.source !== "other"
         && candidate.row.content === older.row.content
+        && JSON.stringify(candidate.row.nativeImagePaths || []) === JSON.stringify(older.row.nativeImagePaths || [])
         && Math.abs(candidate.recordIndex - older.recordIndex) <= MESSAGE_PAIR_LOOKAROUND_RECORDS;
       if (pair) {
         const response = candidate.source === "response_message" ? candidate : older;
@@ -249,6 +256,26 @@ export function createLlmSessionHistoryPageReader(deps) {
     const prefix = String(line?.prefix || "");
     const suffix = String(line?.suffix || "");
     const sampled = `${prefix}\n${suffix}`;
+    if (/"type"\s*:\s*"(?:function_call_output|custom_tool_call_output)"/.test(sampled)
+      && /"output"\s*:\s*\[/.test(prefix)
+      && /(?:^|[^\\])"type"\s*:\s*"(?:input_image|image)"/.test(sampled)) {
+      const nativeId = sampled.match(/"(?:call_id|callId)"\s*:\s*"([^"\\]{1,1024})"/)?.[1] || "";
+      const timestamp = sampled.match(/"timestamp"\s*:\s*"([^"\\]{1,64})"/)?.[1] || "";
+      return { row: { role: "assistant", content: "", at: normalizeSessionUpdatedAt(timestamp) || "", kind: "image",
+        ...(nativeId ? { itemId: nativeId } : {}), imageItem: { id: nativeId, type: "mcpToolCall",
+          result: { content: [{ type: "image" }] } } }, source: "other", pairRole: "" };
+    }
+    if (/"type"\s*:\s*"(?:image_generation_call|image_generation_end)"/.test(sampled)) {
+      const nativeId = sampled.match(/"(?:id|call_id)"\s*:\s*"([^"\\]{1,1024})"/)?.[1] || "";
+      const savedPath = sampled.match(/"saved_path"\s*:\s*("(?:\\.|[^"\\])*")/)?.[1];
+      const timestamp = sampled.match(/"timestamp"\s*:\s*"([^"\\]{1,64})"/)?.[1] || "";
+      let nativePath = "";
+      try { nativePath = savedPath ? JSON.parse(savedPath) : ""; } catch {}
+      return { row: { role: "assistant", content: "", at: normalizeSessionUpdatedAt(timestamp) || "", kind: "image",
+        ...(nativeId ? { itemId: nativeId } : {}),
+        imageItem: { id: nativeId, type: "imageGeneration", status: "completed",
+          ...(nativePath ? { savedPath: nativePath } : {}) } }, source: "other", pairRole: "" };
+    }
     const responseMessage = (
       /"type"\s*:\s*"response_item"/.test(sampled)
       && /"type"\s*:\s*"message"/.test(sampled)
@@ -262,6 +289,17 @@ export function createLlmSessionHistoryPageReader(deps) {
       : eventMessageType === "user_message"
         ? "user"
         : "assistant";
+    const nativeImagePaths = [];
+    if (responseMessage && responseRole === "user" && /"text"\s*:\s*"<\/image>"/.test(suffix)) {
+      const openings = prefix.matchAll(/"type"\s*:\s*"input_text"\s*,\s*"text"\s*:\s*("(?:\\.|[^"\\])*")\s*}\s*,\s*{\s*"type"\s*:\s*"input_image"/g);
+      for (const opening of openings) {
+        try {
+          const tag = JSON.parse(opening[1]);
+          const nativePath = tag.match(/^<image name=\[Image #\d+\] path="([\s\S]+)">$/)?.[1];
+          if (nativePath) nativeImagePaths.push(nativePath);
+        } catch {}
+      }
+    }
     const byteLength = Math.max(0, Number(line?.byteLength || 0));
     return {
       row: {
@@ -270,6 +308,7 @@ export function createLlmSessionHistoryPageReader(deps) {
         at: "",
         kind: "unclassified_context",
         itemId: `history-oversized-${fingerprint([String(byteLength), prefix, suffix])}`,
+        ...(nativeImagePaths.length ? { nativeImagePaths } : {}),
       },
       source: responseMessage ? "response_message" : "event_message",
       pairRole,
@@ -463,10 +502,15 @@ export function createLlmSessionHistoryPageReader(deps) {
         if (deltaMode && start < sinceOffset) lookbehindLineCount += 1;
         if (line.oversized) {
           oversizedLineCount += 1;
-          const oversizedOutcome = recordOversizedCommandOutcome(line, outcomesByCallId, lineEnd);
+          const placeholder = oversizedRecordPlaceholder(line);
+          const oversizedOutcome = placeholder?.row.kind === "image" ? { isOutcome: false, callId: "" }
+            : recordOversizedCommandOutcome(line, outcomesByCallId, lineEnd);
           trackDeltaOutcome(oversizedOutcome.callId, start);
-          const placeholder = oversizedOutcome.isOutcome ? null : oversizedRecordPlaceholder(line);
           if (placeholder) {
+            if (placeholder.row.kind === "image" && !placeholder.row.itemId) {
+              placeholder.row.itemId = `image-record-${fingerprint([String(stat.dev), String(stat.ino), String(start)])}`;
+              placeholder.row.imageItem.id = placeholder.row.itemId;
+            }
             oversizedMessageCount += 1;
             candidates.push({
               row: placeholder.row,
@@ -511,12 +555,15 @@ export function createLlmSessionHistoryPageReader(deps) {
         if (!row) {
           row = parseSessionMessageFromEventItem(parsed);
           if (row) {
-            source = "event_message";
-            pairRole = row.role;
+            source = row.kind === "image" ? "other" : "event_message";
+            pairRole = row.kind === "image" ? "" : row.role;
           }
         }
         if (!row) return shouldStopScan();
-        row.itemId = rowId(row, kind);
+        if (row.kind === "image" && !row.itemId) {
+          row.itemId = `image-record-${fingerprint([String(stat.dev), String(stat.ino), String(start)])}`;
+          row.imageItem.id = row.itemId;
+        } else row.itemId = rowId(row, kind);
         const outcomeEnd = kind === "command"
           ? Math.max(0, Number(outcomesByCallId.get(String(row.itemId || ""))?.end || 0))
           : 0;

@@ -1,3 +1,4 @@
+import type { MediaSend } from "../agent/media";
 import { getVoiceOrchestrators } from "./utils/voiceOrchestratorClient";
 import { getVoiceControl } from "../appControl/voiceControl";
 import { useBrowserControl } from "./hooks/useBrowserControl";
@@ -9,7 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction 
 import {
   GestureHandlerRootView,
 } from "react-native-gesture-handler";
-import { KeyboardProvider } from "./keyboardController";
+import { KeyboardAvoidingView, KeyboardProvider } from "./keyboardController";
 import {
   Alert,
   Animated,
@@ -691,12 +692,14 @@ function AppContent({ onReady }: { onReady?: () => void }) {
   const { mutate: mutateRunnerClientState, sessionNotesById, saveSessionNote,
     titleModelId, titleReasoningEffort, changeTitleSettings,
     messages: composerMessageHistory, recordMessage: recordComposerMessageHistory,
+    managedDraftKeys: managedComposerDraftKeys, setManagedDraft: setComposerManaged,
     drafts: composerDrafts, draftsLoaded: composerDraftsLoaded, setDraft: setComposerDraft, clearDraft: clearComposerDraft,
     scopeId: runnerClientStateScopeId, connectionInterrupted: runnerClientStateConnectionInterrupted } = useRunnerClientState({
       settingsLoaded, runnerUrl, localRunnerUrl, cloudflareRunnerUrl, runnerToken, backendId: llmBackend,
       setRegisteredDirectories, setSessionTitleOverridesById, setSessionMarkerColorsById,
     });
   useComposerDraftSync({ backendId: llmBackend, sessionId: selectedLlmSessionId, scopeId: runnerClientStateScopeId,
+    enabled: !managedComposerDraftKeys.includes(JSON.stringify([llmBackend, selectedLlmSessionId])),
     text: transcript, drafts: composerDrafts, loaded: composerDraftsLoaded, setText: setTranscript, setDraft: setComposerDraft });
   const [composerInputFocused, setComposerInputFocused] = useState(false);
   const [systemPrompt, setSystemPrompt] = useState("返答は1文で");
@@ -825,6 +828,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
   // /session-messages のメモリ+ファイルキャッシュ。キャッシュがあれば sinceCursor 差分
   // 取得に置き換わる。olderページング(cursor指定)は素通しで従来どおりサーバーへ。
   const { fetchRunnerSessionMessagesCached } = useSessionMessagesCacheController({
+    runnerUrl, runnerToken, manager: runnerWebSocketManager,
     fetchSessionMessages: fetchRunnerSessionMessages,
     onSessionDiagLog: handleSessionDiagLog,
   });
@@ -4329,6 +4333,8 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     source?: string;
   };
   type SendReplyOptions = {
+    media?: MediaSend;
+    onNativeAccepted?: () => void;
     inputDisposition?: ComposerInputDisposition;
     sttMeta?: SttMessageMeta;
     panelId?: string;
@@ -5493,7 +5499,21 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       requestedReasoningEffortHint: reasoningEffortHint,
     }, { throttleMs: 0, detailed: true });
     try {
-      const restored = await fetchRunnerSessionMessagesCached(sessionId, directory, { backendId });
+      const restored = await fetchRunnerSessionMessagesCached(sessionId, directory, { backendId,
+        onCached: (messages) => {
+          if (!isCurrentHydration()) return;
+          const preview = buildRestoredPanelConversation({ messages, panelId, sessionId });
+          setPanelRuntimeEntriesById((entries) => {
+            const entry = entries[panelId];
+            if (!entry || String(entry.snapshot.selectedSessionId || "") !== sessionId) return entries;
+            return { ...entries, [panelId]: { ...entry, snapshot: { ...entry.snapshot,
+              conversationMessages: preview.filter((message) => !message.inheritedFromParent),
+              inheritedConversationMessages: preview.filter((message) => message.inheritedFromParent),
+              historyVerified: false,
+            } } };
+          });
+        },
+      });
       const restoredSessionId = parseOptionalSessionId(restored.threadId);
       if (restoredSessionId && restoredSessionId !== sessionId) {
         throw new Error(`restored session mismatch: requested=${sessionId} received=${restoredSessionId}`);
@@ -5513,6 +5533,11 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       if (parseOptionalSessionId(hydratedPanelEntry?.snapshot.selectedSessionId || hydratedPanelEntry?.sessionId) !== sessionId) {
         return "superseded" as const;
       }
+      setPanelRuntimeEntriesById((entries) => {
+        const entry = entries[panelId];
+        return entry && entry.snapshot.selectedSessionId === sessionId
+          ? { ...entries, [panelId]: { ...entry, snapshot: { ...entry.snapshot, historyVerified: true } } } : entries;
+      });
       const restoredContextUsedPct = clampContextUsedPct(restored.contextUsedPct);
       const contextUsedPct = restoredContextUsedPct ?? contextUsedPctHint;
       const panelModelRef = normalizeModelRef(restored.modelRef || modelRefHint);
@@ -5852,6 +5877,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     void stopTtsPlayback({ interruptStream: true, reason: "streaming_stt_speech_begin" });
   }, [stopTtsPlayback, ttsLoading, ttsQueueProcessing, voiceInputDuringTtsAllowed]);
   const chatComposerContextValue = useChatComposerContextValue({
+    managedComposerDraftKeys, setComposerManaged,
     composerMessageHistory,
     composerDrafts, composerDraftsLoaded, setComposerDraft, runnerClientStateScopeId,
     chatComposerInputRef,
@@ -5891,8 +5917,6 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     chatThinkingLogExpanded,
     stopWaveformPlayback: stopWaveformPlaybackFromVisualContext,
     error,
-    chatBottomToast,
-    chatBottomToastAnimRef,
   });
   const clearSessionDeepLinkJumpTarget = useCallback((requestId: number) => {
     setSessionDeepLinkJumpTarget((current) => (
@@ -6192,12 +6216,19 @@ function AppContent({ onReady }: { onReady?: () => void }) {
           enabled={settingsLoaded && !!runnerUrl && !!runnerToken}
           connectionInterrupted={runnerClientStateConnectionInterrupted}
         />
-        {runnerSessionVerified && activeScreen === "computer" && chatBottomToast ? (
-          <Animated.View pointerEvents="none" style={[styles.chatBottomToastWrap, styles.computerToastForeground, { opacity: chatBottomToastAnimRef.current }]}>
-            <View style={[styles.chatBottomToast, styles.chatBottomToastAssistant]}>
-              <Text style={styles.chatBottomToastText} accessibilityLiveRegion="polite">{chatBottomToast.text}</Text>
-            </View>
-          </Animated.View>
+        {runnerSessionVerified && chatBottomToast ? (
+          <KeyboardAvoidingView pointerEvents="none" style={styles.toastForeground}
+            enabled={Platform.OS === "ios"} behavior="height" automaticOffset>
+            <Animated.View pointerEvents="none" style={[styles.chatBottomToastWrap, {
+              opacity: chatBottomToastAnimRef.current,
+              transform: [{ translateY: chatBottomToastAnimRef.current.interpolate({ inputRange: [0, 1], outputRange: [22, 0] }) }],
+            }]}>
+              <View style={[styles.chatBottomToast, chatBottomToast.role === "user" ? styles.chatBottomToastUser : styles.chatBottomToastAssistant]}>
+                <Text style={styles.chatBottomToastRole}>{chatBottomToast.role === "user" ? "YOU" : "ASSISTANT"}</Text>
+                <Text style={styles.chatBottomToastText} accessibilityLiveRegion="polite">{chatBottomToast.text}</Text>
+              </View>
+            </Animated.View>
+          </KeyboardAvoidingView>
         ) : null}
       </>}>
         {settingsLoaded && (runnerSessionVerified ? <>

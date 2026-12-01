@@ -1,3 +1,4 @@
+import { parseMediaImages, type MediaImage } from "../../agent/media";
 import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import {
   deriveCodexSessionStateFromSnapshot,
@@ -409,7 +410,8 @@ export function useCodexRelayObserverStartController({
       isResponding: boolean,
       selectedThreadStatusType?: string,
       messageIdRaw?: string,
-      terminalQueueStatus?: "completed" | "failed" | "cancelled"
+      terminalQueueStatus?: "completed" | "failed" | "cancelled",
+      images?: MediaImage[], itemId?: string, mediaMeta?: Pick<ConversationMessage, "mediaIdentity" | "mediaSnapshotRevision">
     ) => {
       if (!shouldProjectRelayToTarget()) return;
       const latestConversation = relayPanelConversationDraft.length > 0
@@ -420,7 +422,7 @@ export function useCodexRelayObserverStartController({
         ? "running"
         : terminalQueueStatus || "completed";
       const conversationWithQueueStatus = latestConversation.map((message) => updateQueueStatusForRelay(message, queueStatus));
-      if (!hasRenderableRelayAssistantMessage(content, status)) {
+      if (!hasRenderableRelayAssistantMessage(content, status) && !images?.length) {
         relayPanelConversationDraft = conversationWithQueueStatus;
         writeTargetConversation(conversationWithQueueStatus, {
           isResponding,
@@ -436,11 +438,15 @@ export function useCodexRelayObserverStartController({
         : undefined;
       const messageId = String(messageIdRaw || defaultRelayAssistantMessageId).trim() ||
         defaultRelayAssistantMessageId;
+      const previousMessage = conversationWithQueueStatus.find((message) => message.id === messageId);
       const assistantMessage = {
-        ...buildConversationMessage("assistant", content, {
+        ...buildConversationMessage("assistant", content || (images?.length ? previousMessage?.content : "") || "", {
+          ...(previousMessage?.images ? { images: previousMessage.images, mediaIdentity: previousMessage.mediaIdentity,
+            mediaSnapshotRevision: previousMessage.mediaSnapshotRevision, itemId: previousMessage.itemId } : {}),
           llmStatus: status,
           llmStatusDetail: detail,
           llmElapsedMs: elapsedMs,
+          ...(images?.length ? { images, itemId, ...mediaMeta } : {}),
         }),
         id: messageId,
       };
@@ -695,6 +701,18 @@ export function useCodexRelayObserverStartController({
               (payload as any).item,
               method === "item/started" ? "started" : "completed"
             );
+          }
+          if (method === "item/completed") {
+            const item = (payload as any)?.item;
+            const images = parseMediaImages(item?.content);
+            if (images.length && item?.id) {
+              observedAgentMessage = true;
+              updateRelayPanelLiveAssistantMessage("", "completed", "image completed", true, "active",
+                codexItemMessageId(threadId, String(item.id)), undefined, images, String(item.id),
+                typeof item.storeId === "string" && typeof item.subjectId === "string" ? {
+                  mediaIdentity: { storeId: item.storeId, subjectId: item.subjectId }, mediaSnapshotRevision: item.mediaSnapshotRevision,
+                } : undefined);
+            }
           }
           const itemRuntimeStatus = method === "item/started" || method === "item/completed"
             ? resolveCodexItemRuntimeStatus(

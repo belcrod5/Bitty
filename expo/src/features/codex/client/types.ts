@@ -60,6 +60,9 @@ export type CodexAppServerTurnOptions = {
   wsToken?: string;
   traceId?: string;
   inputText: string;
+  input?: import("../../agent/media").MediaInput;
+  draft?: import("../../agent/media").MediaDraftRef;
+  clientOperationId?: string;
   cwd?: string;
   threadId?: string;
   strictThreadResume?: boolean;

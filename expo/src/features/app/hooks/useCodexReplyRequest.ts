@@ -1,3 +1,5 @@
+import { parseMediaImages } from "../../agent/media";
+import type { MediaSend } from "../../agent/media";
 import { getVoiceControl } from "../../appControl/voiceControl";
 import { useCallback, useEffect, useRef, type MutableRefObject } from "react";
 import { Alert } from "react-native";
@@ -211,6 +213,8 @@ type ReplyRequestOptions<TSttMeta> = {
   panelId?: string;
   sessionSnapshot?: ReplyRequestSessionSnapshot;
   onAccepted?: () => void;
+  media?: MediaSend;
+  onNativeAccepted?: () => void;
 };
 
 export type SendReplyRequestRejectReason =
@@ -451,7 +455,7 @@ export function useCodexReplyRequest<
       ? ""
       : normalizedReasoningEffort;
     const requestTurnModelRef = hasModelCatalog && !requestModelOption ? "" : requestModelRef;
-    if (await current.runSlashCommand(effectiveTranscript, {
+    if (!requestOptions?.media && await current.runSlashCommand(effectiveTranscript, {
       clearInput,
       inputDisposition: requestOptions?.inputDisposition,
       onAccepted: requestOptions?.onAccepted,
@@ -549,9 +553,10 @@ export function useCodexReplyRequest<
       activeRequestSeqForThread = panelRequestState.activeRequestSeqByThreadId[requestThreadKey] || 0;
       shouldBlockForActiveRequest = activeRequestSeqForThread > 0;
     }
-    if (!effectiveTranscript || shouldBlockForActiveRequest) {
+    const hasInput = Boolean(effectiveTranscript || requestOptions?.media?.images.length);
+    if (!hasInput || shouldBlockForActiveRequest) {
       current.logSessionDiag("reply_http_send_skipped", {
-        reason: !effectiveTranscript
+        reason: !hasInput
           ? "empty_transcript"
           : (requestThreadKey ? "thread_reply_loading" : "panel_reply_loading"),
         panelId: requestPanelId,
@@ -562,7 +567,7 @@ export function useCodexReplyRequest<
         panelActiveRequestSeq: panelRequestState.activeRequestSeq,
         threadActiveRequestSeq: activeRequestSeqForThread,
       }, { throttleMs: 0 });
-      return { rejected: !effectiveTranscript ? "empty_transcript" : "active_request" };
+      return { rejected: !hasInput ? "empty_transcript" : "active_request" };
     }
     if (!targetCodexWsUrl) {
       current.logSessionDiag("reply_http_send_skipped", {
@@ -596,11 +601,17 @@ export function useCodexReplyRequest<
     }, { throttleMs: 0 });
     // Acceptance choke point: the request is committed to a turn, so clear the
     // composer synchronously before network I/O. A rejected send never reaches here.
-    current.onMessageAccepted(effectiveTranscript, requestUiSessionId || requestThreadId, requestBackendId);
-    requestOptions?.onAccepted?.();
-    if (clearInput) {
-      current.setTranscript("");
-    }
+    let composerAccepted = false;
+    const acceptComposer = () => {
+      if (composerAccepted) return;
+      composerAccepted = true;
+      current.onMessageAccepted(effectiveTranscript, requestUiSessionId || requestThreadId, requestBackendId);
+      requestOptions?.onAccepted?.();
+      if (clearInput && (!requestOptions?.media || optionsRef.current.transcript === effectiveTranscript)) current.setTranscript("");
+    };
+    // Managed originals stay in the durable draft until the Runner acknowledges
+    // its protected operation. A dropped response must not clear the draft.
+    if (!requestOptions?.media) acceptComposer();
     const replyRequestStartedAt = Date.now();
     // Runner acceptance is the queue boundary for every backend. If compaction
     // owns the session lease, agent-service starts this accepted run after release.
@@ -804,7 +815,7 @@ export function useCodexReplyRequest<
     const hasRenderableAssistantMessage = (contentRaw: string, extra: Record<string, unknown>) => {
       if (String(contentRaw || "").trim()) return true;
       if (Array.isArray(extra.youtubeVideoIds) && extra.youtubeVideoIds.length > 0) return true;
-      if (extra.commandExecution) return true;
+      if (extra.commandExecution || Array.isArray(extra.images) && extra.images.length) return true;
       return String(extra.llmStatus || "") === "error";
     };
     const updatePanelLiveAssistantMessage = (
@@ -825,9 +836,12 @@ export function useCodexReplyRequest<
         return;
       }
       const latestConversation = getConversationMessagesForRequest();
-      const content = String(contentRaw || "");
+      const previousMessage = latestConversation.find((message) => message.id === messageId) as TMessage & { images?: unknown; mediaIdentity?: unknown; mediaSnapshotRevision?: number; itemId?: string } | undefined;
+      const content = String(contentRaw || (Array.isArray(extra.images) ? previousMessage?.content : "") || "");
       const nextMessage = current.buildConversationMessage("assistant", content, {
         id: messageId,
+        ...(previousMessage?.images ? { images: previousMessage.images, mediaIdentity: previousMessage.mediaIdentity,
+          mediaSnapshotRevision: previousMessage.mediaSnapshotRevision, itemId: previousMessage.itemId } : {}),
         ...extra,
       });
       let replaced = false;
@@ -867,9 +881,11 @@ export function useCodexReplyRequest<
     });
     const nextConversation = [
       ...getConversationMessagesForRequest(),
-      current.buildConversationMessage("user", effectiveTranscript, requestOptions?.sttMeta
-        ? { sttMeta: requestOptions.sttMeta }
-        : undefined),
+      current.buildConversationMessage("user", effectiveTranscript, {
+        ...(requestOptions?.sttMeta ? { sttMeta: requestOptions.sttMeta } : {}),
+        ...(requestOptions?.media ? { images: requestOptions.media.images, mediaIdentity: requestOptions.media.identity,
+          itemId: `media-operation:${requestOptions.media.clientOperationId}` } : {}),
+      }),
     ];
     setConversationMessagesForPanel(requestPanelId, nextConversation, {
       isResponding: true,
@@ -1088,6 +1104,7 @@ export function useCodexReplyRequest<
         }),
         traceId: requestTraceId,
         inputText: effectiveTranscript,
+        ...(requestOptions?.media ? { input: requestOptions.media.input, draft: requestOptions.media.draft, clientOperationId: requestOptions.media.clientOperationId } : {}),
         cwd: requestDirectory || undefined,
         threadId: requestThreadId || undefined,
         strictThreadResume: !!requestThreadId,
@@ -1106,6 +1123,7 @@ export function useCodexReplyRequest<
           current.onApprovalRequestResolved?.(projectApprovalRequest(request));
         },
         onTurnAccepted: ({ runId, queued }) => {
+          acceptComposer();
           if (!queued || !isActiveRequest() || isCancelledRequest()) return;
           const state = getPanelRequestState(requestPanelId);
           if (state?.activeRequestSeq === requestSeq) {
@@ -1184,6 +1202,7 @@ export function useCodexReplyRequest<
             }
           }
           const payload = params && typeof params === "object" ? params as Record<string, unknown> : {};
+          if (method === "turn/started" && requestOptions?.media) requestOptions.onNativeAccepted?.();
           if (method === "item/started" && String((payload as any)?.item?.type || "") === "agentMessage") {
             rememberAgentMessageItemId(extractAgentMessageItemId(payload));
           }
@@ -1192,6 +1211,14 @@ export function useCodexReplyRequest<
             String((payload as any)?.item?.type || "") === "commandExecution"
           ) {
             upsertPanelCommandMessage((payload as any).item, method === "item/started" ? "started" : "completed");
+          }
+          if (method === "item/completed") {
+            const item = (payload as any)?.item;
+            const images = parseMediaImages(item?.content);
+            if (images.length && item?.id) updatePanelLiveAgentMessage(String(item.id), "", { images, itemId: String(item.id),
+              ...(typeof item.storeId === "string" && typeof item.subjectId === "string" ? {
+                mediaIdentity: { storeId: item.storeId, subjectId: item.subjectId }, mediaSnapshotRevision: item.mediaSnapshotRevision,
+              } : {}) });
           }
           const threadStatus = method === "thread/status/changed"
             ? deriveCodexSessionStateFromSnapshot({
@@ -1359,7 +1386,7 @@ export function useCodexReplyRequest<
         result = await turnSession.promise;
       } catch (error) {
         if (
-          turnAttempt >= 2 ||
+          requestOptions?.media || turnAttempt >= 2 ||
           !isThreadResumeRpcTimeout(error) ||
           !isActiveRequest() ||
           isCancelledRequest() ||
@@ -1388,6 +1415,7 @@ export function useCodexReplyRequest<
         result = await turnSession.promise;
       }
       if (!isActiveRequest() || isCancelledRequest()) return;
+      if (requestOptions?.media) requestOptions.onNativeAccepted?.();
       const resolvedThreadId = String(result.threadId || "").trim();
       if (resolvedThreadId) {
         current.rememberKnownCodexThreadId?.(resolvedThreadId);

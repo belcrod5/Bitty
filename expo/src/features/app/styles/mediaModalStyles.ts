@@ -73,7 +73,8 @@ export function createMediaModalStyles(theme: VisualTheme) {
     zIndex: 6,
     elevation: 16,
   },
-  computerToastForeground: {
+  toastForeground: {
+    ...StyleSheet.absoluteFillObject,
     zIndex: 1001,
     elevation: 17,
   },

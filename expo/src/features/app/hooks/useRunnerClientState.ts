@@ -40,6 +40,8 @@ export function useRunnerClientState({
   const [titleReasoningEffort, setTitleReasoningEffort] = useState<ReasoningEffort>("low");
   const [drafts, setDrafts] = useState<ComposerDraft[]>([]);
   const [draftsLoaded, setDraftsLoaded] = useState(false);
+  const [managedDraftKeys, setManagedDraftKeys] = useState<string[]>([]);
+  const managedDrafts = useRef(new Set<string>());
   const [sessionNotesById, setSessionNotesById] = useState<Record<string, string>>({});
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const snapshotRef = useRef<RunnerClientState | null>(null);
@@ -129,6 +131,8 @@ export function useRunnerClientState({
   }, [applySnapshot, refresh]);
 
   useEffect(() => {
+    managedDrafts.current.clear();
+    setManagedDraftKeys([]);
     snapshotRef.current = null;
     requestCache.current.entry = undefined;
     snapshotConnectionRef.current = "";
@@ -166,14 +170,30 @@ export function useRunnerClientState({
     void enqueue(operation, connection).catch(reportSaveError);
   }, [enqueue]);
 
+  const setManagedDraft = useCallback((backendId: string, sessionId: string, managed: boolean) => {
+    const key = runnerSessionKey(backendId, sessionId);
+    if (!managed || managedDrafts.current.has(key)) return;
+    managedDrafts.current.add(key);
+    const scopedKey = pendingKey(connectionRef.current, key);
+    if (draftTimers.current[scopedKey]) clearTimeout(draftTimers.current[scopedKey]);
+    delete draftTimers.current[scopedKey];
+    delete pendingDrafts.current[scopedKey];
+    setManagedDraftKeys([...managedDrafts.current]);
+  }, []);
+
   const sendDraft = useCallback((backendId: string, sessionId: string, text: string, connection: Connection) => {
     const key = runnerSessionKey(backendId, sessionId);
     const queuedKey = pendingKey(connection, key);
     queuedDrafts.current.add(queuedKey);
     void enqueue({ type: "draft.set", backendId, sessionId, text }, connection)
-      .catch(reportSaveError)
+      .catch((error) => {
+        if (error?.code === "managed_media_draft") {
+          delete pendingDrafts.current[queuedKey];
+          if (connection.id === connectionRef.current.id) setManagedDraft(backendId, sessionId, true);
+        } else reportSaveError(error);
+      })
       .finally(() => queuedDrafts.current.delete(queuedKey));
-  }, [enqueue]);
+  }, [enqueue, setManagedDraft]);
 
   const recordMessage = useCallback((text: string) => {
     const message = String(text || "").trim();
@@ -183,7 +203,7 @@ export function useRunnerClientState({
   }, [mutate]);
 
   const setDraft = useCallback((sessionId: string, text: string, backendId = connectionRef.current.backendId) => {
-    if (!sessionId) return;
+    if (!sessionId || managedDrafts.current.has(runnerSessionKey(backendId, sessionId))) return;
     const nextText = String(text ?? "");
     const key = runnerSessionKey(backendId, sessionId);
     const connection = { ...connectionRef.current };
@@ -201,6 +221,7 @@ export function useRunnerClientState({
   }, [sendDraft]);
 
   const clearDraft = useCallback((sessionId: string, backendId = connectionRef.current.backendId) => {
+    if (managedDrafts.current.has(runnerSessionKey(backendId, sessionId))) return;
     const connection = { ...connectionRef.current };
     const key = runnerSessionKey(backendId, sessionId);
     const scopedKey = pendingKey(connection, key);
@@ -242,6 +263,6 @@ export function useRunnerClientState({
     return enqueue({ type: "session.set", backendId, sessionId, note, expectedNote });
   }, [enqueue]);
 
-  return { connectionInterrupted: interruptedConnectionId === currentConnection.id, mutate, titleModelId, titleReasoningEffort, changeTitleSettings, messages, recordMessage, drafts, draftsLoaded, setDraft, clearDraft,
+  return { managedDraftKeys, setManagedDraft, connectionInterrupted: interruptedConnectionId === currentConnection.id, mutate, titleModelId, titleReasoningEffort, changeTitleSettings, messages, recordMessage, drafts, draftsLoaded, setDraft, clearDraft,
     sessionNotesById: snapshotConnectionRef.current === currentConnection.id ? sessionNotesById : {}, saveSessionNote, scopeId: currentConnection.id };
 }

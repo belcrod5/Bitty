@@ -43,8 +43,6 @@ export function createLlmSessionRolloutReaders(deps) {
       if (!item || typeof item !== "object") continue;
       const type = String(item?.type || "").trim().toLowerCase();
       if (type === "localimage") {
-        const localPath = String(item?.path || "").trim();
-        if (localPath) chunks.push(`[localImage] ${localPath}`);
         continue;
       }
       const text = String(item?.text || item?.value || "").trim();
@@ -81,6 +79,24 @@ export function createLlmSessionRolloutReaders(deps) {
     if (!payload) return null;
     const payloadType = String(payload?.type || "").trim().toLowerCase();
     const at = normalizeSessionUpdatedAt(parsed?.timestamp || payload?.timestamp) || "";
+    if (["function_call_output", "custom_tool_call_output"].includes(payloadType) && Array.isArray(payload.output)) {
+      const imageCount = payload.output.filter((block) => ["input_image", "inputImage", "image"].includes(block?.type)).length;
+      if (!imageCount) return null;
+      const nativeItemId = String(payload.call_id || payload.callId || "").trim();
+      return { message: { role: "assistant", content: "", at, kind: "image",
+        ...(nativeItemId ? { itemId: nativeItemId } : {}),
+        imageItem: { id: nativeItemId, type: "mcpToolCall", result: {
+          content: Array.from({ length: Math.min(8, imageCount) }, () => ({ type: "image" })),
+        } } }, pairRole: "", confirmedUserText: false };
+    }
+    if (payloadType === "image_generation_call") {
+      const nativeItemId = String(payload.id || "").trim();
+      return { message: { role: "assistant", content: "", at, kind: "image",
+        ...(nativeItemId ? { itemId: nativeItemId } : {}),
+        imageItem: { id: nativeItemId, type: "imageGeneration", status: payload.status,
+          ...(payload.saved_path ? { savedPath: payload.saved_path } : {}),
+          ...(payload.file_id ? { fileId: payload.file_id } : {}) } }, pairRole: "", confirmedUserText: false };
+    }
     if (payloadType === "status_log") {
       const content = String(payload?.message || payload?.text || "").trim();
       if (!content || shouldSkipSessionMessage("assistant", content)) return null;
@@ -97,9 +113,28 @@ export function createLlmSessionRolloutReaders(deps) {
       };
     }
     if (payloadType !== "message") return null;
-    const chunks = extractSessionMessageTextChunksFromContent(payload?.content);
+    const blocks = Array.isArray(payload.content) ? payload.content : [];
+    const framing = new Set();
+    const framedPaths = [];
+    // Codex serializes localImage as this exact three-block framing. A user's
+    // ordinary text that resembles an image tag must remain ordinary text.
+    if (payload.role === "user") for (let index = 0; index + 2 < blocks.length; index += 1) {
+      const open = blocks[index];
+      const image = blocks[index + 1];
+      const close = blocks[index + 2];
+      const match = open?.type === "input_text" && open.text?.match(/^<image name=\[Image #\d+\] path="([\s\S]+)">$/);
+      if (match && image?.type === "input_image" && close?.type === "input_text" && close.text === "</image>") {
+        framedPaths.push(match[1]);
+        framing.add(index); framing.add(index + 2);
+      }
+    }
+    const chunks = extractSessionMessageTextChunksFromContent(Array.isArray(payload.content)
+      ? blocks.filter((_block, index) => !framing.has(index)) : payload.content);
+    const nativeImagePaths = [...framedPaths, ...blocks
+      .filter((block) => String(block?.type || "").toLowerCase() === "localimage" && typeof block.path === "string")
+      .map((block) => block.path)].slice(0, 32);
     const content = chunks.join("\n\n").trim();
-    if (!content) return null;
+    if (!content && !nativeImagePaths.length) return null;
     const role = normalizeSessionMessageRole(payload?.role);
     if (!role) {
       return {
@@ -109,12 +144,13 @@ export function createLlmSessionRolloutReaders(deps) {
           at,
           kind: "unclassified_context",
           itemId: String(payload?.id || "").trim() || undefined,
+          ...(nativeImagePaths.length ? { nativeImagePaths } : {}),
         },
         pairRole: "",
         confirmedUserText: false,
       };
     }
-    if (shouldSkipSessionMessage(role, content)) return null;
+    if (shouldSkipSessionMessage(role, content) && !nativeImagePaths.length) return null;
     // Codex CLI 0.151 paginated rollouts can omit event_msg:user_message.
     // Injected context also uses role=user, so user.text is the authoritative
     // marker for a prompt that can stand alone without its historical event pair.
@@ -126,6 +162,7 @@ export function createLlmSessionRolloutReaders(deps) {
         content,
         at,
         itemId: String(payload?.id || "").trim() || undefined,
+        ...(nativeImagePaths.length ? { nativeImagePaths } : {}),
       },
       pairRole: role,
       confirmedUserText: role === "user"
@@ -139,15 +176,26 @@ export function createLlmSessionRolloutReaders(deps) {
     const payload = parsed?.payload && typeof parsed.payload === "object" ? parsed.payload : null;
     if (!payload) return null;
     const eventType = String(payload?.type || "").trim();
+    if (eventType === "image_generation_end") {
+      const nativeItemId = String(payload.call_id || "").trim();
+      return { role: "assistant", content: "", at: normalizeSessionUpdatedAt(parsed.timestamp) || "", kind: "image",
+        ...(nativeItemId ? { itemId: nativeItemId } : {}),
+        imageItem: { id: nativeItemId, type: "imageGeneration", status: payload.status,
+          ...(payload.saved_path ? { savedPath: payload.saved_path } : {}),
+          ...(payload.file_id ? { fileId: payload.file_id } : {}) } };
+    }
     if (eventType !== "user_message" && eventType !== "agent_message") return null;
     const role = eventType === "user_message" ? "user" : "assistant";
     const content = String(payload?.message || "").trim();
-    if (shouldSkipSessionMessage(role, content)) return null;
+    const nativeImagePaths = (Array.isArray(payload.local_images) ? payload.local_images : [])
+      .map((value) => typeof value === "string" ? value : value?.path).filter((value) => typeof value === "string").slice(0, 32);
+    if (shouldSkipSessionMessage(role, content) && !nativeImagePaths.length) return null;
     const at = normalizeSessionUpdatedAt(parsed?.timestamp || payload?.timestamp) || "";
     return {
       role,
       content,
       at,
+      ...(nativeImagePaths.length ? { nativeImagePaths } : {}),
     };
   }
 

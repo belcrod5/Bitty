@@ -9,6 +9,8 @@ on:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    env:
+      BITTY_MEDIA_DIRECTORY: ${{ github.workspace }}/.bitty-media-tests
 
     steps:
       - name: Check out repository
@@ -47,9 +49,21 @@ jobs:
         working-directory: expo
         run: npx jest --runInBand --silent src/features/app/components/GitDiffRunningJobsSection.test.tsx src/features/app/components/GitDiffPanel.test.tsx src/features/app/components/RunnerFileExplorer.test.tsx src/features/app/utils/runnerFileContextMenu.test.ts src/features/app/styles.test.ts
 
+      - name: Test chat media drafts and bounded image display
+        working-directory: expo
+        run: npx jest --runInBand --silent src/features/agent/client.test.ts src/features/agent/media.test.ts src/features/app/hooks/useChatMediaDraft.test.tsx src/features/app/hooks/useChatMediaSnapshot.test.tsx src/features/app/hooks/useChatThumbnail.test.tsx src/features/app/hooks/useComposerImagePaste.test.tsx src/features/app/hooks/useSessionMessagesCacheController.test.ts src/features/app/components/ChatMediaImages.test.tsx src/features/app/components/ComposerImageAttachment.test.tsx src/features/app/components/ComposerFullscreenEditor.test.tsx src/features/app/AppRoot.modalProviders.test.ts src/features/app/components/AppModal.macos.test.tsx src/features/app/utils/chatMedia.test.ts src/features/app/utils/chatMediaDraftFiles.test.ts src/features/app/utils/chatMediaThumbnailCache.test.ts src/features/app/utils/sessionMessagesCache.test.ts src/features/app/hooks/useLlmSessionExplorer.test.ts
+
       - name: Install private runner dependencies
         working-directory: private_runner
         run: npm ci
+
+      - name: Install image processor (FFmpeg and ffprobe with libwebp)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Test durable chat media and provider boundaries
+        run: node --test private_runner/tests/chat-media-image.test.mjs private_runner/tests/chat-media-store.test.mjs private_runner/tests/chat-media-retention.test.mjs private_runner/tests/chat-media-http.test.mjs private_runner/tests/agent-media.test.mjs private_runner/tests/codex-media.test.mjs private_runner/tests/generated-image-retention.test.mjs private_runner/tests/runtime-log-writer.test.mjs private_runner/tests/runtime-storage-maintenance.test.mjs private_runner/tests/run-local-script.test.mjs
 
       - name: Test Runner authentication and local control
         run: node --test private_runner/tests/runner-login.test.mjs private_runner/tests/runner-login-cli.test.mjs private_runner/tests/runner-login-location.test.mjs private_runner/tests/runner-local-https.test.mjs private_runner/tests/runner-control-cli.test.mjs private_runner/tests/runner-websocket-upgrade.test.mjs

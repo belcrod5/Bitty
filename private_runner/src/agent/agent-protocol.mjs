@@ -123,9 +123,14 @@ export function normalizeAgentInput(value) {
       return { type: "text", text };
     }
     if (block.type === "image") {
+      if (block.mediaId !== undefined && block.localRef !== undefined) {
+        throw agentError("turn_rejected", `input.blocks[${index}] cannot specify mediaId and localRef together`);
+      }
       return {
         type: "image",
-        localRef: requiredString(block.localRef, `input.blocks[${index}].localRef`, 4096),
+        ...(block.mediaId !== undefined
+          ? { mediaId: requiredString(block.mediaId, `input.blocks[${index}].mediaId`, 256) }
+          : { localRef: requiredString(block.localRef, `input.blocks[${index}].localRef`, 4096) }),
         ...(optionalString(block.mimeType, `input.blocks[${index}].mimeType`, 128)
           ? { mimeType: block.mimeType.trim() }
           : {}),
@@ -150,6 +155,18 @@ export function normalizeAgentStartRequest(value) {
   const cwd = optionalString(value.cwd, "cwd", 4096);
   const serviceTier = optionalString(value.serviceTier, "serviceTier", 64);
   if (!sessionRef && !cwd) throw agentError("turn_rejected", "cwd is required for a new session");
+  let draft;
+  if (value.draft !== undefined) {
+    if (!value.draft || typeof value.draft !== "object" || Array.isArray(value.draft)
+      || !Number.isSafeInteger(value.draft.revision) || value.draft.revision < 0) {
+      throw agentError("turn_rejected", "draft must identify a manifest revision");
+    }
+    draft = {
+      scopeId: requiredString(value.draft.scopeId, "draft.scopeId", 1024),
+      draftId: requiredString(value.draft.draftId, "draft.draftId", 256),
+      revision: value.draft.revision,
+    };
+  }
   return {
     backendId,
     sessionRef,
@@ -160,6 +177,7 @@ export function normalizeAgentStartRequest(value) {
     ...(serviceTier ? { serviceTier } : {}),
     policyProfileId: optionalString(value.policyProfileId, "policyProfileId", 128),
     clientOperationId: requiredString(value.clientOperationId, "clientOperationId", 256),
+    ...(draft ? { draft } : {}),
   };
 }
 

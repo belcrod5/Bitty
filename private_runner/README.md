@@ -2,6 +2,42 @@
 
 ローカルまたは自前環境でのみ動かす想定の API サーバーです。現在は `runner` 単体起動で、LLMは `runner -> /runner-ws -> codex app-server` の中継を使います。
 
+Node.js 22.13.0 以上を使用してください。チャット画像の参照管理に Node 同梱の SQLite を使用します。
+
+## チャット画像の保存
+
+画像機能は実装・検証中です。実画像の decode・縮小は FFmpeg で検証し、実機・実モデルでの受入確認は残っています。
+Runner の PATH に `ffmpeg` と `ffprobe` が必要です。FFmpeg 6.1 以上で PNG/JPEG/WebP decoder と `libwebp` encoder を含む構成を使用してください。
+macOS の既存 FFmpeg 7.1.1 で実画像テストを実行しています。Ubuntu の CI は `apt-get install ffmpeg` 後に同じテストを実行します。
+音声機能でも使う既存の FFmpeg を再利用し、sharp・ImageMagick の追加や engine 自動切替は行いません。
+
+貼り付け画像と生成画像の原本は、macOS では `~/Library/Application Support/Bitty/Runner/media/` に保存します。
+worktree・一時領域・会話本文へ原本を置かず、履歴と端末キャッシュには小さい画像参照を保持します。
+Linux はユーザーの data 領域、Windows は LocalAppData 配下の同じ `Bitty/Runner/media` を使用します。
+隔離した Runner やテストだけは `BITTY_MEDIA_DIRECTORY` で別の永続ディレクトリを指定できます。
+テストでは既存の環境値を使わず、テスト専用の一時ディレクトリを明示してください。
+
+画像 API は既存の認証 subject で所有権を確認します。画像本体は `GET /media/<mediaId>?variant=thumbnail|original` で別取得し、
+upload は `PUT /media/uploads/<uploadId>` のバイナリ body を使います。原本は最大 25 MiB、1 メッセージ最大 8 枚、
+PNG・JPEG・WebP の静止画に限定します。最大 40M pixels・1 辺 16384px で、サムネイルは EXIF の向きと透過を反映して最大 512px に別保存します。
+画像検査・変換は shell を使わず、ローカル画像の protocol/format/codec のみ許可し、decoder の pixel 上限を両処理へ設定します。
+各処理 10 秒・1 thread・stdout/stderr 各 64KiB・1 allocation 512MiB を上限にします（総 RSS の hard cap ではありません）。
+壊れた CRC・未完了ファイル・複数 frame は拒否します。原本の byte は再圧縮しません。
+native Codex の保存パスまたは inline 画像から取り込み、正式な取得 API のない fileId-only の結果は未取得として表示します。
+
+下書きは本文と画像参照を同じ revision で保存します。古い端末の更新や送信後の遅い clear で、新しい下書きを消しません。
+再接続で native 受付が不明な送信は、原本を保護して重複送信を止めます。
+送信済み原本・生成画像も登録から30日、管理原本は合計2GiBを既定として古い候補から自動整理します。
+読取中・取り込み中・期限内の下書き・実行中／受付不明の送信は保護し、容量を確保できない場合は画像の追加を507で拒否します。
+削除後も画像とsourceの識別子・unavailable状態を残し、履歴を開いて古い画像を復活させません。native入力のhardlinkも一緒に消します。
+`CODEX_HOME/generated_images` の原本は別枠で30日・2GiBへ段階的に整理します。未登録の過去画像は少数ずつ発見するため、即時のdirectory全体上限ではありません。
+workspace・native会話履歴は削除しません。Codex側の履歴や画像storeは別管理のため、Bittyの画像整理だけでホスト全体の保存量が制限されるわけではありません。
+端末の再送用原本はremote保存確認後に消し、未保存分だけを30日・128ファイル・合計256MiBで管理します。
+外部 fork での画像の継承表示と同一画像 ID の再利用は未対応です。現在の Bitty に fork 操作はありません。
+バックアップは `index.sqlite` と原本を整合した状態で一緒に保存してください。表示 cache は再作成できます。
+
+画像の設計・対応範囲と残る実機検証は [チャット画像の設計](../docs/chat-media-design.md) を参照してください。
+
 ## 認証モデル（setup と deploy の分離）
 この runner は API キー入力ではなく、`codex login` の OAuth ログイン状態を使います。
 
@@ -124,7 +160,9 @@ LAN HTTPSも使う場合は `RUNNER_LOCAL_HOSTNAME` または `RUNNER_LOCAL_URL=
 
 - 保存先: `private_runner/logs/client_auto_logs/<runner起動時刻>[_連番].jsonl`
 - 保存世代: `CLIENT_APP_LOG_MAX_FILES`（既定 `10`、不正な値は既定値）
-- 容量上限: 1ファイル10MiB、全JSONL合計100MiB。長時間起動中も行単位でローテーションし、起動時と追記時に世代数または容量上限を超えた古いログを削除します。既存の10MiB超ファイルも削除対象です。単独で10MiBを超える行は保存せず、警告に件数を出します。
+- 容量上限: 1ファイル10MiB、分類内の全JSONL合計100MiB、保持30日。client診断・LLM request・Codex WS proxyの3分類が同じwriterを使い、既定各10世代です。起動・追記・毎分の整理で上限超過の古いログを削除します。
+- 追記待ちも分類ごとに10MiB・128batchで制限します。大きすぎる行や待ち上限を超えた診断行は保存せず、件数を警告します。
+- 既知のRunner/Cloudflare/stdout/auditログは起動時と毎分、10MiB超を同じファイルのtruncateで整理します。追記FDを維持するため、書込み直後の瞬間的な超過はあり得ます。`voice_context`や会話・workspaceは整理対象にしません。
 - STT診断は入力本文や音声を含まず、開始待機の理由・所要時間、Mac認識器へ追加したフレーム数・タスク状態を記録します。
 - 主要ソース:
   - `app_auto`: 自動録音系ログ（診断モード中心）

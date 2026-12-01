@@ -1,3 +1,4 @@
+import type { MediaSend } from "../../agent/media";
 import { createContext, useContext, type ReactNode } from "react";
 import type {
   ConversationMessage,
@@ -106,12 +107,12 @@ export type ConversationContextValue = {
   setTranscript: (value: string) => void;
   setSystemPrompt: (value: string) => void;
   sendReplyRequest: () => void;
-  sendReplyTranscript: (transcript?: string, options?: { onAccepted?: () => void }) => Promise<void>;
+  sendReplyTranscript: (transcript?: string, options?: { onAccepted?: () => void; onNativeAccepted?: () => void; media?: MediaSend }) => Promise<void>;
   sendReplyRequestForPanelWithTranscript: (panelId: string, transcript: string) => Promise<void>;
   sendReplyTranscriptForPanel: (
     panelId: string,
     transcript?: string,
-    options?: { onAccepted?: () => void }
+    options?: { onAccepted?: () => void; onNativeAccepted?: () => void; media?: MediaSend }
   ) => Promise<void>;
   cancelReplyRequestForPanel: (panelId: string, threadId: string) => void;
   cancelCodexQueuedTurnForMessage: (params: {

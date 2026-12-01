@@ -10,6 +10,7 @@ const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "client-state-endpoint-"
 process.env.RUNNER_SKIP_SERVER_START = "1";
 process.env.RUNNER_TOKEN = "test-runner-token";
 process.env.CLIENT_STATE_STORE_PATH = path.join(tempDir, "client-state.json");
+process.env.BITTY_MEDIA_DIRECTORY = path.join(tempDir, "chat-media");
 
 const { __TESTING__ } = await import("../src/server-runtime.mjs");
 mockRunnerLogin(__TESTING__);

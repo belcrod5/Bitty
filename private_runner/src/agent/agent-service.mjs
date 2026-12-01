@@ -122,6 +122,7 @@ export function createAgentService({
   backends,
   operationStore,
   sessionStore,
+  mediaService,
   getSessionTitles = async () => [],
   workspaceAdmission,
   resolveCanonicalCwd,
@@ -411,6 +412,10 @@ export function createAgentService({
     run.sessionRef = resolved;
     run.sessionKey = key;
     run.sessionResolved = true;
+    if (run.mediaInput) {
+      await mediaService.bindInput({ owner: run.subjectId, operationId: run.clientOperationId,
+        sessionId: resolved.nativeSessionId, runId: run.runId, accepted: false });
+    }
     run.appControl?.bindResolvedSession(resolved, run.cwd);
     activeRunBySession.set(key, run.runId);
     publish(run, "session.resolved", { sessionRef: resolved });
@@ -519,6 +524,12 @@ export function createAgentService({
     const nativeActivity = String(error?.nativeActivity || "");
     const nativeKnownStopped = outcome === "completed" || outcome === "interrupted" || nativeActivity === "stopped" || nativeActivity === "not_started";
     const finalOutcome = run.cancelRequested && nativeKnownStopped ? "interrupted" : outcome;
+    if (run.mediaInput) {
+      const mediaOutcome = nativeActivity === "not_started" || !run.nativeStartAttempted ? "not_started"
+        : nativeKnownStopped ? finalOutcome : "unknown";
+      await mediaService.finishInput({ owner: run.subjectId, operationId: run.clientOperationId,
+        outcome: mediaOutcome }).catch((error) => log.warn(`[agent] media protection retained: ${errorText(error)}`));
+    }
     const result = {
       runId: run.runId,
       ...(run.sessionRef ? { sessionRef: run.sessionRef } : {}),
@@ -688,8 +699,14 @@ export function createAgentService({
         return;
       }
       run.appControl?.activate?.();
+      run.nativeStartAttempted = true;
+      const input = run.mediaInput ? {
+        blocks: request.input.blocks.map((block) => block.type === "image" && block.mediaId
+          ? { type: "image", localRef: run.mediaInput.paths[block.mediaId] } : block),
+      } : request.input;
       const backendResult = await backend.startTurn({
         ...request,
+        input,
         runId: run.runId,
         signal: run.abortController.signal,
         trustedInstructions: run.appControl?.instruction || "",
@@ -704,6 +721,14 @@ export function createAgentService({
           }
         },
         emit: (type, payload) => emitFromBackend(run, type, payload),
+        ...(run.mediaInput ? { onUserItem: async (item) => {
+          if (!item?.id || !run.sessionRef) return;
+          await mediaService.bindInput({ owner: run.subjectId, operationId: run.clientOperationId,
+            sessionId: run.sessionRef.nativeSessionId, itemId: item.id, runId: run.runId, accepted: true });
+        }, onNativeTurnStarted: async ({ threadId, turnId }) => {
+          await mediaService.bindInput({ owner: run.subjectId, operationId: run.clientOperationId,
+            sessionId: threadId, runId: run.runId, nativeTurnId: turnId, accepted: true });
+        } } : {}),
       });
       if (!run.sessionResolved && backendResult?.sessionRef) await bindResolvedSession(run, backendResult.sessionRef);
       if (!run.nativeStarted) throw agentError("protocol_error", "Backend completed before turn.started", { backendId: run.backendId });
@@ -721,6 +746,11 @@ export function createAgentService({
       throw agentError("backend_unavailable", status?.readiness?.reason || "Agent Backend is not ready", {
         backendId: options.backendId,
       });
+    }
+    if ((options.draft || (options.input?.blocks || []).some((block) => block.type === "image" && block.mediaId))
+      && (!mediaService || status.capabilities?.mediaReferences?.version !== 1
+        || status.capabilities?.mediaReferences?.input !== true)) {
+      throw agentError("capability_unsupported", "This backend does not support managed image input", { backendId: options.backendId });
     }
     if (options.policyProfileId) {
       const profiles = status?.capabilities?.action?.policyProfiles || [];
@@ -854,9 +884,21 @@ export function createAgentService({
         }
       }
       let claim;
+      let mediaInput;
       try {
+        const mediaIds = request.input.blocks.filter((block) => block.type === "image" && block.mediaId).map((block) => block.mediaId);
+        if (mediaIds.length || request.draft) {
+          mediaInput = await mediaService.pinInput({ owner: subjectId, operationId: request.clientOperationId,
+            backendId: request.backendId, sessionId: request.sessionRef?.nativeSessionId,
+            text: request.input.blocks.filter((block) => block.type === "text").map((block) => block.text).join("\n"),
+            mediaIds, draft: request.draft });
+        }
         claim = await operationStore.claim(subjectId, request.clientOperationId, requestHash, proposedRunId);
       } catch (error) {
+        if (mediaInput && !mediaInput.existing) {
+          await mediaService.finishInput({ owner: subjectId, operationId: request.clientOperationId,
+            outcome: "not_started" }).catch((failure) => log.warn(`[agent] media protection retained: ${errorText(failure)}`));
+        }
         if (preAcquiredLease && request.sessionRef) {
           await sessionStore.settle(request.sessionRef, preAcquiredLease.generation, "released").catch(() => {});
         }
@@ -878,6 +920,7 @@ export function createAgentService({
         subjectId,
         clientOperationId: request.clientOperationId,
         requestHash,
+        mediaInput,
         sessionRef: request.sessionRef,
         sessionResolved: Boolean(request.sessionRef),
         sessionKey: request.sessionRef ? sessionKey(request.sessionRef) : "",
