@@ -281,7 +281,8 @@ SQLite は DB 内の transaction の原子性を提供し、外部キーは参�
 native に渡す path は、操作別の opaque なディレクトリ内に原本の hardlink を作って固定する。
 同じ operation の再照会は同じ path、同文・同画像の別 operation は別 path になる。
 要求された履歴ページに現れた path と、この保存済み alias を完全一致で照合する。
-本文一致による event_msg と response_item の推測を避け、native に渡した alias は archive 保護に含める。
+本文一致による event_msg と response_item の推測を避け、native に渡した alias の識別子を archive に残す。
+実行中・受付不明の操作は別の operation 参照で保護し、完了後の bytes は後述の保持期限に従う。
 Codex 0.172 の保存済み response は localImage を、path を持つ `input_text` の開始タグ・`input_image`・`input_text` の終了タグへ変換する。
 この隣接した三つの typed block だけを framing として除き、path を保存済み alias へ完全一致で照合する。通常のユーザー本文にある似たタグは除かない。
 大きな record は上限付き prefix/suffix から確認できる framing のみ回収し、本文は一致した operation から復元する。
@@ -290,7 +291,7 @@ Codex 0.172 の保存済み response は localImage を、path を持つ `input_
 native 実行と media index は分散した状態なので、開始応答が失われる場合がある。
 この場合は `unknown` と保護参照を残し、native の会話・run・turn identity を照会して照合する。
 「開始を確認できない」ことを「開始していない」と見なして再送しない。
-成功または不開始が証明できるまで自動削除の候補にしない。
+実行終了または不開始が確認できるまで自動削除の候補にしない。受付成功だけでは operation 保護を解除しない。
 新規操作の alias 準備や operation claim が native 呼出し前に失敗した場合は、`not_started` を記録する。
 同じ operation ID の再実行は拒否し、再送には新しい ID を使う。既存の `unknown` や受付済み操作は、この失敗を理由に `not_started` へ弱めない。
 
@@ -311,8 +312,10 @@ draft manifest と画像保護参照の追加・削除は同じ SQLite transacti
 削除後も scope の最新 revision を保持し、古い端末の遅い更新で以前の draft を復活させない。
 期限切れ処理も対象 revision と現在の期限を再照合し、更新された draft の保護を外さない。
 
-下書き原本の端末ファイルは、upload 応答が失われても再 upload できるまで保持する。
-オフライン draft の期限が切れた場合は、端末原本から再 upload して参照を取り直す。
+upload と remote draft の CAS 保存が確認できるまで、再送用の端末原本を保持する。
+両方の確認後は端末 manifest から URI を外してから原本を消し、remote の参照とサムネイルを使う。
+オフラインの端末原本は最大30日・合計256 MiB・128ファイルの記録で管理し、上限では追加を拒否する。
+期限内の原本だけが新しい upload ID で再 upload できる。期限切れの bytes を自動で復活させない。
 端末にも原本が無ければ「再添付が必要」と表示し、古い参照のまま送信しない。
 送信済みであるか不明な操作はこの draft 再 upload と別に照会し、重複送信を防ぐ。
 
@@ -333,7 +336,8 @@ draft manifest と画像保護参照の追加・削除は同じ SQLite transacti
 native fileId と Bitty の mediaId は別の namespace であり、そのまま同じ ID として扱わない。
 fileId だけの結果も保存可能にするには正式な resolver が必要で、この版では未成立の対応範囲となる。
 native store のファイルを直接探索したり、会話の JSONL から毎回 Base64 を抜き出したりする方式にはしない。
-ネイティブの原本を Bitty が管理する原本へコピーする場合も、元の保存物や保持設定は変更しない。
+provider の会話履歴や保持設定は変更しない。`CODEX_HOME/generated_images` の実画像ファイルだけは、
+ユーザーが承認した別の30日・2 GiBの整理対象とする。workspace 内に生成されたファイルは削除しない。
 
 生成完了と画像保存完了は区別する。
 native の通知 callback は非同期の保存完了を待たないため、単に async listener を追加するだけでは成立しない。
@@ -467,41 +471,72 @@ Library 全体の grant を追加せず、操作固有の一ファイルを入�
 
 ## 11 容量整理と競合
 
-| 種類 | 自動整理の扱い |
+ユーザーの承認により、送信済み・生成済み画像も自動整理する。管理原本は最初の登録から30日、
+論理サイズの合計は2 GiBを既定とし、容量が足りない場合は期限前でも古い候補から整理する。
+会話が参照する archive/item の識別子だけでは bytes を無期限に保持しない。
+
+| 対象 | 保持・上限 |
 | --- | --- |
-| サムネイル 端末表示用 cache | LRU と容量上限で削除できる |
-| 保存途中の失敗ファイル | 操作が終了し、猶予期間を過ぎた記録から削除する |
-| 取り消した draft だけが参照した原本 | draft 解除と猶予期間を確認して削除できる |
-| 保持期限を過ぎた未送信 draft | オフライン再添付の契約に従い参照を解除する |
-| 送信済み会話が参照する原本 | 既定では保持する |
-| native 受付が不明な送信操作の原本 | 解決するまで保護する |
+| Bitty管理原本 | 30日・合計2 GiB。未参照 upload は1日後から整理対象 |
+| native入力alias | 完了済み画像の整理時に全hardlinkを削除。照合用のpathと操作・画像IDは残す |
+| Runnerサムネイル | 再生成可能なcacheとして合計256 MiBを古い利用順に整理 |
+| 端末サムネイル | 128ファイル・合計32 MiBのcache。読取中のファイルは保護 |
+| 端末の再送用原本 | remote保存確認後に削除。未保存分は30日・128ファイル・合計256 MiB |
+| native生成ファイル | `CODEX_HOME/generated_images` だけを別枠で30日・2 GiBに整理 |
+| Runner診断ログ | 3分類それぞれ1ファイル10 MiB・合計100 MiB・30日 |
 
-100 万セッションを想定しても、「古い画像を cache として全部削除」はしない。
-送信済み原本まで削除する保存期限は別のユーザー判断とする。
-容量が不足した場合は、まず cache と未使用候補を整理し、それでも不足するなら保存を失敗として通知する。
-保持中原本を無断で消して新規 upload を成功させない。
+読取中、サムネイル生成中、取り込み中、期限内の下書き、実行中・受付不明の操作を保護する。
+uploadからdraft CASまでの間を保護し、生成直後の画像にも1日の猶予を設ける。
+送信終了が確認できたuploadの一時保護は解除できるが、受付だけでは解除しない。
+保護中の画像しか残らず容量を確保できない場合、画像の追加は明示的な507エラーで拒否する。
+本文だけの会話を止めたり、使用中の画像を消して保存成功を返したりしない。
 
-削除候補は transaction で参照と保護状態を再確認し、`deleting` を確定してからファイルを消す。
-`deleting` の原本へ新しい参照を付けない。同じ ID を別 upload へ再利用しない。
-単一 Runner の読取中カウントを open と同時に取得し、stream の close まで保護する。
-固定の短い TTL が大きい download の途中で切れる方式にしない。プロセス再起動時は全旧 stream が閉じたものとして扱う。
-GC と open の順序を同じ media 管理内で確定し、読取中の原本を途中削除しない。
-削除後の index 確定に失敗した場合は、`deleting` を再実行して収束させる。
+原本使用量と取り込み1件あたり最大25 MiBの予約をSQLiteで管理する。起動時の一度だけのschema移行で
+既存値を集計し、通常の保存・整理では増減だけを更新する。失敗や再起動でも予約を二重解放しない。
+ready確定後も、stagingのhardlinkと一時サムネイルを削除し、その親directoryを同期するまでreceiptを残す。
+原本やaliasのunlinkもdirectory同期後に確定する。途中停止時は削除intentを再実行し、
+物理ファイルが残ったまま使用量だけを減らす状態を避ける。
 
-未使用とは、UI に表示されていないことではなく、永続参照も保護中操作もないことをいう。
-Bitty が確認した再送は同じ操作と原本の参照へ収束させる。
-native session の一覧に見えないことだけで原本を削除しない。
-外部で作られた native fork の利用状況は、全履歴を走査せずに完全には把握できない。
-現在の Bitty には会話を fork する操作はなく、外部 fork での画像の継承表示と同一 mediaId の再利用は未対応とする。
-親の入力 alias を子の会話から参照しても、会話の条件を外して解決しない。
-fork 操作を導入する際に、確認した親子関係による参照の継承と画像表示を実装・検証する。
-一度 native 会話へ渡した原本や生成済み原本には保守的な archive 参照を残し、
-親会話の削除や一覧からの消失だけでは自動 GC しない。
-利用先を完全に把握できる場合か、ユーザーが全参照への影響を理解して原本自体の削除を明示した場合に限って解除する。
-これは送信済み原本の容量整理に残る制約であり、cache と未送信の孤児の自動整理には影響しない。
+画像の期限切れはtransactionで確定し、mediaId・source・操作IDとunavailableの墓標を残す。
+原本・サムネイル・native入力aliasの削除は小さいbatchで進め、履歴のpath照合を維持する。
+同じsourceのhistory再読込や古い端末の再試行でも、期限切れ画像をdecode・copyして再取り込みしない。
+mediaのrevisionに加えて全体のretention revisionを進め、各sessionのsnapshot revisionへ加算する。
+共有画像の全sessionへ更新をfan-outせずにページを無効化するため、無関係なページも再確認され得る。
 
-バックアップと復元は書込みを調整して原本と index の整合した snapshot を一組として扱う。
-cache は復元に必須とせず、原本の欠落を cache の存在だけで正常と判定しない。
+候補のindexと永続cursorを使い、保護判定の前に件数を制限する。原本の全directory走査や、
+100万件の保護候補の検索を1回のupload・定期処理で行わない。native入力aliasもbatchで削除する。
+100万行のSQLiteだけを使ったsynthetic検証では、50万行の期限切れ墓標と50万行の保護参照に対し、
+1回64候補でcursorが進み、`media_retained` のindex rangeが使われた。これは実画像I/Oやアプリ起動時間の測定ではない。
+
+native生成ファイルは、既知のroot内の実画像だけを少数ずつcatalogueへ登録する。
+新しい保存済み生成結果は取り込み時に登録し、過去の未登録ファイルはopendirのcursorで段階的に発見する。
+未登録で発見した画像には最初の発見から24時間の猶予を設ける。大量の既存ファイルや外部Codexの書込みは
+Bittyの受付制御の外にあるため、この別枠2 GiBは段階的に収束する目標で、directory全体の厳密な瞬間上限ではない。
+使用中のpath、保護中の管理画像、symlink、通常ファイルでない物は削除しない。
+削除intentとinode・サイズ・mtime・取り込み時checksumを保存し、同じfilesystemのprivate quarantineへ
+移動した実体を再検証してから削除する。すり替わったファイルや不明なquarantineファイルは消さず警告する。
+同一ユーザーによる悪意あるancestor directoryの差替えまでを安全保証とはしない。
+
+端末の原本journalは本文と別に保存する。削除intentを残してからunlinkし、失敗時も容量予約を保持する。
+開いているscopeと受付不明操作は整理せず、期限切れの添付だけをmanifestから外し、本文は残す。
+旧版の未登録原本は全sessionを列挙しない。再度開いたscopeで元のmtimeを引き継いで管理へ取り込み、
+remote保存確認または期限に従って整理する。未再訪の旧ファイルの容量まで、このjournalの上限は保証しない。
+
+ログはclient診断、LLM request、Codex WS proxyの3分類で共通writerを使う。
+追記待ちも分類ごとに10 MiB・128batchで制限し、超過した診断行は捨てて件数を警告する。
+既知のstdoutログは起動時と毎分、10 MiB超を同じファイルのtruncateで整理してO_APPENDの既存FDを維持する。
+stdoutの書込み直後の瞬間的な超過はあり得る。会話データ、voice_context、workspaceはこの処理で消さない。
+各maintenance stageは失敗を個別に警告し、次の分類の処理を止めない。
+
+Codex native側の履歴・添付保持は別管理で、Bittyの画像削除だけではnative保存容量の上限を保証しない。
+固定版0.172の実装・testsにはinline画像を保存する経路と別の画像storeを使う経路がある。
+[固定版の履歴検証](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/core/tests/suite/image_rollout.rs)と
+[入力の解決処理](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/user-input/src/resolved_user_input.rs)を確認し、
+provider-ownedの履歴や設定を書き換える下流対応は行わない。alias削除後の実native session再開は別の受入確認とする。
+外部native forkの利用状況も完全には把握しない。ユーザーが許容した保持期限はその未知の参照にも適用される。
+
+バックアップと復元は書込みを調整して原本とindexの整合したsnapshotを一組として扱う。
+cacheは復元に必須とせず、原本の欠落をcacheの存在だけで正常と判定しない。
 
 ## 12 失敗時の期待動作
 

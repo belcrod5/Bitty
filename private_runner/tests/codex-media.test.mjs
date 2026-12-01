@@ -15,7 +15,7 @@ const source = { sessionId: "session-1", turnId: "turn-1", cwd: "/work/project" 
 
 function fakeMediaStore(methods) {
   const values = new Map();
-  const store = { ...methods, snapshot: async ({ itemIds }) => ({ storeId: "store-1", subjectId: "owner", mediaRevision: 7,
+  const store = { beginImport: async () => ({ ...descriptor, status: "importing" }), ...methods, snapshot: async ({ itemIds }) => ({ storeId: "store-1", subjectId: "owner", mediaRevision: 7,
     items: itemIds.map((itemId) => ({ itemId, images: [...values.entries()]
       .filter(([key]) => key.startsWith(`${itemId}:`)).map(([, image]) => image) })) }) };
   for (const method of ["importGenerated", "markUnavailable"]) if (methods[method]) {
@@ -117,6 +117,7 @@ test("admission reserves every retained inline block before sequential saving", 
   ] } });
   const first = media.importItem(makeItem("first"), source);
   const second = media.importItem(makeItem("second"), source);
+  await Promise.resolve();
   assert.equal(calls, 2, "only each item's first block is currently being saved");
   const rejected = await media.importItem({ id: "third", type: "imageGeneration", result: encoded }, source);
   assert.equal(rejected.images[0].status, "unavailable", "unprocessed blocks already occupy the 48 MiB reservation");
@@ -300,4 +301,26 @@ test("real relay ingress keeps replay and both client transports free of image b
   context.handleCodexRelayUpstreamMessage(relay, Buffer.from(encoded), true);
   assert.equal(sent.length, beforeUnknown, "unparsed, over-limit, and binary frames never bypass projection");
   assert.deepEqual(closes.map(([code]) => code), [1002, 1009, 1002], "invalid frames use existing close/recovery handling");
+});
+
+
+test("expired generated sources skip native file reads and Base64 decode on history replay", async () => {
+  let imported = 0; let decoded = 0;
+  const originalFrom = Buffer.from;
+  Buffer.from = function(value, encoding, ...rest) {
+    if (encoding === "base64") decoded++;
+    return originalFrom.call(Buffer, value, encoding, ...rest);
+  };
+  try {
+    const media = createCodexMediaAdapter({ owner: "owner", nativeStoreId: "/codex", generatedRoot: "/codex/generated_images", store: {
+      beginImport: async () => ({ ...descriptor, status: "unavailable", expired: true }),
+      importGenerated: async () => { imported++; throw new Error("expired source must not be reopened"); },
+      markUnavailable: async () => { throw new Error("expiry is final"); },
+      snapshot: async () => ({ storeId: "store-1", subjectId: "owner", mediaRevision: 8,
+        items: [{ itemId: "expired", images: [{ ...descriptor, status: "unavailable", revision: 3 }] }] }),
+    } });
+    const result = await media.importItem({ id: "expired", type: "imageGeneration", savedPath: "/codex/generated_images/expired.png", result: encoded }, source);
+    assert.equal(result.images[0].status, "unavailable");
+    assert.equal(imported, 0); assert.equal(decoded, 0);
+  } finally { Buffer.from = originalFrom; }
 });

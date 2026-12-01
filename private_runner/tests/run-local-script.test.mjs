@@ -439,24 +439,20 @@ test("bootstrap refuses a runner token path that escapes the repository", () => 
   }
 });
 
-test("runtime reset preserves client diagnostics across restart while still resetting other runtime logs", async () => {
+test("startup delegates retention to Runner and exports the actual stdout destinations", async () => {
   const runLocal = await readFile("private_runner/run-local.sh", "utf8");
-  const start = runLocal.indexOf("truncate_log_dir_files() {");
-  const end = runLocal.indexOf("screen_session_exists() {", start);
+  assert.doesNotMatch(runLocal, /reset_runtime_logs|truncate_log_dir_files/);
+  const start = runLocal.indexOf('RUN_LOCAL_LOG_FILE="');
+  const exportLine = "export RUN_LOCAL_LOG_FILE CLOUDFLARE_TUNNEL_LOG_FILE";
+  const end = runLocal.indexOf(exportLine, start) + exportLine.length;
+  assert.ok(start >= 0 && end > start);
   const root = mkdtempSync(join(tmpdir(), "bitty-runtime-log-retention-"));
   try {
-    for (const name of ["client_auto_logs", "codex_ws_proxy", "llm_request_payloads"]) {
-      mkdirSync(join(root, "logs", name), { recursive: true });
-      writeFileSync(join(root, "logs", name, "previous.jsonl"), "previous\n");
-    }
-    writeFileSync(join(root, "logs", "run-local.log"), "previous\n");
-    const result = spawnSync("bash", ["-c", runLocal.slice(start, end) + "\nreset_runtime_logs"], {
-      env: { ...process.env, SCRIPT_DIR: root, RUN_LOCAL_LOG_FILE: join(root, "logs", "run-local.log") }, encoding: "utf8",
-    });
+    const env = { ...process.env, SCRIPT_DIR: root };
+    delete env.RUN_LOCAL_LOG_FILE; delete env.CLOUDFLARE_TUNNEL_LOG_FILE;
+    const result = spawnSync("bash", ["-c", runLocal.slice(start, end)
+      + '\n"$1" -e \'process.stdout.write(JSON.stringify([process.env.RUN_LOCAL_LOG_FILE, process.env.CLOUDFLARE_TUNNEL_LOG_FILE]))\'', "bash", process.execPath], { env, encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(readFileSync(join(root, "logs/client_auto_logs/previous.jsonl"), "utf8"), "previous\n");
-    assert.equal(readFileSync(join(root, "logs/codex_ws_proxy/previous.jsonl"), "utf8"), "");
-    assert.equal(readFileSync(join(root, "logs/llm_request_payloads/previous.jsonl"), "utf8"), "");
-    assert.equal(readFileSync(join(root, "logs/run-local.log"), "utf8"), "");
+    assert.deepEqual(JSON.parse(result.stdout), [join(root, "logs/run-local.log"), join(root, "logs/cloudflared-tunnel.log")]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

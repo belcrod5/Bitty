@@ -4,6 +4,7 @@ import { constants as fsConstants, promises as fs } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { processChatImage } from "./chat-media-image.mjs";
+import { createGeneratedImageRetention } from "./generated-image-retention.mjs";
 
 export const CHAT_MEDIA_LIMITS = Object.freeze({
   maxBytes: 25 * 1024 * 1024, maxImages: 8, maxPixels: 40_000_000, maxDimension: 16384,
@@ -11,6 +12,7 @@ export const CHAT_MEDIA_LIMITS = Object.freeze({
 });
 const DAY = 24 * 60 * 60 * 1000;
 const MAX_THUMBNAIL_BYTES = 256 * 1024 * 1024;
+export const CHAT_MEDIA_RETENTION = Object.freeze({ maxAgeMs: 30 * DAY, maxOriginalBytes: 2 * 1024 * 1024 * 1024 });
 
 export function defaultChatMediaDirectory() {
   const root = process.platform === "darwin" ? path.join(os.homedir(), "Library", "Application Support")
@@ -51,12 +53,14 @@ function sourceIdentity(source) {
 
 export function createChatMediaStore({
   directory = defaultChatMediaDirectory(), now = () => Date.now(), processImage = processChatImage,
-  fault = async () => {},
+  fault = async () => {}, retention = CHAT_MEDIA_RETENTION, generatedDirectory,
 } = {}) {
+  retention = { ...CHAT_MEDIA_RETENTION, ...retention };
   let db;
   let storeId;
   let queue = Promise.resolve();
   let initialized;
+  let generatedRetention;
   let activeIntakes = 0;
   const intakeIds = new Set();
   const readers = new Map();
@@ -148,6 +152,47 @@ export function createChatMediaStore({
           revision INTEGER NOT NULL,PRIMARY KEY(owner,backend,session));`);
       run("INSERT OR IGNORE INTO metadata VALUES('storeId',?)", randomUUID());
       run("INSERT OR IGNORE INTO metadata VALUES('thumbnailBytes','0')");
+      // Existing databases are migrated once, without walking image files.
+      const mediaColumns = new Set(all("PRAGMA table_info(media)").map((column) => column.name));
+      if (!mediaColumns.has("retired")) db.exec("ALTER TABLE media ADD COLUMN retired INTEGER NOT NULL DEFAULT 0");
+      if (!mediaColumns.has("stored_size")) {
+        db.exec("ALTER TABLE media ADD COLUMN stored_size INTEGER NOT NULL DEFAULT 0");
+        run("UPDATE media SET stored_size=size WHERE state<>'staging'");
+      }
+      if (!all("PRAGMA table_info(input_paths)").some((column) => column.name === "deleted")) {
+        db.exec("ALTER TABLE input_paths ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0");
+      }
+      db.exec(`CREATE INDEX IF NOT EXISTS media_retained ON media(created,id) WHERE retired=0;
+        CREATE INDEX IF NOT EXISTS input_paths_pending ON input_paths(media_id,path) WHERE deleted=0;
+        CREATE INDEX IF NOT EXISTS refs_protected ON refs(media_id,kind) WHERE kind NOT IN ('archive','item');
+        CREATE INDEX IF NOT EXISTS operations_live ON operations(owner,id)
+          WHERE outcome NOT IN ('completed','interrupted','failed','not_started');`);
+      if (!get("SELECT 1 FROM metadata WHERE key='operationPinsMigrated'")) transaction(() => {
+        // Old acceptance removed its operation ref too early. Rebuild only live
+        // pins so retention never has to scan a media item's historical uses.
+        run(`INSERT OR IGNORE INTO refs(owner,kind,ref_id,media_id,expires)
+          SELECT operations.owner,'operation',operations.id,input_paths.media_id,NULL FROM operations JOIN input_paths
+          ON operations.owner=input_paths.owner AND operations.id=input_paths.operation_id
+          WHERE operations.outcome NOT IN ('completed','interrupted','failed','not_started')`);
+        run("INSERT INTO metadata VALUES('operationPinsMigrated','1')");
+      });
+      if (!get("SELECT 1 FROM metadata WHERE key='originalBytes'")) {
+        run("INSERT INTO metadata SELECT 'originalBytes',CAST(COALESCE(SUM(stored_size),0) AS TEXT) FROM media");
+      }
+      if (!get("SELECT 1 FROM metadata WHERE key='reservedBytes'")) {
+        run("INSERT INTO metadata SELECT 'reservedBytes',CAST(COUNT(*)*? AS TEXT) FROM intakes", CHAT_MEDIA_LIMITS.maxBytes);
+      }
+      if (!get("SELECT 1 FROM metadata WHERE key='retiringBytes'")) {
+        run("INSERT INTO metadata SELECT 'retiringBytes',CAST(COALESCE(SUM(stored_size),0) AS TEXT) FROM media WHERE state IN ('retiring','deleting')");
+      }
+      run("INSERT OR IGNORE INTO metadata VALUES('retentionRevision','0')");
+      if (generatedDirectory) generatedRetention = createGeneratedImageRetention({
+        directory: generatedDirectory, db, now, fault,
+        isMediaProtected: (mediaId) => {
+          const row = get("SELECT * FROM media WHERE id=?", mediaId);
+          return Boolean(row && isProtected(row));
+        },
+      });
       storeId = get("SELECT value FROM metadata WHERE key='storeId'").value;
       await fs.chmod(indexPath, 0o600);
       await syncDirectory(root);
@@ -215,7 +260,19 @@ export function createChatMediaStore({
     try { await handle.sync(); } finally { await handle.close(); }
   }
 
+  async function syncIfExists(directory) {
+    try { await syncDirectory(directory); }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+  }
+
   async function finalizeIntake(intake) {
+    await serialized(() => { if (owned(intake.owner, intake.media_id).retired) throw mediaError(410, "media_expired"); });
+    if (intake.phase === "published") return serialized(async () => {
+      const row = owned(intake.owner, intake.media_id);
+      if (row.state !== "ready") throw mediaError(409, "media_recovery_conflict");
+      await cleanupIntakeFiles(intake);
+      return descriptor(row);
+    });
     const input = stagingPath(intake.id);
     const preview = `${input}.webp`;
     const info = await processImage(input, preview, CHAT_MEDIA_LIMITS);
@@ -231,13 +288,13 @@ export function createChatMediaStore({
     } finally { await handle.close(); }
     return serialized(async () => {
       const previous = owned(intake.owner, intake.media_id);
+      if (previous.retired) throw mediaError(410, "media_expired");
       if (previous.checksum && previous.checksum !== checksum) {
         run("UPDATE sources SET error='source_conflict' WHERE owner=? AND media_id=?", intake.owner, previous.id);
         throw mediaError(409, "media_source_conflict");
       }
       if (previous.state === "ready") {
-        await fs.rm(input, { force: true }); await fs.rm(preview, { force: true });
-        run("DELETE FROM intakes WHERE id=?", intake.id);
+        await cleanupIntakeFiles(intake);
         return descriptor(previous);
       }
       if (intake.mime && info.mimeType !== intake.mime) throw mediaError(415, "media_type_mismatch");
@@ -262,21 +319,24 @@ export function createChatMediaStore({
         await fs.rename(preview, thumb); previewSize = (await fs.stat(thumb)).size;
       } catch (error) { if (error.code !== "ENOENT") throw error; }
       transaction(() => {
-        run(`UPDATE media SET state='ready',mime=?,size=?,width=?,height=?,checksum=?,revision=revision+1,
+        run(`UPDATE media SET state='ready',mime=?,size=?,width=?,height=?,checksum=?,stored_size=?,revision=revision+1,
           updated=?,thumbnail_size=?,thumbnail_access=? WHERE id=?`,
-        info.mimeType, size, info.width, info.height, checksum, now(), previewSize, now(), previous.id);
+        info.mimeType, size, info.width, info.height, checksum, size, now(), previewSize, now(), previous.id);
+        run("UPDATE metadata SET value=CAST(value AS INTEGER)+? WHERE key='originalBytes'", size - previous.stored_size);
         run("UPDATE metadata SET value=CAST(value AS INTEGER)+? WHERE key='thumbnailBytes'", previewSize - previous.thumbnail_size);
         const sources = all("SELECT * FROM sources WHERE owner=? AND media_id=?", intake.owner, previous.id);
         for (const source of sources) {
           ref(intake.owner, "item", JSON.stringify([source.backend, source.session, source.item]), previous.id);
           ref(intake.owner, "archive", source.source_key, previous.id);
+          ref(intake.owner, "generation", source.source_key, previous.id, now() + DAY);
         }
         if (previous.upload_id) ref(intake.owner, "upload", previous.upload_id, previous.id, now() + DAY);
         run("UPDATE sources SET error='' WHERE owner=? AND media_id=?", intake.owner, previous.id);
         bumpMedia(previous);
-        run("DELETE FROM intakes WHERE id=?", intake.id);
+        run("UPDATE intakes SET phase='published' WHERE id=?", intake.id);
       });
-      await fs.rm(input, { force: true });
+      await fault("ready_committed", { mediaId: previous.id, intakeId: intake.id });
+      await cleanupIntakeFiles(intake);
       return descriptor(owned(intake.owner, previous.id));
     });
   }
@@ -286,14 +346,22 @@ export function createChatMediaStore({
     if (activeIntakes >= 3) throw mediaError(429, "media_intake_busy");
     activeIntakes += 1;
     let intake;
+    let releaseGenerated;
     try {
       const sourceId = source ? sourceIdentity(source) : null;
       const upload = uploadId ? text(uploadId, "uploadId", 200) : null;
-      intake = await serialized(() => transaction(() => {
-        let row = sourceId
-          ? registerSource(owner, sourceId)
-          : get("SELECT * FROM media WHERE owner=? AND upload_id=?", owner, upload);
+      intake = await serialized(async () => {
+        let row = transaction(() => sourceId ? registerSource(owner, sourceId)
+          : get("SELECT * FROM media WHERE owner=? AND upload_id=?", owner, upload));
         if (row?.state === "deleting") throw mediaError(409, "media_deleted");
+        if (row?.retired) throw mediaError(410, "media_expired", "保存期間を過ぎた画像です。もう一度貼り付けてください。");
+        if (originalUsage() + CHAT_MEDIA_LIMITS.maxBytes > retention.maxOriginalBytes) {
+          await collectGarbageLocked({ limit: 64, requiredBytes: CHAT_MEDIA_LIMITS.maxBytes, keepMediaId: row?.id });
+        }
+        if (originalUsage() + CHAT_MEDIA_LIMITS.maxBytes > retention.maxOriginalBytes) {
+          throw mediaError(507, "media_storage_full", "画像の保存容量が上限に達しています。進行中の送信を完了してから、しばらく待って再試行してください。");
+        }
+        const registered = transaction(() => {
         if (!row) {
           const id = randomUUID();
           run("INSERT INTO media(id,owner,upload_id,state,created,updated) VALUES(?,?,?,'staging',?,?)", id, owner, upload, now(), now());
@@ -301,9 +369,13 @@ export function createChatMediaStore({
         }
         const id = randomUUID();
         run("INSERT INTO intakes(id,owner,media_id,mime,created) VALUES(?,?,?,?,?)", id, owner, row.id, mimeType, now());
-        intakeIds.add(id);
+        run("UPDATE metadata SET value=CAST(value AS INTEGER)+? WHERE key='reservedBytes'", CHAT_MEDIA_LIMITS.maxBytes);
+        releaseGenerated = localPath ? generatedRetention?.pin(localPath) : undefined;
         return { id, owner, media_id: row.id, mime: mimeType };
-      }));
+        });
+        intakeIds.add(registered.id);
+        return registered;
+      });
       const output = await fs.open(stagingPath(intake.id), "wx", 0o600);
       let input;
       try {
@@ -317,7 +389,7 @@ export function createChatMediaStore({
             catch (error) { if (error.code !== "ENOENT") throw error; }
           }
           if (!roots.some((entry) => inside(entry, resolved))) throw mediaError(403, "media_path_not_allowed");
-          input = await fs.open(resolved, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+          input = await fs.open(resolved, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
           const stat = await input.stat();
           if (!stat.isFile() || stat.size > CHAT_MEDIA_LIMITS.maxBytes) throw mediaError(413, "media_too_large");
           data = input.createReadStream({ autoClose: false });
@@ -343,22 +415,19 @@ export function createChatMediaStore({
       await fault("before_receipt_committed", { mediaId: intake.media_id });
       await serialized(() => run("UPDATE intakes SET phase='complete' WHERE id=?", intake.id));
       await fault("receipt_committed", { mediaId: intake.media_id });
-      return await finalizeIntake(intake);
+      const image = await finalizeIntake(intake);
+      if (source && localPath && generatedRetention) {
+        try {
+          await serialized(() => generatedRetention.trackFile({
+            owner, mediaId: image.mediaId, filePath: localPath, checksum: owned(owner, image.mediaId).checksum,
+          }));
+        } catch { console.warn("[chat-media] Native generated image retention tracking failed"); }
+      }
+      return image;
     } catch (error) {
-      if (intake && !error.simulateCrash) await serialized(async () => {
-        transaction(() => {
-          const row = owned(owner, intake.media_id);
-          if (row.state === "staging") {
-            run("UPDATE media SET state='unavailable',revision=revision+1,updated=? WHERE id=?", now(), row.id);
-            bumpMedia(row);
-          }
-          run("DELETE FROM intakes WHERE id=?", intake.id);
-        });
-        await fs.rm(stagingPath(intake.id), { force: true });
-        await fs.rm(`${stagingPath(intake.id)}.webp`, { force: true });
-      });
+      if (intake && !error.simulateCrash) await serialized(() => cleanupFailedIntake(intake));
       throw error;
-    } finally { activeIntakes -= 1; if (intake) intakeIds.delete(intake.id); }
+    } finally { releaseGenerated?.(); activeIntakes -= 1; if (intake) intakeIds.delete(intake.id); }
   }
 
   function identity(owner) {
@@ -385,7 +454,10 @@ export function createChatMediaStore({
     }));
   }
   function beginImport({ owner, source }) {
-    return serialized(() => transaction(() => descriptor(registerSource(text(owner, "owner"), sourceIdentity(source)))));
+    return serialized(() => transaction(() => {
+      const row = registerSource(text(owner, "owner"), sourceIdentity(source));
+      return { ...descriptor(row), ...(row.retired ? { expired: true } : {}) };
+    }));
   }
 
   function draftRow(owner, backendId, scopeId) {
@@ -483,7 +555,7 @@ export function createChatMediaStore({
               } finally { await handle.close(); }
             }
           }
-          run("INSERT OR IGNORE INTO input_paths VALUES(?,?,?,?)", owner, operationId, image.mediaId, alias);
+          run("INSERT OR IGNORE INTO input_paths(owner,operation_id,media_id,path) VALUES(?,?,?,?)", owner, operationId, image.mediaId, alias);
           paths[image.mediaId] = alias;
         }
         await syncDirectory(inputDirectory);
@@ -509,7 +581,6 @@ export function createChatMediaStore({
         text(sessionId, "sessionId", 1024), itemId || row.item, runId || row.run_id, nativeTurnId || row.native_turn_id, accepted ? 1 : 0, owner, operationId);
       if (accepted || row.accepted) {
         for (const id of JSON.parse(row.media_ids)) ref(owner, "archive", operationId, id);
-        run("DELETE FROM refs WHERE owner=? AND kind='operation' AND ref_id=?", owner, operationId);
       }
       if (accepted && row.draft_id) {
         const current = draftRow(owner, row.backend, row.draft_scope);
@@ -544,8 +615,11 @@ export function createChatMediaStore({
         run("DELETE FROM refs WHERE owner=? AND kind='operation' AND ref_id=?", owner, operationId);
         if (row.outcome !== "not_started") bump(owner, row.backend, row.session);
       }
-      else if (outcome !== "unknown") {
-        for (const id of JSON.parse(row.media_ids)) ref(owner, "archive", operationId, id);
+      else if (["completed", "interrupted", "failed"].includes(outcome)) {
+        for (const id of JSON.parse(row.media_ids)) {
+          ref(owner, "archive", operationId, id);
+          run("DELETE FROM refs WHERE owner=? AND kind='upload' AND media_id=?", owner, id);
+        }
         run("DELETE FROM refs WHERE owner=? AND kind='operation' AND ref_id=?", owner, operationId);
       }
     }));
@@ -555,7 +629,8 @@ export function createChatMediaStore({
     if (!Array.isArray(itemIds) || itemIds.length > 128) throw mediaError(400, "invalid_media_page");
     itemIds = itemIds.map((id) => text(id, "itemId", 2048));
     return serialized(() => transaction(() => {
-      const revision = get("SELECT revision FROM session_media WHERE owner=? AND backend=? AND session=?", owner, backendId, sessionId)?.revision || 0;
+      const revision = (get("SELECT revision FROM session_media WHERE owner=? AND backend=? AND session=?", owner, backendId, sessionId)?.revision || 0)
+        + Number(get("SELECT value FROM metadata WHERE key='retentionRevision'").value);
       const items = itemIds.map((itemId) => {
         const rows = all(`SELECT media.* FROM sources JOIN media ON media.id=sources.media_id
           WHERE sources.owner=? AND sources.backend=? AND sources.session=? AND sources.item=? ORDER BY sources.source_key`, owner, backendId, sessionId, itemId);
@@ -658,83 +733,173 @@ export function createChatMediaStore({
   async function recover({ limit = 8 } = {}) {
     const pending = await serialized(() => all("SELECT * FROM intakes ORDER BY created,id LIMIT ?", Math.min(128, Math.max(1, limit))));
     let recovered = 0;
+    let failed = 0;
     for (const intake of pending) {
       if (intakeIds.has(intake.id)) continue;
       intakeIds.add(intake.id);
       try {
-        if (intake.phase !== "complete") throw mediaError(409, "incomplete_media_receipt");
+        if (intake.phase !== "complete" && intake.phase !== "published") throw mediaError(409, "incomplete_media_receipt");
         await finalizeIntake(intake); recovered += 1;
       } catch {
-        await serialized(async () => {
-          transaction(() => {
-            const row = owned(intake.owner, intake.media_id);
-            if (row.state === "staging") {
-              run("UPDATE media SET state='unavailable',revision=revision+1,updated=? WHERE id=?", now(), row.id);
-              bumpMedia(row);
-            }
-            run("DELETE FROM intakes WHERE id=?", intake.id);
-          });
-          await fs.rm(stagingPath(intake.id), { force: true });
-          await fs.rm(`${stagingPath(intake.id)}.webp`, { force: true });
-        });
+        failed += 1;
+        await serialized(() => cleanupFailedIntake(intake));
       } finally { intakeIds.delete(intake.id); }
     }
-    return { recovered };
+    return { recovered, ...(failed ? { failed } : {}) };
+  }
+  async function cleanupIntakeFiles(intake) {
+    // A receipt is also the cleanup intent. Keep its reservation until all
+    // staging links are durably gone, including a crash after ready commit.
+    await fault("intake_cleanup", { mediaId: intake.media_id, intakeId: intake.id });
+    await fs.rm(stagingPath(intake.id), { force: true });
+    await fs.rm(`${stagingPath(intake.id)}.webp`, { force: true });
+    await syncDirectory(path.join(root, "staging"));
+    transaction(() => removeIntake(intake.id));
+  }
+  async function cleanupFailedIntake(intake) {
+    const row = owned(intake.owner, intake.media_id);
+    transaction(() => {
+      if (row.state === "staging") {
+        run("UPDATE media SET state='unavailable',revision=revision+1,updated=? WHERE id=?", now(), row.id);
+        bumpMedia(row);
+      }
+      run("UPDATE intakes SET phase='cleanup' WHERE id=? AND phase<>'published'", intake.id);
+    });
+    // An uncommitted canonical hardlink has no independently accounted bytes.
+    // Remove it before releasing the receipt that still accounts for its inode.
+    if (!row.checksum && !row.stored_size) {
+      await fs.rm(originalPath(row.id), { force: true });
+      await fs.rm(thumbnailPath(row.id), { force: true });
+      await syncIfExists(path.dirname(originalPath(row.id)));
+      await syncIfExists(path.dirname(thumbnailPath(row.id)));
+    }
+    await cleanupIntakeFiles(intake);
+  }
+  function removeIntake(id) {
+    if (run("DELETE FROM intakes WHERE id=?", id).changes) {
+      run("UPDATE metadata SET value=MAX(0,CAST(value AS INTEGER)-?) WHERE key='reservedBytes'", CHAT_MEDIA_LIMITS.maxBytes);
+    }
+  }
+  function originalUsage() {
+    return Number(get("SELECT value FROM metadata WHERE key='originalBytes'").value)
+      + Number(get("SELECT value FROM metadata WHERE key='reservedBytes'").value);
+  }
+  function isProtected(row) {
+    if (readers.has(row.id) || thumbnails.has(row.id)) return true;
+    if (get("SELECT 1 FROM intakes WHERE media_id=? LIMIT 1", row.id)) return true;
+    if (get("SELECT 1 FROM refs WHERE media_id=? AND kind NOT IN ('archive','item') LIMIT 1", row.id)) return true;
+    return false;
+  }
+  async function collectGarbageLocked({ limit, requiredBytes = 0, keepMediaId }) {
+    transaction(() => {
+      run("DELETE FROM refs WHERE rowid IN (SELECT rowid FROM refs WHERE kind IN ('upload','generation') AND expires<=? LIMIT ?)", now(), limit);
+      for (const draft of all("SELECT * FROM drafts WHERE expires<=? AND (text<>'' OR media_ids<>'[]') ORDER BY expires LIMIT ?", now(), limit)) {
+        run("DELETE FROM refs WHERE owner=? AND kind='draft' AND ref_id=?", draft.owner, JSON.stringify([draft.backend, draft.scope]));
+        run("UPDATE drafts SET text='',media_ids='[]',revision=revision+1 WHERE owner=? AND backend=? AND scope=? AND revision=?",
+          draft.owner, draft.backend, draft.scope, draft.revision);
+      }
+    });
+    const cursor = JSON.parse(get("SELECT value FROM metadata WHERE key='retentionCursor'")?.value || '[0,""]');
+    // LIMIT applies before eligibility checks. A million protected entries can
+    // never turn one maintenance tick or admission into an unbounded scan.
+    const candidates = all(`SELECT * FROM media WHERE retired=0 AND (created,id)>(?,?)
+      AND created<? ORDER BY created,id LIMIT ?`, ...cursor,
+    originalUsage() + requiredBytes > retention.maxOriginalBytes ? now() + 1 : now() - DAY, limit);
+    let needed = Math.max(0, originalUsage() + requiredBytes - retention.maxOriginalBytes
+      - Number(get("SELECT value FROM metadata WHERE key='retiringBytes'").value));
+    let retired = 0;
+    for (const row of candidates) {
+      if (row.id === keepMediaId || row.state === "deleting" || isProtected(row)) continue;
+      const referenced = Boolean(get("SELECT 1 FROM refs WHERE media_id=? LIMIT 1", row.id)
+        || get("SELECT 1 FROM sources WHERE owner=? AND media_id=? LIMIT 1", row.owner, row.id)
+        || get("SELECT 1 FROM input_paths WHERE media_id=? LIMIT 1", row.id));
+      if (referenced && row.created > now() - retention.maxAgeMs && needed <= 0) continue;
+      transaction(() => {
+        run("UPDATE media SET state=?,retired=?,revision=revision+1,updated=? WHERE id=?",
+          referenced ? "retiring" : "deleting", referenced ? 1 : 0, now(), row.id);
+        run("UPDATE metadata SET value=CAST(value AS INTEGER)+? WHERE key='retiringBytes'", row.stored_size);
+        if (referenced) {
+          // One global barrier invalidates every affected page without walking
+          // all sessions that may share this image through native history.
+          run("UPDATE metadata SET value=CAST(value AS INTEGER)+1 WHERE key='retentionRevision'");
+          run("UPDATE sources SET error='media_expired' WHERE owner=? AND media_id=?", row.owner, row.id);
+        }
+      });
+      await fault("retirement_committed", { mediaId: row.id });
+      needed = Math.max(0, needed - row.stored_size);
+      retired += 1;
+    }
+    const last = candidates.at(-1);
+    run("INSERT INTO metadata VALUES('retentionCursor',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+      JSON.stringify(candidates.length < limit ? [0, ""] : [last.created, last.id]));
+    const pending = [...all("SELECT * FROM media WHERE state='retiring' ORDER BY created,id LIMIT ?", limit),
+      ...all("SELECT * FROM media WHERE state='deleting' ORDER BY created,id LIMIT ?", limit)]
+      .sort((a, b) => a.created - b.created || a.id.localeCompare(b.id)).slice(0, limit);
+    let aliasesRemaining = limit;
+    let originalsDeleted = 0;
+    for (const row of pending) {
+      if (readers.has(row.id) || thumbnails.has(row.id)) continue;
+      for (const alias of all("SELECT * FROM input_paths WHERE media_id=? AND deleted=0 ORDER BY path LIMIT ?", row.id, aliasesRemaining)) {
+        if (!inside(path.join(root, "inputs"), alias.path)) throw mediaError(503, "media_input_path_invalid");
+        await fs.rm(alias.path, { force: true });
+        await syncIfExists(path.dirname(alias.path));
+        try {
+          await fs.rmdir(path.dirname(alias.path));
+          await syncDirectory(path.dirname(path.dirname(alias.path)));
+        } catch (error) { if (error.code !== "ENOENT" && error.code !== "ENOTEMPTY") throw error; }
+        run("UPDATE input_paths SET deleted=1 WHERE path=?", alias.path);
+        aliasesRemaining -= 1;
+      }
+      if (get("SELECT 1 FROM input_paths WHERE media_id=? AND deleted=0 LIMIT 1", row.id)) continue;
+      await fs.rm(originalPath(row.id), { force: true });
+      await fs.rm(thumbnailPath(row.id), { force: true });
+      await syncIfExists(path.dirname(originalPath(row.id)));
+      await syncIfExists(path.dirname(thumbnailPath(row.id)));
+      await fault("retirement_files_removed", { mediaId: row.id });
+      transaction(() => {
+        if (row.retired) run("UPDATE media SET state='expired',stored_size=0,thumbnail_size=0 WHERE id=?", row.id);
+        else {
+          run("DELETE FROM input_paths WHERE media_id=?", row.id);
+          run("DELETE FROM media WHERE id=?", row.id);
+        }
+        run("UPDATE metadata SET value=MAX(0,CAST(value AS INTEGER)-?) WHERE key IN ('originalBytes','retiringBytes')", row.stored_size);
+        run("UPDATE metadata SET value=MAX(0,CAST(value AS INTEGER)-?) WHERE key='thumbnailBytes'", row.thumbnail_size);
+      });
+      originalsDeleted += 1;
+    }
+    let thumbnailsDeleted = 0;
+    let thumbnailBytes = Number(get("SELECT value FROM metadata WHERE key='thumbnailBytes'").value);
+    if (thumbnailBytes > MAX_THUMBNAIL_BYTES) for (const row of all("SELECT * FROM media WHERE thumbnail_size>0 ORDER BY thumbnail_access,id LIMIT ?", limit)) {
+      if (thumbnailBytes <= MAX_THUMBNAIL_BYTES) break;
+      if (readers.has(row.id) || thumbnails.has(row.id)) continue;
+      await fs.rm(thumbnailPath(row.id), { force: true });
+      transaction(() => {
+        run("UPDATE media SET thumbnail_size=0 WHERE id=?", row.id);
+        run("UPDATE metadata SET value=MAX(0,CAST(value AS INTEGER)-?) WHERE key='thumbnailBytes'", row.thumbnail_size);
+      });
+      thumbnailBytes -= row.thumbnail_size; thumbnailsDeleted += 1;
+    }
+    return { originalsDeleted, thumbnailsDeleted, retired, examined: candidates.length,
+      originalBytes: Number(get("SELECT value FROM metadata WHERE key='originalBytes'").value),
+      reservedBytes: Number(get("SELECT value FROM metadata WHERE key='reservedBytes'").value),
+      blocked: originalUsage() + requiredBytes > retention.maxOriginalBytes };
   }
   function collectGarbage({ limit = 64 } = {}) {
     limit = Math.min(128, Math.max(1, limit));
-    return serialized(async () => {
-      transaction(() => {
-        run("DELETE FROM refs WHERE rowid IN (SELECT rowid FROM refs WHERE kind='upload' AND expires<=? LIMIT ?)", now(), limit);
-        for (const draft of all("SELECT * FROM drafts WHERE expires<=? AND (text<>'' OR media_ids<>'[]') ORDER BY expires LIMIT ?", now(), limit)) {
-          run("DELETE FROM refs WHERE owner=? AND kind='draft' AND ref_id=?", draft.owner, JSON.stringify([draft.backend, draft.scope]));
-          run("UPDATE drafts SET text='',media_ids='[]',revision=revision+1 WHERE owner=? AND backend=? AND scope=? AND revision=?",
-            draft.owner, draft.backend, draft.scope, draft.revision);
-        }
-      });
-      let originalsDeleted = 0;
-      const cursor = JSON.parse(get("SELECT value FROM metadata WHERE key='gcCursor'")?.value || '[0,""]');
-      const candidates = all("SELECT * FROM media WHERE (created,id)>(?,?) AND created<? ORDER BY created,id LIMIT ?", ...cursor, now() - DAY, limit);
-      const deleting = all("SELECT * FROM media WHERE state='deleting' ORDER BY created,id LIMIT ?", limit);
-      for (const row of new Map([...candidates, ...deleting].map((entry) => [entry.id, entry])).values()) {
-        if (get("SELECT 1 FROM refs WHERE media_id=? LIMIT 1", row.id) || get("SELECT 1 FROM intakes WHERE media_id=? LIMIT 1", row.id)) continue;
-        if (readers.has(row.id) || thumbnails.has(row.id)) continue;
-        const aliases = all(`SELECT input_paths.*,operations.outcome FROM input_paths JOIN operations
-          ON operations.owner=input_paths.owner AND operations.id=input_paths.operation_id WHERE input_paths.media_id=? LIMIT 128`, row.id);
-        if (aliases.some((entry) => entry.outcome !== "not_started")) continue;
-        for (const alias of aliases) {
-          await fs.rm(alias.path, { force: true });
-          run("DELETE FROM input_paths WHERE path=?", alias.path);
-        }
-        if (get("SELECT 1 FROM input_paths WHERE media_id=? LIMIT 1", row.id)) continue;
-        run("UPDATE media SET state='deleting' WHERE id=?", row.id);
-        await fs.rm(originalPath(row.id), { force: true }); await fs.rm(thumbnailPath(row.id), { force: true });
-        transaction(() => {
-          run("DELETE FROM media WHERE id=?", row.id);
-          run("UPDATE metadata SET value=MAX(0,CAST(value AS INTEGER)-?) WHERE key='thumbnailBytes'", row.thumbnail_size);
-        });
-        originalsDeleted += 1;
-      }
-      const last = candidates.at(-1);
-      run("INSERT INTO metadata VALUES('gcCursor',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        JSON.stringify(candidates.length < limit ? [0, ""] : [last.created, last.id]));
-      let thumbnailsDeleted = 0;
-      let thumbnailBytes = Number(get("SELECT value FROM metadata WHERE key='thumbnailBytes'").value);
-      if (thumbnailBytes > MAX_THUMBNAIL_BYTES) for (const row of all("SELECT * FROM media WHERE thumbnail_size>0 ORDER BY thumbnail_access,id LIMIT ?", limit)) {
-        if (thumbnailBytes <= MAX_THUMBNAIL_BYTES) break;
-        if (readers.has(row.id) || thumbnails.has(row.id)) continue;
-        await fs.rm(thumbnailPath(row.id), { force: true });
-        transaction(() => {
-          run("UPDATE media SET thumbnail_size=0 WHERE id=?", row.id);
-          run("UPDATE metadata SET value=MAX(0,CAST(value AS INTEGER)-?) WHERE key='thumbnailBytes'", row.thumbnail_size);
-        });
-        thumbnailBytes -= row.thumbnail_size; thumbnailsDeleted += 1;
-      }
-      return { originalsDeleted, thumbnailsDeleted };
-    });
+    return serialized(() => collectGarbageLocked({ limit }));
   }
-  async function close() { await queue; if (initialized) await initialized; if (db) { db.close(); db = null; } }
+  function collectGeneratedGarbage({ limit = 64 } = {}) {
+    limit = Math.min(128, Math.max(1, limit));
+    return serialized(() => generatedRetention?.collect({ limit })
+      || { examined: 0, discovered: 0, deleted: 0, bytes: 0, blocked: false });
+  }
+  async function close() {
+    await queue; if (initialized) await initialized;
+    await generatedRetention?.close();
+    if (db) { db.close(); db = null; }
+  }
   return { identity, getDescriptor, getUpload, getDraft, putDraft, pinInput, bindInput, finishInput, getOperation,
-    snapshot, getInputHistory, findInputHistoryByPaths, beginImport, markUnavailable, openReadable, recover, collectGarbage, close,
+    snapshot, getInputHistory, findInputHistoryByPaths, beginImport, markUnavailable, openReadable, recover, collectGarbage,
+    collectGeneratedGarbage, close,
     upload: ingest, importGenerated: ingest };
 }

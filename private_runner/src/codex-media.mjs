@@ -63,6 +63,10 @@ export function createCodexMediaAdapter({ store, owner, nativeStoreId, generated
       for (const block of blocks) {
         const source = { nativeStoreId, backendId: "codex", sessionId, turnId, itemId, blockId: block.blockId,
           ...(nativeFileId ? { nativeFileId } : {}) };
+        // The source tombstone is authoritative. Do not decode old inline
+        // bytes or reopen native saved files when history is read again.
+        const current = await store.beginImport({ owner, source });
+        if (current.expired) { delete block.result; continue; }
         if (!admitted) {
           await store.markUnavailable({ owner, source, reason: "image_import_busy" });
           continue;

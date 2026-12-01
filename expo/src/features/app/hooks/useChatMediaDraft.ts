@@ -8,6 +8,7 @@ import { mediaScopeKey, parseMediaImages, type MediaImage, type MediaSend } from
 import type { RunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketManager";
 import { requestChatMedia, uploadChatImage, type MediaConnection, type MediaDraftSnapshot, type MediaServer } from "../utils/chatMedia";
 import type { PastedImage } from "./useComposerImagePaste";
+import { chatMediaDraftFiles } from "../utils/chatMediaDraftFiles";
 
 type Attachment = { uploadId: string; uri?: string; sourceUri?: string; mimeType: string; image?: MediaImage };
 type LocalDraft = {
@@ -59,6 +60,7 @@ export function useChatMediaDraft(options: MediaConnection & {
       && snapshot?.connectionState === "ready" && binding.generation === snapshot.generation ? binding : null;
   };
   const [state, setState] = useState({ images: [] as Attachment[], busy: false, managed: false, supported: false, unknown: false, error: "" });
+  useEffect(() => chatMediaDraftFiles.maintain(), []);
   const publish = (binding: Binding, extra: Partial<typeof state> = {}) => {
     for (const listener of binding.consumers.values()) listener(extra);
   };
@@ -90,6 +92,7 @@ export function useChatMediaDraft(options: MediaConnection & {
       });
     } catch (error) {
       if ((error as { status?: number }).status === 409) { local.conflict = true; await persist(binding); }
+      if ((error as Error).message === "media_not_ready") throw new Error("画像を利用できません。もう一度貼り付けてください。");
       throw error;
     }
     if (snapshot.storeId !== binding.server.storeId || snapshot.subjectId !== binding.server.subjectId || !snapshot.draft) {
@@ -97,16 +100,36 @@ export function useChatMediaDraft(options: MediaConnection & {
     }
     local.revision = snapshot.draft.revision;
     await persist(binding); publish(binding);
+    await releaseLocalCopies(binding, snapshot.draft);
+  };
+  const releaseLocalCopies = async (binding: Binding, remote: MediaDraftSnapshot["draft"]) => {
+    const local = binding.local;
+    if (!remote || local.operationId || remote.draftId !== local.draftId || remote.revision !== local.revision
+      || remote.text !== local.text) return;
+    const files = local.attachments.flatMap((entry) => entry.uri && entry.image
+      && remote.mediaIds.includes(entry.image.mediaId)
+      && remote.images.some((image) => image.mediaId === entry.image!.mediaId && image.status === "ready")
+      ? [{ entry, uri: entry.uri, sourceUri: entry.sourceUri }] : []);
+    if (!files.length) return;
+    for (const file of files) { file.entry.uri = undefined; file.entry.sourceUri = undefined; }
+    try { await persist(binding); }
+    catch (error) {
+      for (const file of files) { file.entry.uri = file.uri; file.entry.sourceUri = file.sourceUri; }
+      throw error;
+    }
+    publish(binding);
+    for (const file of files) await chatMediaDraftFiles.discard(file.uri);
   };
   useEffect(() => {
     let cancelled = false;
+    let directoryLease: ReturnType<typeof chatMediaDraftFiles.protect> | undefined;
     const startEdits = edits.current;
     bindingRef.current = null;
     initializationError.current = "";
     setState({ images: [], busy: false, managed: false, supported: false, unknown: false, error: "" });
     if (!options.runnerUrl || !options.runnerToken || !options.scopeId || !options.manager || generation === null) return;
     const connection = { runnerUrl: options.runnerUrl, runnerToken: options.runnerToken };
-    void (async () => {
+    const initializing = (async () => {
       const [server, status] = await Promise.all([
         requestChatMedia<MediaServer>(connection, ""), getAgentBackendStatus(options.manager!, options.backendId),
       ]);
@@ -114,6 +137,10 @@ export function useChatMediaDraft(options: MediaConnection & {
       const digest = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, mediaScopeKey(server, options.backendId, options.scopeId));
       const directory = `${FileSystem.documentDirectory}chat-media-drafts/${digest}/`;
       const file = `${directory}draft.json`;
+      if (cancelled) return;
+      directoryLease = chatMediaDraftFiles.protect(directory);
+      await directoryLease.ready;
+      if (cancelled) return;
       const snapshot = await requestChatMedia<MediaDraftSnapshot>(connection,
         `/drafts?backendId=${encodeURIComponent(options.backendId)}&scopeId=${encodeURIComponent(options.scopeId)}`);
       let cached: LocalDraft | null = null;
@@ -142,6 +169,13 @@ export function useChatMediaDraft(options: MediaConnection & {
         attachments: parseMediaImages(remote?.images).map((image) => ({ uploadId: Crypto.randomUUID(), mimeType: image.mimeType, image })),
         managed: Boolean(remote),
       };
+      for (const entry of local.attachments) if (entry.uri) {
+        const info = await FileSystem.getInfoAsync(entry.uri);
+        if (info.exists && "size" in info && "modificationTime" in info && Number.isFinite(info.modificationTime)) {
+          try { await chatMediaDraftFiles.reserve(entry.uri, info.size, info.modificationTime * 1000); }
+          catch (error) { if ((error as { code?: string }).code !== "local_media_full") throw error; }
+        }
+      }
       const conflict = Boolean(usable && remote && !local.operationId && (local.draftId !== remote.draftId || local.revision !== remote.revision));
       local.conflict = conflict;
       const registryKey = mediaScopeKey(server, options.backendId, options.scopeId);
@@ -164,6 +198,7 @@ export function useChatMediaDraft(options: MediaConnection & {
         if (binding.local.managed && latest.current.text !== binding.local.text) latest.current.setText(binding.local.text);
       });
       publish(binding, { error: conflict ? "別の端末で下書きが更新されました。画像付き下書きを再読込してください。" : "" });
+      void enqueue(binding, () => releaseLocalCopies(binding, remote)).catch(() => {});
       if (binding.local.operationId) void retry(false).catch(() => {});
 
     })().catch((error) => {
@@ -183,10 +218,11 @@ export function useChatMediaDraft(options: MediaConnection & {
       if (binding) {
         binding.consumers.delete(consumerId.current);
         binding.alive = binding.consumers.size > 0;
-        void Promise.allSettled([binding.queue, binding.ioQueue, binding.stagingQueue]).then(() => {
+        void Promise.allSettled([initializing, binding.queue, binding.ioQueue, binding.stagingQueue]).then(() => {
           if (!binding.consumers.size && activeBindings.get(binding.registryKey) === binding) activeBindings.delete(binding.registryKey);
+          directoryLease?.release();
         });
-      }
+      } else void initializing.finally(() => directoryLease?.release());
     };
   }, [options.runnerUrl, options.runnerToken, options.backendId, options.scopeId, options.manager, generation]);
 
@@ -222,6 +258,7 @@ export function useChatMediaDraft(options: MediaConnection & {
           available = parseMediaImages([uploaded.image])[0]?.status === "ready";
         } catch (error) { if ((error as { status?: number }).status !== 404) throw error; }
         if (!available) {
+          await chatMediaDraftFiles.assertFresh(entry.uri);
           entry.image = undefined;
           entry.uploadId = Crypto.randomUUID();
           await persist(binding);
@@ -229,11 +266,17 @@ export function useChatMediaDraft(options: MediaConnection & {
       }
       if (entry.image) continue;
       if (!entry.uri) throw new Error("画像の原本が端末にありません。もう一度貼り付けてください。");
+      await chatMediaDraftFiles.assertFresh(entry.uri, entry.sourceUri);
       const original = await FileSystem.getInfoAsync(entry.uri);
       if (!original.exists && !entry.sourceUri) throw new Error("画像の原本が端末にありません。もう一度貼り付けてください。");
       if (entry.sourceUri) {
         const target = await FileSystem.getInfoAsync(entry.uri);
-        if (!target.exists) await FileSystem.copyAsync({ from: entry.sourceUri, to: entry.uri });
+        if (!target.exists) {
+          const source = await FileSystem.getInfoAsync(entry.sourceUri);
+          if (!source.exists || !("size" in source)) throw new Error("画像の原本を読み込めませんでした。");
+          await chatMediaDraftFiles.reserve(entry.uri, source.size);
+          await FileSystem.copyAsync({ from: entry.sourceUri, to: entry.uri });
+        }
         NativeModules.BittyComposerPaste?.releaseStagedImage?.(entry.sourceUri);
         if (entry.sourceUri.startsWith(`${FileSystem.documentDirectory}chat-media-staging/`)) {
           await FileSystem.deleteAsync(entry.sourceUri, { idempotent: true });
@@ -266,6 +309,8 @@ export function useChatMediaDraft(options: MediaConnection & {
     const stage = binding.stagingQueue.then(async () => {
       if (binding.local.operationId || binding.local.conflict) throw new Error("送信または下書きの状態を確認してください。");
       if (binding.local.attachments.length >= binding.server.maxImages) throw new Error(`画像は${binding.server.maxImages}枚までです。`);
+      if (!("size" in info)) throw new Error("画像の原本を読み込めませんでした。");
+      await chatMediaDraftFiles.reserve(entry.uri!, info.size);
       binding.local.managed = true;
       binding.local.attachments.push(entry);
       // Reserve the destination and source in the manifest before copying. A
@@ -295,8 +340,8 @@ export function useChatMediaDraft(options: MediaConnection & {
       const entry = binding.local.attachments.find((item) => item.uploadId === uploadId);
       binding.local.attachments = binding.local.attachments.filter((item) => item.uploadId !== uploadId);
       await persist(binding); publish(binding);
+      if (entry?.uri) await chatMediaDraftFiles.discard(entry.uri);
       await save(binding);
-      if (entry?.uri) await FileSystem.deleteAsync(entry.uri, { idempotent: true });
     }).catch((error) => publish(binding, { error: String(error.message || error) }));
   }, []);
 
@@ -385,7 +430,7 @@ export function useChatMediaDraft(options: MediaConnection & {
         attachments: remotelyChanged ? parseMediaImages(remote!.images).map((image) => ({ uploadId: Crypto.randomUUID(), mimeType: image.mimeType, image })) : [],
       };
       await persist(binding); publish(binding, { error: "" });
-      for (const file of files) if (file.uri) await FileSystem.deleteAsync(file.uri, { idempotent: true });
+      for (const file of files) if (file.uri) await chatMediaDraftFiles.discard(file.uri);
       if (localTextChanged && !remotelyChanged) await save(binding);
     });
   }, []);
@@ -438,7 +483,7 @@ export function useChatMediaDraft(options: MediaConnection & {
       await persist(binding);
       if (!useRemote) await uploadPending(binding, true);
       publish(binding, { error: "" });
-      if (useRemote) for (const entry of previousFiles) if (entry.uri) await FileSystem.deleteAsync(entry.uri, { idempotent: true });
+      if (useRemote) for (const entry of previousFiles) if (entry.uri) await chatMediaDraftFiles.discard(entry.uri);
     });
   }, []);
   const binding = currentBinding();

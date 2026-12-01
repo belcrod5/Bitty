@@ -15,7 +15,7 @@ let mockOperation = { status: "unknown", nativeAccepted: false };
 let mockExpired = false;
 let mockCopyFailure = false;
 jest.mock("expo-crypto", () => ({
-  CryptoDigestAlgorithm: { SHA256: "SHA256" }, randomUUID: () => `operation-${++mockCount}`,
+  CryptoDigestAlgorithm: { SHA256: "SHA256" }, randomUUID: () => `00000000-0000-4000-8000-${String(++mockCount).padStart(12, "0")}`,
   digestStringAsync: async (_algorithm: string, text: string) => require("node:crypto").createHash("sha256").update(text).digest("hex"),
 }));
 jest.mock("expo-file-system/legacy", () => ({
@@ -52,6 +52,7 @@ beforeEach(() => {
     const scope = body?.scopeId || new URL(`https://runner${path}`).searchParams.get("scopeId")!;
     const remote = mockRemote.get(scope);
     if (body) {
+      if (mockExpired && body.mediaIds.includes("image1")) throw Object.assign(new Error("media_not_ready"), { status: 409 });
       if ((remote?.revision || 0) !== body.expectedRevision) throw Object.assign(new Error("conflict"), { status: 409 });
       mockRemote.set(scope, { ...body, revision: body.expectedRevision + 1, images: body.mediaIds.length ? [descriptor] : [] });
     }
@@ -278,16 +279,14 @@ test("lost acknowledgements followed by an interrupted native run reconcile by n
   await hook.unmount();
 });
 
-test("an expired unsent reference is reuploaded from its local original only after choosing the local draft", async () => {
+test("an expired remote reference asks for a new paste instead of resurrecting a released local original", async () => {
   const hook = await renderComposer(); await attach(hook);
   consume("session"); // Models expiration into a newer tombstone.
   await expect(hook.result.current.draft.prepare("caption")).rejects.toThrow("conflict");
   mockExpired = true;
-  mockUpload.mockResolvedValueOnce({ ...identity, image: { ...descriptor, mediaId: "image2" } });
-  await act(async () => { await hook.result.current.draft.resolveConflict(false); });
-  expect(mockRemote.get("session").mediaIds).toEqual(["image2"]);
-  expect(mockUpload).toHaveBeenCalledTimes(2);
-  expect(hook.result.current.draft.conflict).toBe(false);
+  await expect(hook.result.current.draft.resolveConflict(false)).rejects.toThrow("もう一度貼り付け");
+  expect(mockRemote.get("session").mediaIds).toEqual([]);
+  expect(mockUpload).toHaveBeenCalledTimes(1);
   await hook.unmount();
 });
 
@@ -410,5 +409,64 @@ test("mac Application Support staging is acknowledged only after its durable dra
   // Native release validates its own staging set; JS never deletes an arbitrary
   // Application Support path simply because it was passed to the composer.
   expect(mockFiles.get(nativeImage.uri)).toBe("STAGED-IMAGE");
+  await hook.unmount();
+});
+
+test("the local original is released only after upload and the remote draft CAS are both durable", async () => {
+  const request = mockRequest.getMockImplementation()!;
+  let failSave = true;
+  mockRequest.mockImplementation((connection: unknown, path: string, body?: unknown) => {
+    if (path === "/drafts" && body && failSave) throw new Error("draft save failed");
+    return request(connection, path, body);
+  });
+  const hook = await renderComposer("handoff"); await attach(hook);
+  const localUri = hook.result.current.draft.images[0].uri!;
+  expect(mockFiles.get(localUri)).toBe("IMAGE-BYTES");
+  expect(hook.result.current.draft.error).toContain("draft save failed");
+  failSave = false;
+  await act(async () => { await hook.result.current.draft.retry(); });
+  expect(mockUpload).toHaveBeenCalledTimes(1);
+  expect(hook.result.current.draft.images[0]).toMatchObject({ image: { mediaId: "image1" } });
+  expect(hook.result.current.draft.images[0].uri).toBeUndefined();
+  expect(mockFiles.has(localUri)).toBe(false);
+  const saved = JSON.parse([...mockFiles].find(([path]) => path.includes("chat-media-drafts/") && path.endsWith("draft.json"))![1]);
+  expect(saved.attachments[0].uri).toBeUndefined();
+  expect(mockRemote.get("handoff").mediaIds).toEqual(["image1"]);
+  await hook.unmount();
+});
+
+test("restored remote-only images remain valid without the original upload receipt ID", async () => {
+  mockRemote.set("remote-only", { draftId: "remote-draft", revision: 1, text: "remote text", mediaIds: ["image1"], images: [descriptor] });
+  const hook = await renderComposer("remote-only");
+  expect(hook.result.current.draft.images[0].uri).toBeUndefined();
+  mockRemote.set("remote-only", { draftId: "another-draft", revision: 2, text: "another edit", mediaIds: [], images: [] });
+  await expect(hook.result.current.draft.prepare("remote text")).rejects.toThrow("conflict");
+  await act(async () => { await hook.result.current.draft.resolveConflict(false); });
+  expect(mockRemote.get("remote-only").mediaIds).toEqual(["image1"]);
+  expect(mockRequest.mock.calls.some(([, path]) => path.startsWith("/uploads/"))).toBe(false);
+  expect(mockUpload).not.toHaveBeenCalled();
+  await hook.unmount();
+});
+
+test("an old failed local upload cannot resurrect its bytes after the retention deadline", async () => {
+  mockUpload.mockRejectedValueOnce(new Error("offline"));
+  const hook = await renderComposer("old-offline"); await attach(hook);
+  const clock = jest.spyOn(Date, "now").mockReturnValue(Date.now() + 31 * 86400000);
+  try {
+    await act(async () => { await expect(hook.result.current.draft.retry()).rejects.toThrow("保存期限"); });
+    expect(mockUpload).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.text).toBe("caption");
+  } finally { clock.mockRestore(); await hook.unmount(); }
+});
+
+test("removing an offline attachment releases its local file even when the remote CAS is unavailable", async () => {
+  mockUpload.mockRejectedValueOnce(new Error("offline"));
+  const hook = await renderComposer("offline-removal"); await attach(hook);
+  const entry = hook.result.current.draft.images[0];
+  mockRequest.mockRejectedValue(new Error("offline"));
+  await act(async () => hook.result.current.draft.remove(entry.uploadId));
+  await waitFor(() => expect(mockFiles.has(entry.uri!)).toBe(false));
+  expect(hook.result.current.draft.images).toEqual([]);
+  expect(hook.result.current.text).toBe("caption");
   await hook.unmount();
 });
