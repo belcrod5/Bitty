@@ -10,6 +10,11 @@ import type { ConversationMessage } from "../types/appTypes";
 import { BrowserControlContext } from "../contexts/BrowserControlContext";
 import type { BrowserControlRequest } from "../hooks/useBrowserControl";
 
+jest.mock("../components/ChatMediaImages", () => ({ ChatMediaImages: () => null }));
+let mockMediaDraft: ReturnType<typeof import("../hooks/useChatMediaDraft").useChatMediaDraft> | undefined;
+jest.mock("../hooks/useChatMediaDraft", () => ({ useChatMediaDraft: (...args: unknown[]) =>
+  mockMediaDraft || jest.requireActual("../hooks/useChatMediaDraft").useChatMediaDraft(...args) }));
+
 let mockImageResolver: ((url: string) => any) | undefined;
 const mockStartStreamingStt = jest.fn(async () => undefined);
 const mockStopStreamingStt = jest.fn();
@@ -520,6 +525,7 @@ jest.mock("../contexts/ConversationContext", () => ({
 
 describe("ChatScreen voice input", () => {
   beforeEach(() => {
+    mockMediaDraft = undefined;
     mockTranscript = "";
     mockRunningSessionCount = 3;
     mockScheduledThreadIds = new Set();
@@ -555,6 +561,45 @@ describe("ChatScreen voice input", () => {
 
   afterEach(() => {
     if (platformOSDescriptor) Object.defineProperty(Platform, "OS", platformOSDescriptor);
+  });
+
+  it.each(["pending", "unknown"] as const)("keeps ordinary %s image submission silent", async (phase) => {
+    mockMediaDraft = { images: [], busy: false, managed: true, supported: true, conflict: false,
+      pending: phase === "pending", unknown: phase === "unknown", retryReady: false, error: "" } as unknown as typeof mockMediaDraft;
+    const screen = await render(<ChatScreen />);
+    expect(screen.queryByText("送信を受け付けました。実行を待っています…")).toBeNull();
+    expect(screen.queryByText("送信の受付状態を確認")).toBeNull();
+    expect(screen.queryByText("前の送信は開始されていません。下書きから送信できます。")).toBeNull();
+    expect(screen.queryByLabelText("再試行")).toBeNull();
+    await screen.unmount();
+  });
+
+  it.each([false, true])("retries a failed image submission with its restored caption and settles its request (reject=%s)", async (reject) => {
+    mockTranscript = "復元した本文";
+    if (reject) mockSendReplyTranscript.mockRejectedValueOnce(new Error("offline"));
+    const media = { clientOperationId: "retry", images: [], draft: { draftId: "draft", scopeId: "session-1", revision: 2 },
+      input: { blocks: [{ type: "text" as const, text: mockTranscript }] } };
+    const prepare = jest.fn(async () => media), sendFinished = jest.fn(async () => {}), retry = jest.fn();
+    mockMediaDraft = { images: [], busy: false, managed: true, supported: true, conflict: false,
+      pending: false, unknown: false, retryReady: true, error: "送信できませんでした。", prepare, sendFinished, retry } as unknown as typeof mockMediaDraft;
+    const screen = await render(<ChatScreen />);
+    await fireEvent.press(screen.getByLabelText("再試行"));
+    expect(prepare).toHaveBeenCalledWith("復元した本文");
+    expect(mockSendReplyTranscript).toHaveBeenCalledWith("復元した本文", expect.objectContaining({ media }));
+    expect(sendFinished).toHaveBeenCalledWith(media);
+    expect(retry).not.toHaveBeenCalled();
+    await screen.unmount();
+  });
+
+  it("retries an image upload without submitting a caption from the previous render", async () => {
+    const retry = jest.fn(async () => true), prepare = jest.fn();
+    mockMediaDraft = { images: [], busy: false, managed: true, supported: true, conflict: false,
+      pending: false, unknown: true, retryReady: false, error: "offline", retry, prepare } as unknown as typeof mockMediaDraft;
+    const screen = await render(<ChatScreen />);
+    await fireEvent.press(screen.getByLabelText("再試行"));
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(prepare).not.toHaveBeenCalled(); expect(mockSendReplyTranscript).not.toHaveBeenCalled();
+    await screen.unmount();
   });
 
   it("renders only the original session's browser cards in timeline order and keeps values out of chat state", async () => {

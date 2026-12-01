@@ -79,6 +79,31 @@ test("a protocol-v1 Runner falls back to the raw Codex transport", async () => {
   expect(request).toHaveBeenCalledTimes(1);
 });
 
+test.each(["input", "draft", "text"] as const)("an unavailable media-capable backend permits raw fallback only for plain text (%s)", async (kind) => {
+  const request = jest.fn(async () => ({ channel: "agent", op: "agent.ready", payload: {
+    protocolVersion: 2, backends: [{ backendId: "codex", readiness: { ready: false, reason: "backend restarting" },
+      capabilities: { mediaReferences: { version: 1, input: true } } }],
+  } }));
+  const manager = { request } as unknown as RunnerWebSocketManager;
+  const rawResult = { threadId: "raw-thread", turnId: "raw-turn", reply: "raw", contextUsage: null };
+  const rawStart = jest.fn(() => ({ promise: Promise.resolve(rawResult), interrupt: async () => {} }));
+  const session = startAgentTurnWithRawFallback({ backendId: "codex", preferNeutralAgent: true,
+    rawFallbackBackendId: "codex", runnerWebSocketManager: manager, wsUrl: "ws://runner.test",
+    traceId: "unavailable-media-backend", inputText: "caption", cwd: "/workspace",
+    onApprovalRequest: async () => "decline" as const,
+    ...(kind === "input" ? { input: { blocks: [{ type: "image" as const, mediaId: "image1" }] } } : {}),
+    ...(kind === "draft" ? { draft: { scopeId: "session", draftId: "draft", revision: 1 } } : {}),
+  }, rawStart);
+  if (kind === "text") {
+    await expect(session.promise).resolves.toEqual(rawResult);
+    expect(rawStart).toHaveBeenCalledTimes(1);
+  } else {
+    await expect(session.promise).rejects.toThrow("backend restarting");
+    expect(rawStart).not.toHaveBeenCalled();
+  }
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
 test("a durable completed operation result settles without waiting for replay events", async () => {
   const request = jest.fn()
     .mockResolvedValueOnce({

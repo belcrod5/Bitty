@@ -1,0 +1,89 @@
+import { File } from "expo-file-system";
+import { getCloudflareAccessHeadersForUrl } from "./cloudflareAccessFetch";
+import { parseMediaImages, type MediaIdentity, type MediaImage } from "../../agent/media";
+
+export type MediaConnection = { runnerUrl: string; runnerToken: string };
+export type MediaServer = MediaIdentity & { maxBytes: number; maxImages: number; supportedMimeTypes: string[] };
+export type MediaDraft = {
+  draftId: string; backendId: string; scopeId: string; revision: number; text: string;
+  mediaIds: string[]; images: MediaImage[]; expiresAt: string;
+};
+export type MediaDraftSnapshot = MediaIdentity & { draft: MediaDraft | null; legacyDraft?: { text: string; clientStateRevision: number } };
+
+export function mediaHeaders(connection: MediaConnection) {
+  return { ...getCloudflareAccessHeadersForUrl(connection.runnerUrl), authorization: `Bearer ${connection.runnerToken}` };
+}
+
+export function mediaUrl(connection: MediaConnection, path: string) {
+  return `${connection.runnerUrl.replace(/\/$/, "")}/media${path}`;
+}
+
+export async function requestChatMedia<T>(connection: MediaConnection, path: string, body?: unknown): Promise<T> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15_000);
+  try {
+    const response = await fetch(mediaUrl(connection, path), {
+      method: body === undefined ? "GET" : path === "/snapshot" ? "POST" : "PUT",
+      headers: { ...mediaHeaders(connection), ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: controller.signal,
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw Object.assign(new Error(String(data.message || data.error || `HTTP ${response.status}`)), { status: response.status });
+    return data as T;
+  } finally { clearTimeout(timeout); }
+}
+
+// RN's networking module is the paired Runner TLS boundary. Expo's standalone
+// file transfer session does not inherit that trust configuration.
+function transferMedia(connection: MediaConnection, path: string, options: {
+  uri?: string; mimeType?: string; maxResponseBytes: number; binary?: boolean;
+}): Promise<{ status: number; response: string | ArrayBuffer }> {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open(options.uri ? "PUT" : "GET", mediaUrl(connection, path));
+    request.timeout = 60_000;
+    request.responseType = options.binary ? "arraybuffer" : "text";
+    for (const [key, value] of Object.entries(mediaHeaders(connection))) request.setRequestHeader(key, value);
+    if (options.mimeType) request.setRequestHeader("content-type", options.mimeType);
+    request.onprogress = (event) => {
+      if (event.loaded > options.maxResponseBytes) { request.abort(); reject(new Error("画像応答が上限を超えています。")); }
+    };
+    request.onreadystatechange = () => {
+      if (request.readyState === 2 && Number(request.getResponseHeader("content-length")) > options.maxResponseBytes) {
+        request.abort(); reject(new Error("画像応答が上限を超えています。"));
+      }
+    };
+    request.onerror = () => reject(new Error("画像の通信に失敗しました。"));
+    request.onabort = () => reject(new Error("画像の通信が中断されました。"));
+    request.ontimeout = () => reject(new Error("画像の通信がタイムアウトしました。"));
+    request.onload = () => resolve({ status: request.status, response: request.response });
+    // convertRequestBody in RN supports a file URI body without reading it into JS.
+    request.send(options.uri ? { uri: options.uri } as unknown as XMLHttpRequestBodyInit : undefined);
+  });
+}
+
+export async function uploadChatImage(connection: MediaConnection, uploadId: string, uri: string, mimeType: string) {
+  const response = await transferMedia(connection, `/uploads/${encodeURIComponent(uploadId)}`,
+    { uri, mimeType, maxResponseBytes: 64 * 1024 });
+  const data = JSON.parse(String(response.response || "{}"));
+  if (response.status < 200 || response.status >= 300) throw new Error(String(data.message || data.error || `HTTP ${response.status}`));
+  const image = parseMediaImages([data.image])[0];
+  if (!image || image.status !== "ready") throw new Error("画像の保存を確認できませんでした。");
+  return { storeId: String(data.storeId), subjectId: String(data.subjectId), image };
+}
+
+export async function downloadChatThumbnail(connection: MediaConnection, mediaId: string, path: string, maxBytes: number) {
+  const response = await transferMedia(connection, `/${encodeURIComponent(mediaId)}?variant=thumbnail`,
+    { binary: true, maxResponseBytes: maxBytes });
+  if (response.status !== 200 || !(response.response instanceof ArrayBuffer) || response.response.byteLength > maxBytes) {
+    throw new Error("Thumbnail unavailable");
+  }
+  const file = new File(path);
+  file.create({ overwrite: true, intermediates: true });
+  file.write(new Uint8Array(response.response));
+  return response.response.byteLength;
+}
+
+export type MediaPageSnapshot = MediaIdentity & {
+  mediaRevision: number; items: { itemId: string; images: MediaImage[]; snapshotRevision: number }[];
+};

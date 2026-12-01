@@ -105,6 +105,7 @@ RUN_LOCAL_LOG_FILE="${RUN_LOCAL_LOG_FILE:-$SCRIPT_DIR/logs/run-local.log}"
 RUN_LOCAL_SCREEN_SESSION="${RUN_LOCAL_SCREEN_SESSION:-private_runner_${RUNNER_PORT}}"
 CLOUDFLARED_CONFIG_PATH="${CLOUDFLARED_CONFIG_PATH:-$HOME/.cloudflared/config.yml}"
 CLOUDFLARE_TUNNEL_LOG_FILE="${CLOUDFLARE_TUNNEL_LOG_FILE:-$SCRIPT_DIR/logs/cloudflared-tunnel.log}"
+export RUN_LOCAL_LOG_FILE CLOUDFLARE_TUNNEL_LOG_FILE
 CLOUDFLARE_TUNNEL_PID_FILE="${CLOUDFLARE_TUNNEL_PID_FILE:-$SCRIPT_DIR/logs/cloudflared-tunnel.pid}"
 CLOUDFLARE_TAIL_PID_FILE="${CLOUDFLARE_TAIL_PID_FILE:-$SCRIPT_DIR/logs/cloudflare-tail.pid}"
 
@@ -479,32 +480,6 @@ extract_listen_port() {
 
 LISTEN_PORT="$(extract_listen_port "$CODEX_APP_SERVER_LISTEN" || true)"
 
-truncate_log_dir_files() {
-  local log_dir="$1"
-  local log_path
-  if [ ! -d "$log_dir" ]; then
-    return 0
-  fi
-  for log_path in "$log_dir"/*; do
-    if [ -f "$log_path" ]; then
-      : >"$log_path"
-    fi
-  done
-}
-
-reset_runtime_logs() {
-  local log_path
-  mkdir -p "$SCRIPT_DIR/logs"
-  for log_path in "$SCRIPT_DIR"/logs/*.log "$SCRIPT_DIR/logs/llm_tool_audit.jsonl" "$RUN_LOCAL_LOG_FILE"; do
-    if [ -f "$log_path" ]; then
-      : >"$log_path"
-    fi
-  done
-  truncate_log_dir_files "$SCRIPT_DIR/logs/codex_ws_proxy"
-  truncate_log_dir_files "$SCRIPT_DIR/logs/llm_request_payloads"
-  echo "[run-local] reset runtime logs under $SCRIPT_DIR/logs" >&2
-}
-
 screen_session_exists() {
   local session="$1"
   if ! command -v screen >/dev/null 2>&1; then
@@ -864,7 +839,6 @@ if [ "$RUNNER_ENABLE" = "1" ]; then
   fi
 fi
 
-reset_runtime_logs
 
 echo "[run-local] command=start mode=${RUN_LOCAL_MODE} codex_enable=${CODEX_ENABLE} runner_enable=${RUNNER_ENABLE} cloudflare_tunnel_enable=${CLOUDFLARE_TUNNEL_ENABLE}" >&2
 if [ "$CODEX_ENABLE" = "1" ]; then

@@ -636,6 +636,7 @@ export function useChatComposerContextValue(
   args: ChatComposerContextValue
 ): ChatComposerContextValue {
   const {
+    managedComposerDraftKeys, setComposerManaged,
     composerMessageHistory,
     composerDrafts,
     composerDraftsLoaded,
@@ -656,7 +657,8 @@ export function useChatComposerContextValue(
 
   return useMemo(
     () => ({
-      composerMessageHistory,
+      managedComposerDraftKeys, setComposerManaged,
+    composerMessageHistory,
       composerDrafts,
       composerDraftsLoaded,
       runnerClientStateScopeId,
@@ -674,7 +676,8 @@ export function useChatComposerContextValue(
       onSelectSlashCommand,
     }),
     [
-      composerMessageHistory,
+      managedComposerDraftKeys, setComposerManaged,
+    composerMessageHistory,
       composerDrafts,
       composerDraftsLoaded,
       runnerClientStateScopeId,
@@ -722,8 +725,6 @@ export function useChatVisualContextValue(
     chatThinkingLogExpanded,
     stopWaveformPlayback,
     error,
-    chatBottomToast,
-    chatBottomToastAnimRef,
   } = args;
 
   return useMemo(
@@ -752,8 +753,6 @@ export function useChatVisualContextValue(
       chatThinkingLogExpanded,
       stopWaveformPlayback,
       error,
-      chatBottomToast,
-      chatBottomToastAnimRef,
     }),
     [
       isRobotAnimating,
@@ -780,8 +779,6 @@ export function useChatVisualContextValue(
       chatThinkingLogExpanded,
       stopWaveformPlayback,
       error,
-      chatBottomToast,
-      chatBottomToastAnimRef,
     ]
   );
 }

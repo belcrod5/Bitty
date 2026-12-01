@@ -1,3 +1,4 @@
+import { parseMediaImages, type MediaImage, type MediaIdentity } from "../../agent/media";
 import { useCallback, useRef, useState } from "react";
 import {
   listCodexAppServerThreads,
@@ -88,6 +89,9 @@ export type RunnerDirectoryReadResult = {
 
 export type RunnerSessionMessageRole = "user" | "assistant";
 export type RunnerSessionMessage = {
+  images?: MediaImage[];
+  mediaIdentity?: MediaIdentity;
+  mediaSnapshotRevision?: number;
   role: RunnerSessionMessageRole;
   content: string;
   at: string;
@@ -602,6 +606,8 @@ export function useLlmSessionExplorer(options: UseLlmSessionExplorerOptions) {
       if (neutral?.sessionRef) {
         const liveState = deriveAgentSessionLiveState(neutral.activeRun);
         const items = Array.isArray(neutral.items) ? neutral.items : [];
+        const mediaIdentity = typeof neutral.storeId === "string" && typeof neutral.subjectId === "string"
+          ? { storeId: neutral.storeId, subjectId: neutral.subjectId } : undefined;
         const messages: RunnerSessionMessage[] = items.flatMap((raw) => {
           const item = raw && typeof raw === "object" ? raw as JsonRecord : {};
           const role = String(item.role || "");
@@ -612,11 +618,15 @@ export function useLlmSessionExplorer(options: UseLlmSessionExplorerOptions) {
             .map((block) => String(block.text || ""))
             .join("\n");
           const tool = blocks.find((block) => block?.type === "tool");
-          if (!content && !tool) return [];
+          const images = parseMediaImages(blocks);
+          if (!content && !tool && !images.length) return [];
           const itemType = String(item.itemType || "");
           return [{
             role,
             content,
+            ...(images.length ? { images } : {}),
+            ...(mediaIdentity ? { mediaIdentity, mediaSnapshotRevision: Number(item.mediaSnapshotRevision ?? item.snapshotRevision ?? neutral.mediaRevision ?? 0) } : {}),
+            ...(item.replacesItemId ? { replacesItemId: String(item.replacesItemId) } : {}),
             at: String(item.createdAt || ""),
             // 内部注入コンテキスト(environment_context等)とsubagent会話(sidechain)は
             // 折りたたみ表示にする。
@@ -741,6 +751,7 @@ export function useLlmSessionExplorer(options: UseLlmSessionExplorerOptions) {
         if (commandRaw && !commandExecution?.command) return [];
         return [{
           role: role as RunnerSessionMessageRole,
+          ...(parseMediaImages(item.images).length ? { images: parseMediaImages(item.images) } : {}),
           content,
           at: String(item.at || "").trim(),
           ...(item.kind === "internal_context" || item.kind === "unclassified_context"

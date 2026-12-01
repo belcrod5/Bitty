@@ -1,5 +1,9 @@
+import type { RunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketManager";
 import * as FileSystem from "expo-file-system/legacy";
-import { useRef } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import * as Crypto from "expo-crypto";
+import { requestChatMedia } from "../utils/chatMedia";
+import type { MediaIdentity } from "../../agent/media";
 import { parseOptionalSessionId } from "../utils/llmSession";
 import {
   createEmptySessionCacheIndex,
@@ -43,6 +47,9 @@ export type FetchRunnerSessionMessagesFn = (
 type SessionDiagLogFn = (event: string, payload?: Record<string, unknown>) => void;
 
 export type SessionMessagesCacheControllerDeps = {
+  cacheScope?: string | null;
+  isCurrent?: () => boolean;
+  mediaIdentity?: MediaIdentity;
   fetchSessionMessages: FetchRunnerSessionMessagesFn;
   onSessionDiagLog?: SessionDiagLogFn;
   now?: () => number;
@@ -57,7 +64,7 @@ export type SessionMessagesCacheController = {
   fetchRunnerSessionMessagesCached: (
     sessionIdRaw: unknown,
     directoryRaw?: unknown,
-    options?: { backendId?: string; cursor?: string },
+    options?: { backendId?: string; cursor?: string; onCached?: (rows: RunnerSessionMessage[]) => void },
   ) => Promise<RunnerSessionMessagesResult>;
   // デバウンス中の書き込みを即時反映する(テスト・診断用)。
   flushPendingWrites: () => Promise<void>;
@@ -101,6 +108,19 @@ function makeCodedError(code: string, message: string): Error & { code: string }
 export function createSessionMessagesCacheController(
   deps: SessionMessagesCacheControllerDeps,
 ): SessionMessagesCacheController {
+  const assertCurrent = () => {
+    if (deps.isCurrent && !deps.isCurrent()) throw makeCodedError("stale_cache_scope", "Runner connection changed");
+  };
+  const fetchScoped: FetchRunnerSessionMessagesFn = async (...args) => {
+    assertCurrent();
+    const result = await deps.fetchSessionMessages(...args);
+    assertCurrent();
+    if (deps.mediaIdentity && result.messages.some((row) => row.mediaIdentity
+      && (row.mediaIdentity.storeId !== deps.mediaIdentity!.storeId || row.mediaIdentity.subjectId !== deps.mediaIdentity!.subjectId))) {
+      throw makeCodedError("media_scope_mismatch", "History belongs to another Runner owner");
+    }
+    return result;
+  };
   const now = deps.now ?? Date.now;
   const maxSessionBytes = deps.maxSessionBytes ?? SESSION_MESSAGES_CACHE_MAX_SESSION_BYTES;
   const maxTotalBytes = deps.maxTotalBytes ?? SESSION_MESSAGES_CACHE_MAX_TOTAL_BYTES;
@@ -125,7 +145,7 @@ export function createSessionMessagesCacheController(
   function cacheDirPath(): string | null {
     const base = FileSystem.cacheDirectory;
     if (!base) return null;
-    return `${base}${SESSION_MESSAGES_CACHE_DIR_NAME}/`;
+    return `${base}${SESSION_MESSAGES_CACHE_DIR_NAME}/${deps.cacheScope ? `${deps.cacheScope}/` : ""}`;
   }
 
   function enqueueIo<T>(op: () => Promise<T>): Promise<T> {
@@ -233,6 +253,7 @@ export function createSessionMessagesCacheController(
       writeTimer = null;
     }
     await ensureIndexLoaded();
+    if (deps.isCurrent && !deps.isCurrent()) return;
     const dir = cacheDirPath();
     const sessionIds = [...pendingWrites];
     pendingWrites.clear();
@@ -240,6 +261,7 @@ export function createSessionMessagesCacheController(
     indexDirty = false;
     if (!dir || !index || (sessionIds.length <= 0 && !wasDirty)) return;
     await enqueueIo(async () => {
+      if (deps.isCurrent && !deps.isCurrent()) return;
       for (const sessionId of sessionIds) {
         const entry = entries.get(sessionId);
         if (!entry) continue;
@@ -384,8 +406,8 @@ export function createSessionMessagesCacheController(
     backendId?: string,
   ): Promise<RunnerSessionMessagesResult> {
     const result = backendId
-      ? await deps.fetchSessionMessages(sessionId, directoryRaw, { backendId })
-      : await deps.fetchSessionMessages(sessionId, directoryRaw);
+      ? await fetchScoped(sessionId, directoryRaw, { backendId })
+      : await fetchScoped(sessionId, directoryRaw);
     const restoredSessionId = parseOptionalSessionId(result.threadId);
     if (restoredSessionId && restoredSessionId !== sessionId) {
       // 呼び出し元(hydratePanelFromSessionHistory)が従来どおりmismatchを処理する。
@@ -423,7 +445,7 @@ export function createSessionMessagesCacheController(
     entry: MemoryEntry,
     backendId?: string,
   ): Promise<RunnerSessionMessagesResult> {
-    const first = await deps.fetchSessionMessages(sessionId, directoryRaw, {
+    const first = await fetchScoped(sessionId, directoryRaw, {
       ...(backendId ? { backendId } : {}),
       sinceCursor: entry.latestCursor,
     });
@@ -442,7 +464,7 @@ export function createSessionMessagesCacheController(
       }
       chains += 1;
       // 連鎖ページはメッセージ本文だけ必要なので、live状態のRPCは初回のみに抑える。
-      last = await deps.fetchSessionMessages(sessionId, directoryRaw, {
+      last = await fetchScoped(sessionId, directoryRaw, {
         ...(backendId ? { backendId } : {}),
         sinceCursor: nextSinceCursor,
         skipLiveState: true,
@@ -486,8 +508,10 @@ export function createSessionMessagesCacheController(
   async function fetchRunnerSessionMessagesCached(
     sessionIdRaw: unknown,
     directoryRaw?: unknown,
-    options?: { backendId?: string; cursor?: string },
+    options?: { backendId?: string; cursor?: string; onCached?: (rows: RunnerSessionMessage[]) => void },
   ): Promise<RunnerSessionMessagesResult> {
+    if (deps.cacheScope === null) return fetchScoped(sessionIdRaw, directoryRaw, options);
+    assertCurrent();
     const sessionId = parseOptionalSessionId(sessionIdRaw);
     const backendId = String(options?.backendId || "").trim() || undefined;
     const cacheBackendId = backendId || "codex";
@@ -497,7 +521,7 @@ export function createSessionMessagesCacheController(
     const cursor = String(options?.cursor || "").trim();
     // olderページング(cursor指定)とキャッシュ不能なIDは素通しで従来どおりサーバーへ。
     if (!sessionId || cursor || !isCacheSafeSessionId(cacheKey)) {
-      return deps.fetchSessionMessages(sessionIdRaw, directoryRaw, options);
+      return fetchScoped(sessionIdRaw, directoryRaw, options);
     }
     let entry: MemoryEntry | null = null;
     try {
@@ -509,6 +533,8 @@ export function createSessionMessagesCacheController(
       diag("session_messages_cache_miss", { sessionId });
       return fetchFullAndStore(cacheKey, sessionId, directoryRaw, "cache_miss", backendId);
     }
+    assertCurrent();
+    options?.onCached?.(entry.rows);
     if (entry.trimmed) {
       // トリム済みエントリはolderCursorを失っている。差分を続けるとolderページング不能が
       // キャッシュ破棄まで続くため、オープン時に全文で取り直してエントリを置き換える。
@@ -537,18 +563,44 @@ export function createSessionMessagesCacheController(
 }
 
 export function useSessionMessagesCacheController(options: {
+  runnerUrl?: string; runnerToken?: string; manager?: RunnerWebSocketManager;
   fetchSessionMessages: FetchRunnerSessionMessagesFn;
   onSessionDiagLog?: SessionDiagLogFn;
 }): SessionMessagesCacheController {
-  const fetchRef = useRef(options.fetchSessionMessages);
-  fetchRef.current = options.fetchSessionMessages;
+  const generation = useSyncExternalStore(options.manager?.subscribeSnapshot || (() => () => {}),
+    () => options.manager?.getSnapshot?.().generation || 0);
+  const [verified, setVerified] = useState<{ connection: string; scope: string; identity: MediaIdentity } | null>(null);
+  const connection = JSON.stringify([options.runnerUrl, options.runnerToken, generation]);
+  useEffect(() => {
+    let disposed = false;
+    if (!options.runnerUrl || !options.runnerToken) return;
+    void requestChatMedia<MediaIdentity>({ runnerUrl: options.runnerUrl, runnerToken: options.runnerToken }, "")
+      .then(async (identity) => {
+        if (!identity.storeId || !identity.subjectId) return;
+        const scope = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, JSON.stringify([identity.storeId, identity.subjectId]));
+        if (!disposed) setVerified({ connection, scope, identity });
+      }).catch(() => {});
+    return () => { disposed = true; };
+  }, [connection]);
+  const cacheScope = options.runnerUrl === undefined ? undefined : verified?.connection === connection ? verified.scope : null;
   const diagRef = useRef(options.onSessionDiagLog);
   diagRef.current = options.onSessionDiagLog;
+  const activeConnection = useRef(connection);
+  activeConnection.current = connection;
   const controllerRef = useRef<SessionMessagesCacheController | null>(null);
-  if (!controllerRef.current) {
+  const scopeRef = useRef(cacheScope);
+  const controllerConnection = useRef(connection);
+  if (!controllerRef.current || scopeRef.current !== cacheScope || controllerConnection.current !== connection) {
+    scopeRef.current = cacheScope;
+    controllerConnection.current = connection;
+    const boundConnection = connection;
+    const frozenFetch = options.fetchSessionMessages;
     controllerRef.current = createSessionMessagesCacheController({
+      cacheScope,
+      ...(verified?.connection === connection ? { mediaIdentity: verified.identity } : {}),
+      isCurrent: () => activeConnection.current === boundConnection && scopeRef.current === cacheScope,
       fetchSessionMessages: (sessionIdRaw, directoryRaw, fetchOptions) =>
-        fetchRef.current(sessionIdRaw, directoryRaw, fetchOptions),
+        frozenFetch(sessionIdRaw, directoryRaw, fetchOptions),
       onSessionDiagLog: (event, payload) => diagRef.current?.(event, payload),
     });
   }

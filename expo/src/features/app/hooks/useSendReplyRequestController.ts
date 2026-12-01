@@ -1,3 +1,4 @@
+import type { MediaSend } from "../../agent/media";
 import { useCallback } from "react";
 import type {
   ComposerInputDisposition,
@@ -24,6 +25,8 @@ type ReplyRequestOptions<TSttMeta> = {
   panelId?: string;
   sessionSnapshot?: ReplyRequestSessionSnapshot;
   onAccepted?: () => void;
+  media?: MediaSend;
+  onNativeAccepted?: () => void;
 };
 
 type SessionDiagLogOptions = {

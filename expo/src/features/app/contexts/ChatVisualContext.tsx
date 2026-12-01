@@ -1,7 +1,6 @@
-import { createContext, useContext, type MutableRefObject, type ReactNode, type SetStateAction } from "react";
-import type { Animated, ImageSourcePropType } from "react-native";
+import { createContext, useContext, type ReactNode, type SetStateAction } from "react";
+import type { ImageSourcePropType } from "react-native";
 import type { LlmUiStatus } from "../hooks/useLlmRequestStatus";
-import type { ChatBottomToast } from "../hooks/useChatBottomToast";
 import type { SttMessageMeta } from "../types/appTypes";
 import type { PixelStatusIconKey } from "../utils/statusIcons";
 import type { VisualThemeToneId } from "../theme/visualThemes";
@@ -44,8 +43,6 @@ export type ChatVisualContextValue = {
   chatThinkingLogExpanded: boolean;
   stopWaveformPlayback: () => void;
   error: string;
-  chatBottomToast: ChatBottomToast | null;
-  chatBottomToastAnimRef: MutableRefObject<Animated.Value>;
 };
 
 const ChatVisualContext = createContext<ChatVisualContextValue | null>(null);

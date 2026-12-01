@@ -623,3 +623,39 @@ describe("empty sessions", () => {
     expect(fetchMock).toHaveBeenLastCalledWith(SESSION_ID, "/workspace");
   });
 });
+
+describe("verified owner cache boundary", () => {
+  it("discards an old owner request delayed in cache IO before it can fetch or publish", async () => {
+    const seed = makeController(jest.fn().mockResolvedValue(makeResult({ messages: [row("seed", "old owner")], latestCursor: "seed" })), { cacheScope: "owner-a" });
+    await seed.fetchRunnerSessionMessagesCached(SESSION_ID);
+    await seed.flushPendingWrites();
+    const fs = require("expo-file-system/legacy");
+    const originalRead = fs.readAsStringAsync.getMockImplementation();
+    let resume!: () => void;
+    fs.readAsStringAsync.mockImplementationOnce(async (path: string) => {
+      await new Promise<void>((resolve) => { resume = resolve; });
+      return originalRead(path);
+    });
+    let current = true;
+    const oldFetch = jest.fn(); const cached = jest.fn();
+    const oldController = makeController(oldFetch, { cacheScope: "owner-a", isCurrent: () => current });
+    const request = oldController.fetchRunnerSessionMessagesCached(SESSION_ID, undefined, { onCached: cached });
+    while (!resume) await Promise.resolve();
+    current = false; resume();
+    await expect(request).rejects.toMatchObject({ code: "stale_cache_scope" });
+    expect(oldFetch).not.toHaveBeenCalled(); expect(cached).not.toHaveBeenCalled();
+    const nextFetch = jest.fn().mockResolvedValue(makeResult({ messages: [row("new", "new owner")], latestCursor: "new" }));
+    const next = makeController(nextFetch, { cacheScope: "owner-b" });
+    await next.fetchRunnerSessionMessagesCached(SESSION_ID); await next.flushPendingWrites();
+    expect(mockFiles.get(`${CACHE_DIR}owner-a/${SESSION_ID}.jsonl`)).not.toContain("new owner");
+    expect(mockFiles.get(`${CACHE_DIR}owner-b/${SESSION_ID}.jsonl`)).toContain("new owner");
+  });
+
+  it("does not persist rows belonging to a different verified media owner", async () => {
+    const fetch = jest.fn().mockResolvedValue(makeResult({ messages: [row("image", "", { mediaIdentity: { storeId: "store-b", subjectId: "b" } })] }));
+    const controller = makeController(fetch, { cacheScope: "owner-a", mediaIdentity: { storeId: "store-a", subjectId: "a" } });
+    await expect(controller.fetchRunnerSessionMessagesCached(SESSION_ID)).rejects.toMatchObject({ code: "media_scope_mismatch" });
+    await controller.flushPendingWrites();
+    expect(mockFiles.has(`${CACHE_DIR}owner-a/${SESSION_ID}.jsonl`)).toBe(false);
+  });
+});

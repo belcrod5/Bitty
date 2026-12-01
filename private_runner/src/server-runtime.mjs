@@ -9,7 +9,7 @@ import { createBrowserControlExtension } from "./browser-control-extension.mjs";
 import { authenticateBrowserControlNativeKey, NATIVE_CONTROL_DIRECTORY } from "./browser-control-native-auth.mjs";
 import { createAppStatusSnapshot } from "./app-status-snapshot.mjs";
 import { createWidgetRefreshNotifier } from "./widget-refresh-notifier.mjs";
-import { createClientAppLogWriter } from "./client-app-log-writer.mjs";
+import { createRuntimeLogWriter, truncateRuntimeLogFiles } from "./runtime-log-writer.mjs";
 import { json } from "./http-json.mjs";
 import { withLlmSessionRollout } from "./llm-session-rollout-file.mjs";
 import http from "node:http";
@@ -26,6 +26,8 @@ import { createLlmFileExecutionTools } from "./llm-file-execution-tools.mjs";
 import { createLlmFilePatchTools } from "./llm-file-patch-tools.mjs";
 import { createLlmAcpSessionStore } from "./llm-acp-session-store.mjs";
 import { ClientStateStoreUnavailableError, createClientStateStore } from "./client-state-store.mjs";
+import { createChatMediaStore } from "./chat-media-store.mjs";
+import { createChatMediaHttpHandler } from "./chat-media-http.mjs";
 import { createLlmCliRolloutWriter } from "./llm-cli-rollout-writer.mjs";
 import { createLlmCliSessionIndex } from "./llm-cli-session-index.mjs";
 import { parseLlmSessionRelationship } from "./llm-session-metadata.mjs";
@@ -76,6 +78,7 @@ import { createOrchestratorActivity } from "./orchestrator-activity.mjs";
 import { createSkiaBoardIngest } from "./skia-board-ingest.mjs";
 import { createApprovalPushService } from "./approval-push-service.mjs";
 import { createPrivateRunnerAgentRuntime } from "./agent/agent-runtime.mjs";
+import { codexMediaItems, projectCodexMediaForLegacy } from "./codex-media.mjs";
 import { createCodexRawSessionOwnership } from "./agent/codex-raw-session-ownership.mjs";
 import {
   createTurnCompletionNotifier,
@@ -280,19 +283,19 @@ const LLM_FILE_MAX_EDIT_FILE_BYTES = Number(process.env.LLM_FILE_MAX_EDIT_FILE_B
 const LLM_FILE_ENABLE_LEGACY_WRITE_TOOLS = String(process.env.LLM_FILE_ENABLE_LEGACY_WRITE_TOOLS || "0").trim() === "1";
 const LLM_EXECUTION_SESSION_ID_MAX_CHARS = 120;
 const LLM_REQUEST_LOG_ENABLED = process.env.LLM_REQUEST_LOG_ENABLED !== "0";
-const LLM_REQUEST_LOG_MAX_FILES = Math.max(1, Number(process.env.LLM_REQUEST_LOG_MAX_FILES || 10));
 const LLM_REQUEST_LOG_DIR = path.resolve(
   WORKSPACE_ROOT,
   process.env.LLM_REQUEST_LOG_DIR || "private_runner/logs/llm_request_payloads"
 );
 const RUNNER_SESSION_STARTED_AT = new Date();
 const RUNNER_SESSION_STAMP = formatDateForFilename(RUNNER_SESSION_STARTED_AT);
-const LLM_REQUEST_LOG_PATH = path.join(LLM_REQUEST_LOG_DIR, `${RUNNER_SESSION_STAMP}.jsonl`);
+const llmRequestLogWriter = createRuntimeLogWriter({ directory: LLM_REQUEST_LOG_DIR, stamp: RUNNER_SESSION_STAMP,
+  maxFiles: process.env.LLM_REQUEST_LOG_MAX_FILES, sessionStartedAt: RUNNER_SESSION_STARTED_AT });
 const CLIENT_APP_LOG_DIR = path.resolve(
   WORKSPACE_ROOT,
   process.env.CLIENT_APP_LOG_DIR || "private_runner/logs/client_auto_logs"
 );
-const clientAppLogWriter = createClientAppLogWriter({
+const clientAppLogWriter = createRuntimeLogWriter({
   directory: CLIENT_APP_LOG_DIR, stamp: RUNNER_SESSION_STAMP, maxFiles: process.env.CLIENT_APP_LOG_MAX_FILES,
 });
 const CLIENT_APP_LOG_SESSION_DIAG_DETAIL_ENABLED = (
@@ -307,14 +310,8 @@ const CODEX_WS_PROXY_DEBUG_LOG_DIR = path.resolve(
   WORKSPACE_ROOT,
   process.env.CODEX_WS_PROXY_DEBUG_LOG_DIR || "private_runner/logs/codex_ws_proxy"
 );
-const CODEX_WS_PROXY_DEBUG_LOG_PATH = path.join(
-  CODEX_WS_PROXY_DEBUG_LOG_DIR,
-  `${RUNNER_SESSION_STAMP}.jsonl`
-);
-const CODEX_WS_PROXY_DEBUG_LOG_MAX_FILES = Math.max(
-  1,
-  Number(process.env.CODEX_WS_PROXY_DEBUG_LOG_MAX_FILES || 10)
-);
+const codexWsProxyDebugLogWriter = createRuntimeLogWriter({ directory: CODEX_WS_PROXY_DEBUG_LOG_DIR,
+  stamp: RUNNER_SESSION_STAMP, maxFiles: process.env.CODEX_WS_PROXY_DEBUG_LOG_MAX_FILES });
 const CODEX_WS_PROXY_DEBUG_BUFFER_MAX = Math.max(
   50,
   Number(process.env.CODEX_WS_PROXY_DEBUG_BUFFER_MAX || 500)
@@ -323,6 +320,7 @@ const CODEX_WS_RELAY_EVENT_MAX = Math.max(
   100,
   Number(process.env.CODEX_WS_RELAY_EVENT_MAX || 6000)
 );
+const CODEX_WS_MAX_PAYLOAD_BYTES = 100 * 1024 * 1024;
 const CODEX_WS_RELAY_IDLE_TTL_MS = Math.max(
   10000,
   Number(process.env.CODEX_WS_RELAY_IDLE_TTL_MS || 30 * 60 * 1000)
@@ -519,7 +517,11 @@ const CLIENT_STATE_STORE_PATH = path.resolve(
   WORKSPACE_ROOT,
   process.env.CLIENT_STATE_STORE_PATH || "private_runner/logs/client_state.json"
 );
-const clientStateStore = createClientStateStore(CLIENT_STATE_STORE_PATH);
+const mediaService = createChatMediaStore({ directory: process.env.BITTY_MEDIA_DIRECTORY,
+  generatedDirectory: path.join(CODEX_HOME, "generated_images") });
+const clientStateStore = createClientStateStore(CLIENT_STATE_STORE_PATH, {
+  mediaStore: mediaService, ownerSubjectId: () => runnerLoginService.ownerSubjectId,
+});
 const SKIA_BOARD_STORE_PATH = path.resolve(
   WORKSPACE_ROOT,
   process.env.SKIA_BOARD_STORE_PATH || "private_runner/logs/skia_board_state.json"
@@ -560,10 +562,6 @@ const CLI_SESSION_INDEX_REFRESH_MIN_INTERVAL_MS = Math.max(
   500,
   Number(process.env.CLI_SESSION_INDEX_REFRESH_MIN_INTERVAL_MS || 5000)
 );
-let llmRequestLogInitPromise = null;
-let llmRequestLogWriteQueue = Promise.resolve();
-let codexWsProxyDebugLogInitPromise = null;
-let codexWsProxyDebugWriteQueue = Promise.resolve();
 const codexWsProxyDebugBuffer = [];
 let aivisSpeechBootPromise = null;
 let ttsMediaDirReadyPromise = null;
@@ -1587,6 +1585,7 @@ const orchestratorActivity = createOrchestratorActivity({ broadcast: (payload) =
   }
 }, log: RUNNER_LOG_REQUESTS ? (message) => console.log(message) : null });
 const agentRuntime = createPrivateRunnerAgentRuntime({
+  mediaService, mediaNativeStoreId: CODEX_HOME,
   claudeBinary: AGENT_CLAUDE_BINARY, ownerSubjectId: runnerLoginService.ownerSubjectId, dynamicTools: calendarConversationDynamicTools(), handleDynamicTool: dispatchCalendarTool,
   stores: {
     bindSession: bindAgentSession, getSessionBinding: getAgentSessionBinding, getSessionMode: getAgentSessionMode,
@@ -1638,6 +1637,41 @@ const agentRuntime = createPrivateRunnerAgentRuntime({
 });
 ({ service: agentService } = agentRuntime);
 const { httpHandler: agentHttpHandler, ownerSubjectId: agentOwnerSubjectId } = agentRuntime;
+const chatMediaHttpHandler = createChatMediaHttpHandler({ store: mediaService, clientStateStore, json, readJsonBody });
+async function maintainRuntimeStorage() {
+  for (const [category, writer] of [["client-app-log", clientAppLogWriter], ["llm-request-log", llmRequestLogWriter], ["codex-ws-debug", codexWsProxyDebugLogWriter]]) {
+    try { await writer.prune(); }
+    catch (error) { console.warn(`[storage-maintenance] ${category} failed`, error?.code || "log_retention_failed"); }
+  }
+  const failures = await truncateRuntimeLogFiles([
+    process.env.RUN_LOCAL_LOG_FILE || path.join(WORKSPACE_ROOT, "private_runner/logs/run-local.log"),
+    process.env.CLOUDFLARE_TUNNEL_LOG_FILE || path.join(WORKSPACE_ROOT, "private_runner/logs/cloudflared-tunnel.log"),
+    process.env.LLM_FILE_AUDIT_LOG_PATH || path.join(WORKSPACE_ROOT, "private_runner/logs/llm_tool_audit.jsonl"),
+  ]);
+  for (const code of failures) console.warn("[storage-maintenance] stdout-log failed", code);
+  try {
+    const result = await mediaService.recover({ limit: 4 });
+    if (Number(result?.failed) > 0) console.warn("[storage-maintenance] media-recovery incomplete", result.failed);
+  } catch (error) { console.warn("[storage-maintenance] media-recovery failed", error?.code || "media_recovery_failed"); }
+  try {
+    const result = await mediaService.collectGarbage({ limit: 64 });
+    if (result?.blocked) console.warn("[storage-maintenance] media-retention remains over budget");
+  } catch (error) { console.warn("[storage-maintenance] media-retention failed", error?.code || "media_retention_failed"); }
+  try {
+    const result = await mediaService.collectGeneratedGarbage({ limit: 64 });
+    if (result?.blocked) console.warn("[storage-maintenance] generated-retention remains over budget");
+    if (Number(result?.unsafe) > 0) console.warn("[storage-maintenance] generated-retention retained changed or unknown files", result.unsafe);
+  } catch (error) { console.warn("[storage-maintenance] generated-retention failed", error?.code || "generated_retention_failed"); }
+}
+if (!RUNNER_SKIP_SERVER_START) {
+  let maintenance;
+  const runMaintenance = () => {
+    if (!maintenance) maintenance = maintainRuntimeStorage().catch(() => console.warn("[storage-maintenance] failed"))
+      .finally(() => { maintenance = null; });
+  };
+  runMaintenance();
+  setInterval(runMaintenance, 60_000).unref();
+}
 const appControlService = createAppControlService({
   sendEnvelope: sendRunnerWsEnvelope,
   validateTarget: async (target, context) => {
@@ -4208,81 +4242,13 @@ function extractYouTubeVideoIdsFromToolResult(toolName, normalizedArgs, output) 
   return out;
 }
 
-async function pruneOldJsonlFiles(logDir, keepCount, preservePath = "") {
-  if (!logDir) return;
-  const resolvedPreservePath = preservePath ? path.resolve(preservePath) : "";
-  const maxKeepCount = Math.max(0, Math.floor(Number(keepCount || 0)));
-  let entries = [];
-  try {
-    entries = await fs.readdir(logDir, { withFileTypes: true });
-  } catch {
-    return;
-  }
-  const files = [];
-  for (const entry of entries) {
-    if (!entry.isFile()) continue;
-    if (!entry.name.endsWith(".jsonl")) continue;
-    const absPath = path.join(logDir, entry.name);
-    try {
-      const stat = await fs.stat(absPath);
-      files.push({
-        absPath,
-        mtimeMs: Number(stat.mtimeMs || 0),
-        name: entry.name,
-      });
-    } catch {}
-  }
-  files.sort((a, b) => {
-    if (b.mtimeMs !== a.mtimeMs) return b.mtimeMs - a.mtimeMs;
-    return b.name.localeCompare(a.name);
-  });
-  const stale = files.slice(maxKeepCount);
-  for (const item of stale) {
-    if (resolvedPreservePath && item.absPath === resolvedPreservePath) continue;
-    try {
-      await fs.unlink(item.absPath);
-    } catch {}
-  }
-}
-
-async function ensureLlmRequestLogInitialized() {
+async function appendLlmRequestLog(entry) {
   if (!LLM_REQUEST_LOG_ENABLED) return;
-  if (!llmRequestLogInitPromise) {
-    llmRequestLogInitPromise = (async () => {
-      await fs.mkdir(LLM_REQUEST_LOG_DIR, { recursive: true });
-      await pruneOldJsonlFiles(LLM_REQUEST_LOG_DIR, LLM_REQUEST_LOG_MAX_FILES - 1, LLM_REQUEST_LOG_PATH);
-      const sessionEntry = {
-        type: "session_started",
-        timestamp: RUNNER_SESSION_STARTED_AT.toISOString(),
-        startedAt: RUNNER_SESSION_STARTED_AT.toISOString(),
-        sessionFile: path.basename(LLM_REQUEST_LOG_PATH),
-        pid: process.pid,
-      };
-      await fs.appendFile(LLM_REQUEST_LOG_PATH, `${JSON.stringify(sessionEntry)}\n`, "utf8");
-    })().catch((err) => {
-      llmRequestLogInitPromise = null;
-      throw err;
-    });
-  }
-  return llmRequestLogInitPromise;
-}
-
-function appendLlmRequestLog(entry) {
-  if (!LLM_REQUEST_LOG_ENABLED) return Promise.resolve();
   const payload = entry && typeof entry === "object" ? entry : { message: String(entry || "") };
-  llmRequestLogWriteQueue = llmRequestLogWriteQueue
-    .then(async () => {
-      await ensureLlmRequestLogInitialized();
-      await fs.appendFile(
-        LLM_REQUEST_LOG_PATH,
-        `${JSON.stringify({ timestamp: new Date().toISOString(), ...payload })}\n`,
-        "utf8"
-      );
-    })
-    .catch((err) => {
-      console.error("[llm-request-log] failed", err);
-    });
-  return llmRequestLogWriteQueue;
+  try {
+    const { droppedLines } = await llmRequestLogWriter.append([JSON.stringify({ timestamp: new Date().toISOString(), ...payload })]);
+    if (droppedLines) console.warn("[llm-request-log] dropped oversized line");
+  } catch (error) { console.error("[llm-request-log] failed", error.code || "log_write_failed"); }
 }
 
 function truncateClientLogString(raw, max = CLIENT_APP_LOG_MAX_STRING_CHARS) {
@@ -4417,24 +4383,7 @@ async function appendClientAppLogs(entry) {
   }
 }
 
-async function ensureCodexWsProxyDebugLogInitialized() {
-  if (!codexWsProxyDebugLogInitPromise) {
-    codexWsProxyDebugLogInitPromise = (async () => {
-      await fs.mkdir(CODEX_WS_PROXY_DEBUG_LOG_DIR, { recursive: true });
-      await pruneOldJsonlFiles(
-        CODEX_WS_PROXY_DEBUG_LOG_DIR,
-        CODEX_WS_PROXY_DEBUG_LOG_MAX_FILES - 1,
-        CODEX_WS_PROXY_DEBUG_LOG_PATH
-      );
-    })().catch((err) => {
-      codexWsProxyDebugLogInitPromise = null;
-      throw err;
-    });
-  }
-  return codexWsProxyDebugLogInitPromise;
-}
-
-function appendCodexWsProxyDebug(event, payload = {}) {
+async function appendCodexWsProxyDebug(event, payload = {}) {
   const entry = {
     timestamp: new Date().toISOString(),
     event: truncateClientLogString(event || "unknown", 80),
@@ -4444,15 +4393,10 @@ function appendCodexWsProxyDebug(event, payload = {}) {
   if (codexWsProxyDebugBuffer.length > CODEX_WS_PROXY_DEBUG_BUFFER_MAX) {
     codexWsProxyDebugBuffer.splice(0, codexWsProxyDebugBuffer.length - CODEX_WS_PROXY_DEBUG_BUFFER_MAX);
   }
-  codexWsProxyDebugWriteQueue = codexWsProxyDebugWriteQueue
-    .then(async () => {
-      await ensureCodexWsProxyDebugLogInitialized();
-      await fs.appendFile(CODEX_WS_PROXY_DEBUG_LOG_PATH, `${JSON.stringify(entry)}\n`, "utf8");
-    })
-    .catch((err) => {
-      console.error("[codex-ws-debug] failed", err);
-    });
-  return codexWsProxyDebugWriteQueue;
+  try {
+    const { droppedLines } = await codexWsProxyDebugLogWriter.append([JSON.stringify(entry)]);
+    if (droppedLines) console.warn("[codex-ws-debug] dropped oversized line");
+  } catch (error) { console.error("[codex-ws-debug] failed", error.code || "log_write_failed"); }
 }
 
 function listCodexWsProxyDebug(limitRaw) {
@@ -6021,7 +5965,7 @@ const handleRunnerRequest = async (req, res) => {
     return json(res, 200, {
       ok: true,
       events: listCodexWsProxyDebug(limit),
-      logPath: path.relative(WORKSPACE_ROOT, CODEX_WS_PROXY_DEBUG_LOG_PATH),
+      logPath: path.relative(WORKSPACE_ROOT, codexWsProxyDebugLogWriter.path),
       bufferSize: codexWsProxyDebugBuffer.length,
     });
   }
@@ -6356,8 +6300,8 @@ const handleRunnerRequest = async (req, res) => {
       }
       return json(res, 200, patch ? { ok: true, patch } : { ok: true, snapshot }, headers);
     } catch (error) {
-      return json(res, error instanceof ClientStateStoreUnavailableError ? 503 : 400, {
-        error: "client_state_unavailable",
+      return json(res, error instanceof ClientStateStoreUnavailableError ? 503 : error.status || 400, {
+        error: error.code || "client_state_unavailable",
         message: errorMessage(error),
       });
     }
@@ -6455,6 +6399,7 @@ const handleRunnerRequest = async (req, res) => {
   }
 
   if (await appControlHttpHandler(req, res, reqUrl, pathname)) return;
+  if (await chatMediaHttpHandler(req, res, reqUrl, pathname)) return;
   if (await agentHttpHandler(req, res, reqUrl, pathname)) return;
 
   if (req.method === "GET" && (pathname === "/directories" || pathname === "/computer")) {
@@ -8359,117 +8304,6 @@ function pickFirstNonEmptyString(...values) {
   return "";
 }
 
-function extractImageGenerationCompactSummary(item) {
-  const readImageUrl = (candidate) => {
-    if (typeof candidate === "string") {
-      const trimmed = candidate.trim();
-      return trimmed || "";
-    }
-    if (!candidate || typeof candidate !== "object") return "";
-    return pickFirstNonEmptyString(
-      candidate.url,
-      candidate.imageUrl,
-      candidate.image_url,
-      candidate.uri,
-      candidate.src
-    );
-  };
-  const readImageCollection = (candidate) => {
-    if (!Array.isArray(candidate)) return { count: 0, coverImageUrl: "" };
-    const count = candidate.length;
-    let coverImageUrl = "";
-    for (const entry of candidate) {
-      const next = readImageUrl(entry);
-      if (next) {
-        coverImageUrl = next;
-        break;
-      }
-    }
-    return { count, coverImageUrl };
-  };
-  const candidates = [
-    item.images,
-    item.imageUrls,
-    item.results,
-    item.generatedImages,
-    item.output?.images,
-    item.output?.results,
-    item.payload?.images,
-    item.payload?.results,
-  ];
-  for (const candidate of candidates) {
-    const summary = readImageCollection(candidate);
-    if (summary.count > 0) return summary;
-  }
-  const directUrl = pickFirstNonEmptyString(
-    item.coverImageUrl,
-    item.thumbnailUrl,
-    item.previewUrl,
-    item.imageUrl,
-    item.image_url
-  );
-  if (directUrl) {
-    return { count: 1, coverImageUrl: directUrl };
-  }
-  return { count: 0, coverImageUrl: "" };
-}
-
-function compactImageGenerationItemForResume(item) {
-  if (!item || typeof item !== "object" || Array.isArray(item)) return item;
-  const summary = extractImageGenerationCompactSummary(item);
-  const compact = {
-    id: pickFirstNonEmptyString(item.id),
-    type: "imageGeneration",
-    status: pickFirstNonEmptyString(item.status, item.state, item.phase),
-    createdAt: pickFirstNonEmptyString(item.createdAt),
-    startedAt: pickFirstNonEmptyString(item.startedAt),
-    completedAt: pickFirstNonEmptyString(item.completedAt),
-    updatedAt: pickFirstNonEmptyString(item.updatedAt),
-    error: item.error && typeof item.error === "object"
-      ? {
-          message: pickFirstNonEmptyString(item.error.message),
-          code: pickFirstNonEmptyString(item.error.code),
-        }
-      : undefined,
-    summary: {
-      count: Number.isFinite(Number(summary.count)) ? Number(summary.count) : 0,
-      coverImageUrl: summary.coverImageUrl || undefined,
-    },
-  };
-  if (!compact.id) delete compact.id;
-  if (!compact.status) delete compact.status;
-  if (!compact.createdAt) delete compact.createdAt;
-  if (!compact.startedAt) delete compact.startedAt;
-  if (!compact.completedAt) delete compact.completedAt;
-  if (!compact.updatedAt) delete compact.updatedAt;
-  if (!compact.error?.message && !compact.error?.code) delete compact.error;
-  if (!compact.summary.count && !compact.summary.coverImageUrl) delete compact.summary;
-  return compact;
-}
-
-function sanitizeRunnerResumePayload(payload, responseRpcMethod) {
-  if (String(responseRpcMethod || "").trim() !== "thread/resume") return payload;
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return payload;
-  const result = payload.result;
-  if (!result || typeof result !== "object" || Array.isArray(result)) return payload;
-  const thread = result.thread;
-  if (!thread || typeof thread !== "object" || Array.isArray(thread)) return payload;
-  const turns = Array.isArray(thread.turns) ? thread.turns : [];
-  if (turns.length === 0) return payload;
-  for (const turn of turns) {
-    if (!turn || typeof turn !== "object" || Array.isArray(turn)) continue;
-    const items = Array.isArray(turn.items) ? turn.items : [];
-    if (items.length === 0) continue;
-    for (let i = 0; i < items.length; i += 1) {
-      const item = items[i];
-      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-      if (String(item.type || "").trim() !== "imageGeneration") continue;
-      items[i] = compactImageGenerationItemForResume(item);
-    }
-  }
-  return payload;
-}
-
 function sendCodexRelayControl(relay, ws, payload) {
   if (!isCodexRelayEnvelopeClient(ws)) {
     return sendRelayControl(ws, payload);
@@ -8594,8 +8428,7 @@ function sendCodexRelayRpcToClient(relay, ws, text, seq, options = {}) {
   const responseRpcMethod = String(options.responseRpcMethod || "").trim();
   const operationId = String(options.operationId || relay.runnerWsLlmOperationId || "").trim();
   const sessionId = String(options.sessionId || relay.runnerWsLlmSessionId || "").trim();
-  const parsedPayload = parseCodexRelayJsonPayload(text);
-  const envelopePayload = sanitizeRunnerResumePayload(parsedPayload, responseRpcMethod);
+  const envelopePayload = parseCodexRelayJsonPayload(text);
   return sendRunnerWsEnvelope(ws, {
     channel: "llm",
     op: "rpc",
@@ -8627,7 +8460,7 @@ const {
   handleClientTurnLifecycle: handleCalendarClientTurnLifecycle,
 } = calendarRelayService;
 
-function parseCodexRpcMeta(rawData, isBinary) {
+function parseCodexRpcMeta(rawData, isBinary, parsedPayload) {
   if (isBinary) return null;
   try {
     const pickFirstString = (...values) => {
@@ -8701,11 +8534,8 @@ function parseCodexRpcMeta(rawData, isBinary) {
         return "";
       }
     };
-    const text = Buffer.isBuffer(rawData)
-      ? rawData.toString("utf8")
-      : String(rawData ?? "");
-    if (!text || text.length > 200000) return null;
-    const payload = JSON.parse(text);
+    const payload = parsedPayload || parseCodexRpcObject(rawData, isBinary);
+    if (!payload) return null;
     const method = typeof payload?.method === "string" ? payload.method : "";
     const id = (typeof payload?.id === "number" && Number.isFinite(payload.id)) || typeof payload?.id === "string"
       ? payload.id
@@ -9337,8 +9167,19 @@ function handleCodexRelayUpstreamMessage(relay, data, isBinary, params = {}) {
   const remote = String(params.remote || relay.remote || "unknown");
   const endpoint = String(params.endpoint || relay.endpoint || RUNNER_WS_PATH);
   relay.updatedAtMs = codexRelayNowMs();
-  const meta = parseCodexRpcMeta(data, isBinary);
-  const rpcPayload = parseCodexRpcObject(data, isBinary);
+  // A 25 MiB image expands to about 34 MiB in native JSON. Parse that bounded
+  // frame once before metadata, replay, or client delivery; an unparsed frame
+  // must never bypass the media projection.
+  const frameBytes = Buffer.isBuffer(data) ? data.length : Buffer.byteLength(String(data || ""));
+  const nativePayload = !isBinary && frameBytes <= CODEX_WS_MAX_PAYLOAD_BYTES
+    ? parseCodexRpcObject(data, false, CODEX_WS_MAX_PAYLOAD_BYTES) : null;
+  if (!nativePayload) {
+    void appendCodexWsProxyDebug("upstream_frame_omitted", { relayId: relay.relayId, frameBytes, isBinary: Boolean(isBinary) });
+    relay.upstreamWs?.close(frameBytes > CODEX_WS_MAX_PAYLOAD_BYTES ? 1009 : 1002, "Invalid Codex JSON-RPC frame");
+    return;
+  }
+  const meta = parseCodexRpcMeta(null, false, nativePayload);
+  let rpcPayload = nativePayload;
   if (rpcPayload?.method) void observeRawSessionChildren(rpcPayload.method, rpcPayload.params).catch(() => {});
   if (relay.usageAccount && rpcPayload?.method) observeCodexUsageNotification(relay.usageAccount, rpcPayload.method, rpcPayload.params);
   if (meta?.method === "account/chatgptAuthTokens/refresh" && meta.id !== null) {
@@ -9371,6 +9212,17 @@ function handleCodexRelayUpstreamMessage(relay, data, isBinary, params = {}) {
     });
     return;
   }
+  for (const item of codexMediaItems(nativePayload).slice(-8)) {
+    if (["in_progress", "inProgress", "running"].includes(item.status)) continue;
+    void agentRuntime.media?.importItem(item, {
+      sessionId: nativePayload?.params?.threadId || nativePayload?.result?.thread?.id || relay.threadId,
+      turnId: item.mediaTurnId || nativePayload?.params?.turnId || relay.currentTurnId || "",
+      cwd: relay.threadCwd || "",
+    }).catch(() => console.warn("[codex-media] Generated image could not be retained"));
+  }
+  rpcPayload = projectCodexMediaForLegacy(nativePayload);
+  if (nativePayload && !rpcPayload) return;
+  if (rpcPayload) data = JSON.stringify(rpcPayload);
   if (handleCalendarUpstreamToolCall(relay, rpcPayload, data)) return;
   // The legacy relay has no question UI. Settle in the Runner instead of leaving Codex waiting.
   if (rpcPayload?.method === "item/tool/requestUserInput" &&
@@ -9861,6 +9713,7 @@ function createCodexRelayWithUpstream(params = {}) {
   ensureCodexRelayCapacity();
   const upstreamWs = new WebSocket(upstreamUrl, protocols, {
     headers: upstreamHeaders,
+    maxPayload: CODEX_WS_MAX_PAYLOAD_BYTES,
   });
   const relay = createCodexRelayContext({
     endpoint,
@@ -10181,9 +10034,9 @@ async function initializeLlmFileRuntime() {
 async function initializeLlmRequestLogRuntime() {
   if (!LLM_REQUEST_LOG_ENABLED) return;
   try {
-    await ensureLlmRequestLogInitialized();
+    await llmRequestLogWriter.initialize();
     console.log(
-      `[llm-request-log] session=${path.relative(WORKSPACE_ROOT, LLM_REQUEST_LOG_PATH)} maxFiles=${LLM_REQUEST_LOG_MAX_FILES}`
+      `[llm-request-log] session=${path.relative(WORKSPACE_ROOT, llmRequestLogWriter.path)} maxFiles=${llmRequestLogWriter.maxFiles}`
     );
   } catch (err) {
     console.warn(
@@ -10255,9 +10108,9 @@ async function initializeTtsMediaRuntime() {
 
 async function initializeCodexWsDebugRuntime() {
   try {
-    await ensureCodexWsProxyDebugLogInitialized();
+    await codexWsProxyDebugLogWriter.initialize();
     console.log(
-      `[codex-ws-debug] file=${path.relative(WORKSPACE_ROOT, CODEX_WS_PROXY_DEBUG_LOG_PATH)} bufferMax=${CODEX_WS_PROXY_DEBUG_BUFFER_MAX} maxFiles=${CODEX_WS_PROXY_DEBUG_LOG_MAX_FILES}`
+      `[codex-ws-debug] file=${path.relative(WORKSPACE_ROOT, codexWsProxyDebugLogWriter.path)} bufferMax=${CODEX_WS_PROXY_DEBUG_BUFFER_MAX} maxFiles=${codexWsProxyDebugLogWriter.maxFiles}`
     );
   } catch (err) {
     console.warn(
@@ -10394,6 +10247,8 @@ if (!RUNNER_SKIP_SERVER_START) {
 }
 
 export const __TESTING__ = {
+  maintainRuntimeStorage, mediaService, clientAppLogWriter, llmRequestLogWriter, codexWsProxyDebugLogWriter,
+  appendLlmRequestLog, appendCodexWsProxyDebug,
   server,
   macosSttLog,
   HOST,

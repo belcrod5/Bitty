@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isValidUserInputResponse } from "./codex-user-input.mjs";
 import { createCodexSessionChildrenObserver } from "./codex-session-children.mjs";
+import { codexMediaItems } from "./codex-media.mjs";
 
 export const APP_CONTROL_UNAVAILABLE_INSTRUCTION = "No app control context is available for this turn. Never reuse references from earlier turns.";
 
@@ -291,6 +292,7 @@ export function createCodexBackend({
   resolveNativeActiveSession = () => null,
   onActiveSessionsChanged,
   onSessionChildrenChanged,
+  media,
 } = {}) {
   if (typeof createClient !== "function") throw new TypeError("createClient is required");
   if (typeof resolveSessionCwd !== "function") throw new TypeError("resolveSessionCwd is required");
@@ -401,7 +403,7 @@ export function createCodexBackend({
     return { ...session, isActive: true };
   });
 
-  async function startTurn({ runId, sessionRef, cwd, input, model, effort, serviceTier, policyProfileId, signal, resolveSession, emit, trustedInstructions = "" }) {
+  async function startTurn({ runId, sessionRef, cwd, input, model, effort, serviceTier, policyProfileId, signal, resolveSession, emit, onUserItem, onNativeTurnStarted, trustedInstructions = "" }) {
     if (signal?.aborted) {
       const error = new Error("Codex turn was interrupted before start");
       error.nativeActivity = "not_started";
@@ -423,6 +425,8 @@ export function createCodexBackend({
       outputTokenBaseline: undefined,
       hasMeasuredOutputTokens: false,
       hasCurrentTurnItem: false,
+      pendingMedia: [],
+      completingMedia: new Set(),
     };
     let identityReadyResolve;
     const identityReady = new Promise((resolve) => { identityReadyResolve = resolve; });
@@ -499,6 +503,11 @@ export function createCodexBackend({
         return;
       }
       if (method === "turn/completed" || method === "turn/interrupted") {
+        for (const item of params?.turn?.items || []) {
+          if (media && codexMediaItems({ params: { item } }).length && !state.completingMedia.has(item.id)) {
+            applyNotification("item/completed", { threadId: state.threadId, turnId: state.turnId, item });
+          }
+        }
         state.terminalNotification = { method, params };
         return;
       }
@@ -527,6 +536,10 @@ export function createCodexBackend({
       if (method === "item/completed") {
         const nativeItemType = String(params?.item?.type || "");
         const itemId = codexItemId(params, `${state.turnId}:${nativeItemType || "item"}`);
+        if (nativeItemType === "userMessage" && onUserItem) {
+          state.pendingMedia.push(Promise.resolve().then(() => onUserItem(params.item))
+            .catch((error) => { state.mediaError = error; }));
+        }
         if (nativeItemType === "commandExecution") {
           const command = codexCommandText(params.item) || String(state.commandByToolCallId.get(itemId) || "");
           emitToolStarted(itemId, command);
@@ -540,6 +553,20 @@ export function createCodexBackend({
         }
         const itemType = nativeItemType === "agentMessage" ? "assistant" : (nativeItemType || "item");
         emitItemStarted(itemId, itemType);
+        if (media && codexMediaItems({ params }).length) {
+          if (state.completingMedia.has(itemId)) return;
+          state.completingMedia.add(itemId);
+          const saved = media.importItem(params.item, { sessionId: state.threadId, turnId: state.turnId, cwd })
+            .then(({ images, ...snapshot }) => emit("item.completed", {
+              itemId, itemType, snapshotRevision: 1, content: images, ...snapshot,
+            }))
+            .catch(() => emit("item.completed", {
+              itemId, itemType, snapshotRevision: 1,
+              content: [{ type: "text", text: "画像を保存できませんでした。" }],
+            }));
+          state.pendingMedia.push(saved);
+          return;
+        }
         const text = nativeItemType === "agentMessage"
           ? extractCodexAgentMessageText(params.item)
           : "";
@@ -677,6 +704,7 @@ export function createCodexBackend({
       });
       state.threadId = started.threadId;
       if (!resumesExistingThread) state.outputTokenBaseline = 0;
+      await onNativeTurnStarted?.(started);
       state.turnId = started.turnId;
       identityReadyResolve();
       completion?.expect?.({ threadId: state.threadId, turnId: state.turnId });
@@ -694,7 +722,12 @@ export function createCodexBackend({
         }, 5000).catch(() => {});
       }
       await (completion?.promise || completion);
+      await Promise.all(state.pendingMedia);
       const terminal = state.terminalNotification;
+      if (state.mediaError) {
+        if (terminal) state.mediaError.nativeActivity = "stopped";
+        throw state.mediaError;
+      }
       const status = codexTurnStatus(terminal?.params);
       // context length表示の更新源。raw経路のturn/completed usage抽出と同じ情報を
       // neutralイベントとしても届ける。
@@ -720,6 +753,7 @@ export function createCodexBackend({
       throw error;
     } finally {
       identityReadyResolve();
+      await Promise.allSettled(state.pendingMedia);
       for (const action of state.actionById.values()) {
         if (action.kind === "user_input") {
           action.finish({ answers: {} }, "cancelled");
@@ -855,6 +889,7 @@ export function createCodexBackend({
           operations: { compact: true, schedule: true },
           event: { nativePayload: false },
           tool: { dynamic: Boolean(dynamicTools) },
+          ...(media ? { mediaReferences: { version: 1, input: true, output: true } } : {}),
         },
       };
     }),

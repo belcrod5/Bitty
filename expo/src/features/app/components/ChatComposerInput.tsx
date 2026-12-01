@@ -1,3 +1,4 @@
+import { useComposerImagePaste, type PastedImage } from "../hooks/useComposerImagePaste";
 import { useEffect, useRef, type RefObject } from "react";
 import { Ionicons } from "@expo/vector-icons";
 import {
@@ -15,6 +16,9 @@ import { useVisualTheme } from "../theme/VisualThemeContext";
 export const MACOS_CHAT_SUBMIT_KEY_EVENTS = [{ key: "Enter", metaKey: true }];
 
 type ChatComposerInputProps = {
+  pasteScope?: string;
+  onImagePaste?: (image: PastedImage) => void;
+  onImagePasteError?: (message: string) => void;
   inputRef: RefObject<TextInput | null>;
   value: string;
   showFullscreenButton: boolean;
@@ -28,6 +32,7 @@ type ChatComposerInputProps = {
 };
 
 export function ChatComposerInput({
+  pasteScope, onImagePaste, onImagePasteError,
   inputRef,
   value,
   showFullscreenButton,
@@ -39,6 +44,7 @@ export function ChatComposerInput({
   onOpenFullscreen,
   editable = true,
 }: ChatComposerInputProps) {
+  const pasteProps = useComposerImagePaste(onImagePaste, onImagePasteError, pasteScope);
   const styles = useAppStyles();
   const { theme } = useVisualTheme();
   const latestValueRef = useRef(value);
@@ -86,6 +92,7 @@ export function ChatComposerInput({
   return (
     <View style={styles.chatComposerInputArea}>
       <TextInput
+        {...pasteProps}
         testID="chat-composer-input"
         ref={inputRef}
         style={[
