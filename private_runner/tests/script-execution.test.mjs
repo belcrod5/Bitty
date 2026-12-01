@@ -87,14 +87,39 @@ test("rejects a symlink inside the selected directory that targets an outside sc
 });
 
 
+test("script snapshots report the exact program, arguments and directory used to spawn nested scripts", async () => {
+  await withTempDir(async (root) => {
+    const nestedDir = path.join(root, "nested");
+    const scriptPath = path.join(nestedDir, "with spaces.sh");
+    await mkdir(nestedDir);
+    await writeFile(scriptPath, "pwd\n");
+    const job = await __TESTING__.startWorkspaceShellScript(scriptPath, { allowExternal: true });
+    assert.equal(job.command, "bash");
+    assert.deepEqual(job.args, [await realpath(scriptPath)]);
+    assert.equal(job.cwd, await realpath(nestedDir));
+    let ended;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      ended = __TESTING__.listWorkspaceShellScriptJobs().find((item) => item.jobId === job.jobId);
+      if (ended.status !== "running") break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(ended.status, "completed");
+    assert.equal(ended.stdout.trim(), job.cwd);
+    assert.deepEqual(ended.args, job.args);
+  });
+});
+
+
 test("script lifecycle reports nonzero and signal exits once without exposing script output", async () => {
   await withTempDir(async (root) => {
-    for (const [name, script, expected] of [["success", "exit 0", 0], ["failure", "echo private-data >&2; exit 7", 7], ["signal", "kill -TERM $$", -1]]) {
+    for (const [name, script, expected] of [["success", "exit 0", 0], ["failure", "echo build-step; echo private-data >&2; exit 7", 7], ["signal", "kill -TERM $$", -1]]) {
       const scriptPath = path.join(root, `${name}.sh`);
       await writeFile(scriptPath, `${script}\n`);
       const failures = [];
       const settled = [];
       const job = await __TESTING__.startWorkspaceShellScript(scriptPath, { allowExternal: true, allowedRoot: root, onFailed: (error) => failures.push(error), onSettled: () => settled.push(failures.length) });
+      assert.equal(job.exitCode, null, "a running script has no exit code");
+      assert.ok(job.startedAtMs > 0);
       let ended;
       for (let attempt = 0; attempt < 100; attempt++) {
         ended = __TESTING__.listWorkspaceShellScriptJobs().find((item) => item.jobId === job.jobId);
@@ -102,6 +127,13 @@ test("script lifecycle reports nonzero and signal exits once without exposing sc
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       assert.equal(ended.exitCode, expected);
+      assert.ok(ended.finishedAtMs >= ended.startedAtMs);
+      assert.equal(ended.durationMs, ended.finishedAtMs - ended.startedAtMs);
+      if (name === "failure") {
+        assert.equal(ended.stdout, "build-step\n");
+        assert.equal(ended.stderr, "private-data\n");
+      }
+      if (name === "signal") assert.equal(ended.signal, "SIGTERM");
       assert.equal(failures.length, expected === 0 ? 0 : 1);
       assert.deepEqual(settled, [failures.length]);
       if (failures.length) {

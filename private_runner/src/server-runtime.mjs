@@ -3377,8 +3377,8 @@ function toScriptJobSnapshot(job) {
   return {
     jobId: String(job?.jobId || ""),
     path: String(job?.path || ""),
-    command: "bash",
-    args: [String(job?.path || "")],
+    command: job.command,
+    args: [...job.args],
     cwd: String(job?.cwd || "."),
     pid: Number(job?.pid || 0),
     status: formatScriptJobStatus(job),
@@ -3388,7 +3388,7 @@ function toScriptJobSnapshot(job) {
     finishedAtMs: finishedAtMs > 0 ? finishedAtMs : 0,
     finishedAt: finishedAtMs > 0 ? new Date(finishedAtMs).toISOString() : "",
     durationMs,
-    exitCode: Number.isFinite(Number(job?.exitCode)) ? Number(job.exitCode) : null,
+    exitCode: Number.isInteger(job?.exitCode) ? job.exitCode : null,
     timedOut: Boolean(job?.timedOut),
     signal: String(job?.signal || ""),
     killRequested: Boolean(job?.killRequestedAtMs),
@@ -3442,7 +3442,9 @@ async function startWorkspaceShellScript(rawPath, opts = {}) {
   const job = {
     jobId,
     path: target.resolved.relativePath,
-    cwd: toUnixPath(path.relative(target.workspaceReal, target.cwdAbs)) || ".",
+    command: "bash",
+    args: [target.resolved.realPath],
+    cwd: target.cwdAbs,
     timeoutMs: target.timeoutMs,
     status: "running",
     startedAtMs,
@@ -3466,8 +3468,8 @@ async function startWorkspaceShellScript(rawPath, opts = {}) {
   trimStoredScriptJobs();
 
   try {
-    const child = spawn("bash", [target.resolved.realPath], {
-      cwd: target.cwdAbs,
+    const child = spawn(job.command, job.args, {
+      cwd: job.cwd,
       env: process.env,
       stdio: ["ignore", "pipe", "pipe"],
     });

@@ -43,6 +43,10 @@ jobs:
         working-directory: expo
         run: npx jest --runInBand --silent src/features/app/hooks/useBrowserControl.test.tsx src/features/app/components/BrowserControlCard.test.tsx src/features/app/utils/browserControlTimeline.test.ts src/features/app/hooks/useChatScrollNavigation.test.tsx src/features/app/screens/ChatScreen.autoRecordingPanel.test.tsx src/features/appControl/voiceControl.test.ts src/features/appControl/useChatControlSurface.test.tsx src/features/appControl/useControlledStreamingStt.test.tsx src/features/app/components/PopupChatOverlay.test.tsx src/features/app/screens/VoiceConversationScreen.test.tsx
 
+      - name: Test file explorer and execution history
+        working-directory: expo
+        run: npx jest --runInBand --silent src/features/app/components/GitDiffRunningJobsSection.test.tsx src/features/app/components/GitDiffPanel.test.tsx src/features/app/components/RunnerFileExplorer.test.tsx src/features/app/utils/runnerFileContextMenu.test.ts src/features/app/styles.test.ts
+
       - name: Install private runner dependencies
         working-directory: private_runner
         run: npm ci

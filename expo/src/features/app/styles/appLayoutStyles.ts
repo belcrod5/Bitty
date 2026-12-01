@@ -643,55 +643,6 @@ export function createAppLayoutStyles(theme: VisualTheme) {
     fontSize: theme.typography.small.fontSize,
     color: theme.colors.textSecondary,
   },
-  gitDiffRunningJobList: {
-    gap: 8,
-  },
-  gitDiffRunningJobRow: {
-    borderWidth: theme.borders.thin,
-    borderColor: theme.colors.borderMuted,
-    borderRadius: 8,
-    backgroundColor: theme.colors.surfaceRaised,
-    paddingHorizontal: 8,
-    paddingVertical: 7,
-    gap: 3,
-  },
-  gitDiffRunningJobRowHead: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 8,
-  },
-  gitDiffRunningJobPath: {
-    flex: 1,
-    fontSize: theme.typography.small.fontSize,
-    fontWeight: "700",
-    color: theme.colors.textStrong,
-  },
-  gitDiffRunningJobStatus: {
-    fontSize: theme.typography.caption.fontSize,
-    fontWeight: "700",
-  },
-  gitDiffRunningJobStatusRunning: {
-    color: theme.colors.primaryAction,
-  },
-  gitDiffRunningJobStatusStopping: {
-    color: theme.colors.warningText,
-  },
-  gitDiffRunningJobStatusCompleted: {
-    color: theme.tones.success.foreground,
-  },
-  gitDiffRunningJobStatusFailed: {
-    color: theme.tones.danger.foreground,
-  },
-  gitDiffRunningJobMeta: {
-    fontSize: theme.typography.caption.fontSize,
-    color: theme.colors.textMuted,
-  },
-  gitDiffRunningJobHint: {
-    fontSize: theme.typography.micro.fontSize,
-    color: theme.colors.textMuted,
-    fontWeight: "600",
-  },
   chatScroll: {
     flex: 1,
     minHeight: 0,
