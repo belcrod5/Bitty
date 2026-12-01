@@ -584,7 +584,7 @@ export function startAgentTurnWithRawFallback(
     if ((options.input || options.draft) && (status?.capabilities?.mediaReferences?.version !== 1
       || !status.capabilities.mediaReferences.input)) throw new Error("This backend does not support managed images");
     if (!status?.readiness?.ready) {
-      if (!options.rawFallbackBackendId || backendId !== options.rawFallbackBackendId) {
+      if (options.input || options.draft || !options.rawFallbackBackendId || backendId !== options.rawFallbackBackendId) {
         throw new Error(status?.readiness?.reason || "Selected Agent Backend is unavailable");
       }
       const raw = startRaw();
