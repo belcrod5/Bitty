@@ -32,8 +32,8 @@ async function fixture(t, target = 'codex', skill = name) {
   return { home, root, source, run };
 }
 
-for (const target of ['codex', 'claude']) test(`${target} dry-run writes nothing, apply links the canonical skill, and source edits are visible without reinstalling`, async t => {
-  const f = await fixture(t, target);
+for (const target of ['codex', 'claude']) for (const skill of [name, 'bitty-browser-control', 'playwright-browser']) test(`${target} ${skill} dry-run writes nothing, apply links the canonical skill, and source edits are visible without reinstalling`, async t => {
+  const f = await fixture(t, target, skill);
   const dry = await f.run(); assert.equal(dry.code, 0);
   assert.equal(JSON.parse(dry.stdout).mode, 'dry-run');
   await assert.rejects(fs.stat(path.join(f.home, `.${target}`)), { code: 'ENOENT' });
@@ -46,7 +46,7 @@ for (const target of ['codex', 'claude']) test(`${target} dry-run writes nothing
   assert.equal(await fs.readFile(path.join(f.root, 'SKILL.md'), 'utf8'), 'updated original');
   assert.equal(JSON.parse((await f.run()).stdout).unchanged, true);
   assert.equal(JSON.parse((await f.run('--apply')).stdout).unchanged, true);
-  assert.deepEqual(await fs.readdir(path.dirname(f.root)), [name]);
+  assert.deepEqual(await fs.readdir(path.dirname(f.root)), [skill]);
   await assert.rejects(fs.stat(path.join(f.source, marker)), { code: 'ENOENT' });
 });
 
@@ -134,9 +134,10 @@ test('an existing relative link to the canonical skill is accepted without repla
   assert.notEqual((await f.run('--apply', '--adopt-reviewed', '0'.repeat(64))).code, 0);
 });
 
-test('unexpected source files and source payload symlinks are refused before installation', async t => {
-  const f = await fixture(t);
-  const secret = path.join(f.source, 'secret.txt');
+for (const skill of [name, 'bitty-browser-control', 'playwright-browser']) test(`${skill} unexpected source files and source payload symlinks are refused before installation`, async t => {
+  const f = await fixture(t, 'codex', skill);
+  const secret = path.join(f.source, skill === 'playwright-browser' ? 'scripts/bitty-browser-control.mjs' : 'secret.txt');
+  await fs.mkdir(path.dirname(secret), { recursive: true });
   await fs.writeFile(secret, 'must not be exposed');
   assert.notEqual((await f.run('--apply')).code, 0);
   await fs.unlink(secret);
