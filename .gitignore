@@ -19,6 +19,7 @@ coverage/
 debug-videos/
 
 # logs / temp / caches
+.playwright-mcp/
 *.log
 npm-debug.*
 yarn-debug.*
