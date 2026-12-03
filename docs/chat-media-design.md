@@ -315,6 +315,9 @@ draft manifest と画像保護参照の追加・削除は同じ SQLite transacti
 期限切れ処理も対象 revision と現在の期限を再照合し、更新された draft の保護を外さない。
 
 upload と remote draft の CAS 保存が確認できるまで、再送用の端末原本を保持する。
+端末の原本 journal と draft manifest は Documents 基準の画像相対 path を保存し、実 URI は現在のコンテナで解決する。
+iOS 更新前の絶対 URI は、既知のアプリコンテナ形式と所有画像 path を検証して移行する。
+移行時に本文・画像・送信状態や原本の作成時刻を消去・更新せず、破損した記録では新規添付を止めて保持する。
 両方の確認後は端末 manifest から URI を外してから原本を消し、remote の参照とサムネイルを使う。
 オフラインの端末原本は最大30日・合計256 MiB・128ファイルの記録で管理し、上限では追加を拒否する。
 期限内の原本だけが新しい upload ID で再 upload できる。期限切れの bytes を自動で復活させない。

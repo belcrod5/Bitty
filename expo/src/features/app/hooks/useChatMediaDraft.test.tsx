@@ -2,6 +2,8 @@ import { useState } from "react";
 import { NativeModules } from "react-native";
 import { act, renderHook, waitFor } from "@testing-library/react-native";
 import { useChatMediaDraft as useDraft } from "./useChatMediaDraft";
+import { createChatMediaDraftFiles } from "../utils/chatMediaDraftFiles";
+import { mediaScopeKey } from "../../agent/media";
 import type { MediaSend } from "../../agent/media";
 import type { RunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketManager";
 
@@ -15,13 +17,21 @@ let mockOperation = { status: "unknown", nativeAccepted: false };
 let mockExpired = false;
 let mockCopyFailure = false;
 let mockOperationWriteFailure = false;
+let mockDraftFiles: ReturnType<typeof createChatMediaDraftFiles>;
+jest.mock("../utils/chatMediaDraftFiles", () => {
+  const actual = jest.requireActual("../utils/chatMediaDraftFiles");
+  return Object.defineProperty({ ...actual }, "chatMediaDraftFiles", {
+    get: () => mockDraftFiles || actual.chatMediaDraftFiles,
+  });
+});
 jest.mock("expo-crypto", () => ({
   CryptoDigestAlgorithm: { SHA256: "SHA256" }, randomUUID: () => `00000000-0000-4000-8000-${String(++mockCount).padStart(12, "0")}`,
   digestStringAsync: async (_algorithm: string, text: string) => require("node:crypto").createHash("sha256").update(text).digest("hex"),
 }));
 jest.mock("expo-file-system/legacy", () => ({
+  __esModule: true,
   documentDirectory: "file:///documents/",
-  getInfoAsync: async (uri: string) => ({ exists: mockFiles.has(uri), size: (mockFiles.get(uri) || "").length }),
+  getInfoAsync: async (uri: string) => ({ exists: mockFiles.has(uri), size: (mockFiles.get(uri) || "").length, modificationTime: Date.now() / 1000 }),
   makeDirectoryAsync: async () => {},
   writeAsStringAsync: async (uri: string, text: string) => {
     if (mockOperationWriteFailure && text.includes('"operationId"')) throw new Error("write failed");
@@ -37,7 +47,7 @@ jest.mock("../utils/chatMedia", () => ({ requestChatMedia: (...args: unknown[]) 
 const identity = { storeId: "store", subjectId: "owner" };
 const descriptor = { type: "image", mediaId: "image1", mimeType: "image/png", byteSize: 11, width: 20, height: 10, status: "ready", revision: 1 };
 const manager = { getSnapshot: () => ({ generation: 1, connectionState: "ready" }) } as RunnerWebSocketManager;
-const paste = { uri: "file:///documents/chat-media-staging/paste", mimeType: "image/png" };
+const paste = { uri: "file:///documents/chat-media-staging/00000000-0000-4000-8000-111111111111", mimeType: "image/png" };
 const submissions = new Map<MediaSend, () => Promise<void>>();
 // A submit promise may outlive its editor. Model its final settlement when a
 // test ends, just as ChatScreen's finally does in the application.
@@ -55,6 +65,8 @@ afterEach(async () => {
 });
 
 beforeEach(() => {
+  jest.requireMock("expo-file-system/legacy").documentDirectory = "file:///documents/";
+  mockDraftFiles = createChatMediaDraftFiles();
   mockFiles.clear(); mockRemote.clear(); mockCount = 0; mockOperation = { status: "unknown", nativeAccepted: false }; mockExpired = false;
   mockCopyFailure = false; mockOperationWriteFailure = false;
   NativeModules.BittyComposerPaste = { releaseStagedImage: jest.fn() };
@@ -587,5 +599,101 @@ test("a late old-operation response cannot clear a newly prepared draft", async 
   await act(async () => { resolve({ status: "completed", nativeAccepted: true }); await checking; });
   expect(hook.result.current.draft.images).toHaveLength(1);
   expect(hook.result.current.draft.unknown).toBe(true); expect(next.clientOperationId).not.toBe(send.clientOperationId);
+  await hook.unmount();
+});
+
+function savedLocalDraft(scope: string) {
+  const digest = require("node:crypto").createHash("sha256").update(mediaScopeKey(identity, "codex", scope)).digest("hex");
+  const relative = `chat-media-drafts/${digest}/00000000-0000-4000-8000-222222222222`;
+  const previous = "file:///var/mobile/Containers/Data/Application/11111111-1111-4111-8111-111111111111/Documents/";
+  const file = `file:///documents/chat-media-drafts/${digest}/draft.json`;
+  const draft = { draftId: "saved-draft", revision: 0, text: "saved caption", managed: true,
+    attachments: [{ uploadId: "saved-upload", uri: `${previous}${relative}`, mimeType: "image/png", sourceUri: undefined as string | undefined }] };
+  const created = Date.now() - 86400000;
+  mockFiles.set(file, JSON.stringify(draft));
+  mockFiles.set("file:///documents/chat-media-drafts/files.json", JSON.stringify([{ uri: `${previous}${relative}`, bytes: 11, created }]));
+  return { draft, file, relative, previous, created };
+}
+
+test("an updated app recovers the original text and image, writes stable paths and retries the same upload", async () => {
+  const saved = savedLocalDraft("legacy-container");
+  const original = `file:///documents/${saved.relative}`;
+  mockFiles.set(original, "IMAGE-BYTES");
+  const hook = await renderComposer("legacy-container");
+  expect(hook.result.current.text).toBe(saved.draft.text);
+  expect(hook.result.current.draft.images[0]).toMatchObject({ uri: original, uploadId: "saved-upload" });
+  await act(async () => hook.result.current.draft.changeText(saved.draft.text));
+  await waitFor(() => expect(JSON.parse(mockFiles.get(saved.file)!).attachments[0].uri).toBe(saved.relative));
+  expect(JSON.parse(mockFiles.get("file:///documents/chat-media-drafts/files.json")!)[0]).toEqual({
+    uri: saved.relative, bytes: 11, created: saved.created,
+  });
+  expect(mockFiles.get(original)).toBe("IMAGE-BYTES");
+  await hook.unmount(); await new Promise((resolve) => setTimeout(resolve, 0));
+  const documents = "file:///var/mobile/Containers/Data/Application/33333333-3333-4333-8333-333333333333/Documents/";
+  for (const [name, contents] of [...mockFiles]) {
+    mockFiles.set(name.replace("file:///documents/", documents), contents); mockFiles.delete(name);
+  }
+  jest.requireMock("expo-file-system/legacy").documentDirectory = documents;
+  mockDraftFiles = createChatMediaDraftFiles();
+  const reopened = await renderComposer("legacy-container");
+  expect(reopened.result.current.text).toBe(saved.draft.text);
+  expect(reopened.result.current.draft.images[0].uri).toBe(`${documents}${saved.relative}`);
+  expect(JSON.parse(mockFiles.get(`${documents}chat-media-drafts/files.json`)!)[0].created).toBe(saved.created);
+  await act(async () => { await reopened.result.current.draft.retry(); });
+  expect(mockUpload).toHaveBeenCalledWith(expect.anything(), "saved-upload", `${documents}${saved.relative}`, "image/png");
+  expect(mockRemote.get("legacy-container").text).toBe(saved.draft.text);
+  await reopened.unmount();
+});
+
+test("an interrupted copy rehydrates its old staging URI and persists that source relative to Documents", async () => {
+  const saved = savedLocalDraft("legacy-staging");
+  const stagingPath = "chat-media-staging/AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA";
+  saved.draft.attachments[0].sourceUri = `${saved.previous}${stagingPath}`;
+  mockFiles.set(saved.file, JSON.stringify(saved.draft));
+  const source = `file:///documents/${stagingPath}`;
+  mockFiles.set(source, "IMAGE-BYTES");
+  const hook = await renderComposer("legacy-staging");
+  expect(hook.result.current.draft.images[0].sourceUri).toBe(source);
+  await act(async () => hook.result.current.draft.changeText(saved.draft.text));
+  await waitFor(() => expect(JSON.parse(mockFiles.get(saved.file)!).attachments[0].sourceUri).toBe(stagingPath));
+  await act(async () => { await hook.result.current.draft.retry(); });
+  expect(mockUpload).toHaveBeenCalledWith(expect.anything(), "saved-upload", `file:///documents/${saved.relative}`, "image/png");
+  expect(NativeModules.BittyComposerPaste.releaseStagedImage).toHaveBeenCalledWith(source);
+  expect(mockFiles.has(source)).toBe(false);
+  await hook.unmount();
+});
+
+test("migration preserves an unresolved operation and cannot accidentally submit it again", async () => {
+  const saved = savedLocalDraft("legacy-operation");
+  const draft = { ...saved.draft, operationId: "saved-operation", operationRevision: 7,
+    operationText: "submitted caption", operationImages: [descriptor], operationRetryAllowed: false };
+  mockFiles.set(saved.file, JSON.stringify(draft));
+  mockFiles.set(`file:///documents/${saved.relative}`, "IMAGE-BYTES");
+  const hook = await renderComposer("legacy-operation");
+  expect(hook.result.current.draft.unknown).toBe(true);
+  await expect(hook.result.current.draft.prepare("different message")).rejects.toThrow("受付状態");
+  await act(async () => hook.result.current.draft.changeText(saved.draft.text));
+  await waitFor(() => expect(JSON.parse(mockFiles.get(saved.file)!).attachments[0].uri).toBe(saved.relative));
+  expect(JSON.parse(mockFiles.get(saved.file)!)).toMatchObject({ operationId: draft.operationId,
+    operationRevision: draft.operationRevision, operationText: draft.operationText, operationImages: draft.operationImages });
+  expect(mockUpload).not.toHaveBeenCalled();
+  await hook.unmount();
+});
+
+test.each(["traversal", "foreign scope", "duplicate original", "duplicate upload", "corrupt JSON"])("a retained %s manifest blocks image admission without replacing local state", async (invalid) => {
+  const scope = `invalid-${invalid}`;
+  const saved = savedLocalDraft(scope);
+  const draft = JSON.parse(JSON.stringify(saved.draft));
+  if (invalid === "traversal") draft.attachments[0].uri = `${saved.previous}chat-media-drafts/../outside`;
+  if (invalid === "foreign scope") draft.attachments[0].uri = `${saved.previous}chat-media-drafts/${"f".repeat(64)}/00000000-0000-4000-8000-222222222222`;
+  if (invalid === "duplicate original") draft.attachments.push({ ...draft.attachments[0], uploadId: "another-upload", uri: saved.relative });
+  if (invalid === "duplicate upload") draft.attachments.push({ ...draft.attachments[0], uri: saved.relative.replace("222222222222", "333333333333") });
+  const serialized = invalid === "corrupt JSON" ? "incomplete JSON" : JSON.stringify(draft);
+  mockFiles.set(saved.file, serialized);
+  const hook = await renderHook(() => useChatMediaDraft({ runnerUrl: "https://runner", runnerToken: "token",
+    backendId: "codex", scopeId: scope, text: "new caption", setText: () => {}, manager }));
+  await waitFor(async () => { await expect(hook.result.current.paste(paste)).rejects.toThrow("保存済みの下書きは保持"); });
+  expect(mockFiles.get(saved.file)).toBe(serialized);
+  expect(mockUpload).not.toHaveBeenCalled();
   await hook.unmount();
 });

@@ -1,4 +1,5 @@
 import * as FileSystem from "expo-file-system/legacy";
+import { chatMediaLocalImagePath } from "./chatMediaLocalPaths";
 
 const MAX_FILES = 128;
 const MAX_BYTES = 256 * 1024 * 1024;
@@ -18,14 +19,14 @@ export function createChatMediaDraftFiles(now = () => Date.now()) {
   let maintenance: Promise<void> | undefined;
   let consumers = 0;
   const owned = (uri: string) => uri.startsWith(root)
-    && /^[a-f0-9]{64}\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(uri.slice(root.length));
+    && Boolean(chatMediaLocalImagePath(uri)?.startsWith("chat-media-drafts/"));
   const directory = (uri: string) => uri.slice(0, uri.lastIndexOf("/") + 1);
   const serial = <T,>(task: () => Promise<T>) => {
     const result = queue.then(task); queue = result.catch(() => {}); return result;
   };
   async function save() {
     await FileSystem.makeDirectoryAsync(root, { intermediates: true });
-    await FileSystem.writeAsStringAsync(`${index}.pending`, JSON.stringify(entries));
+    await FileSystem.writeAsStringAsync(`${index}.pending`, JSON.stringify(entries.map((entry) => ({ ...entry, uri: chatMediaLocalImagePath(entry.uri) }))));
     await FileSystem.moveAsync({ from: `${index}.pending`, to: index });
   }
   async function load() {
@@ -37,12 +38,19 @@ export function createChatMediaDraftFiles(now = () => Date.now()) {
       let value: unknown;
       try { value = JSON.parse(await FileSystem.readAsStringAsync(file)); }
       catch { throw new Error("画像の保存管理を読み込めませんでした。"); }
-      if (!Array.isArray(value) || value.length > MAX_FILES || value.some((entry) => !owned(entry?.uri || "")
+      if (!Array.isArray(value) || value.length > MAX_FILES) throw new Error("画像の保存管理を読み込めませんでした。");
+      const restored = value.map((entry) => {
+        const path = chatMediaLocalImagePath(entry?.uri);
+        return { ...entry, uri: path ? `${FileSystem.documentDirectory}${path}` : "" } as Entry;
+      });
+      if (restored.some((entry) => !owned(entry.uri)
         || !Number.isSafeInteger(entry.bytes) || entry.bytes <= 0 || entry.bytes > 25 * 1024 * 1024
-        || !Number.isFinite(entry.created) || entry.created < 0)
-        || new Set(value.map((entry) => entry.uri)).size !== value.length) throw new Error("画像の保存管理を読み込めませんでした。");
-      entries = value;
+        || !Number.isFinite(entry.created) || entry.created < 0
+        || (entry.deleting !== undefined && typeof entry.deleting !== "boolean"))
+        || new Set(restored.map((entry) => entry.uri)).size !== restored.length) throw new Error("画像の保存管理を読み込めませんでした。");
+      entries = restored;
       if (file !== index) await FileSystem.moveAsync({ from: file, to: index });
+      if (value.some((entry) => entry.uri !== chatMediaLocalImagePath(entry.uri))) await save();
       break;
     }
     loaded = true;
@@ -63,7 +71,7 @@ export function createChatMediaDraftFiles(now = () => Date.now()) {
       if (protectedDirectories.has(folder)) continue;
       const info = await FileSystem.getInfoAsync(entry.uri);
       if (!info.exists) { entries = entries.filter((candidate) => candidate !== entry); await save(); continue; }
-      let manifest: { attachments?: { uri?: string }[]; operationId?: string } | undefined;
+      let manifest: { attachments?: { uri?: string; sourceUri?: string }[]; operationId?: string } | undefined;
       for (const file of [`${folder}draft.json.pending`, `${folder}draft.json`]) {
         const state = await FileSystem.getInfoAsync(file);
         if (!state.exists) continue;
@@ -72,9 +80,16 @@ export function createChatMediaDraftFiles(now = () => Date.now()) {
         break;
       }
       if (!manifest || manifest.operationId || !Array.isArray(manifest.attachments)) continue;
-      const referenced = manifest.attachments.some((attachment) => attachment?.uri === entry.uri);
+      // The manifest can still use a previous container's URI while its journal
+      // has already migrated. Compare validated owned paths before reclaiming.
+      if (manifest.attachments.some((attachment) => !attachment || (attachment.uri !== undefined
+        && !chatMediaLocalImagePath(attachment.uri)?.startsWith(folder.slice(FileSystem.documentDirectory!.length))))) continue;
+      const path = chatMediaLocalImagePath(entry.uri);
+      const referenced = manifest.attachments.some((attachment) => chatMediaLocalImagePath(attachment.uri) === path);
       if (referenced && entry.created > now() - MAX_AGE) continue;
-      manifest.attachments = manifest.attachments.filter((attachment) => attachment.uri !== entry.uri);
+      manifest.attachments = manifest.attachments.filter((attachment) => chatMediaLocalImagePath(attachment.uri) !== path)
+        .map((attachment) => ({ ...attachment, uri: chatMediaLocalImagePath(attachment.uri),
+          sourceUri: chatMediaLocalImagePath(attachment.sourceUri) ?? attachment.sourceUri }));
       await FileSystem.writeAsStringAsync(`${folder}draft.json.pending`, JSON.stringify(manifest));
       await FileSystem.moveAsync({ from: `${folder}draft.json.pending`, to: `${folder}draft.json` });
       await erase(entry);

@@ -6,6 +6,7 @@ let mockWriteFails = false;
 let mockBlocked: { uri: string; promise: Promise<void> } | undefined;
 const mockReads: string[] = [];
 jest.mock("expo-file-system/legacy", () => ({
+  __esModule: true,
   documentDirectory: "file:///documents/",
   makeDirectoryAsync: async () => {},
   getInfoAsync: async (uri: string) => {
@@ -32,7 +33,7 @@ const journal = () => createChatMediaDraftFiles(() => clock);
 const manifest = (value: unknown) => {
   const text = JSON.stringify(value); mockFiles.set(`${folder}draft.json`, { text, size: text.length });
 };
-beforeEach(() => { mockFiles.clear(); mockReads.length = 0; mockBlocked = undefined; mockDeleteFails = false; mockWriteFails = false; clock = DAY; });
+beforeEach(() => { jest.requireMock("expo-file-system/legacy").documentDirectory = "file:///documents/"; mockFiles.clear(); mockReads.length = 0; mockBlocked = undefined; mockDeleteFails = false; mockWriteFails = false; clock = DAY; });
 
 test("reserves a bounded byte/file budget before copying without listing session directories", async () => {
   const files = journal();
@@ -156,4 +157,94 @@ test("slow maintenance coalesces timer ticks instead of queueing an unlimited cl
     mockBlocked = undefined; finish(); await files.prune();
     expect(mockReads.filter((read) => read === uri)).toHaveLength(2);
   } finally { stop(); jest.useRealTimers(); }
+});
+
+test("an app update rebases legacy sandbox records without reclaiming their still-referenced images", async () => {
+  const previousDocuments = "file:///var/mobile/Containers/Data/Application/11111111-1111-4111-8111-111111111111/Documents/";
+  const oldUri = uri.replace("file:///documents/", previousDocuments);
+  const record = { uri: oldUri, bytes: 12, created: clock };
+  const text = JSON.stringify([record]);
+  mockFiles.set(`${root}files.json`, { text, size: text.length });
+  mockFiles.set(uri, { size: 12 });
+  manifest({ text: "keep the caption", attachments: [{ uri: oldUri }] });
+  await journal().reserve(imageUri(2), 12);
+  expect(mockFiles.has(uri)).toBe(true);
+  expect(JSON.parse(mockFiles.get(`${root}files.json`)!.text!)).toEqual([
+    { ...record, uri: uri.replace("file:///documents/", "") },
+    { uri: imageUri(2).replace("file:///documents/", ""), bytes: 12, created: clock },
+  ]);
+});
+
+test("document-relative journals and manifests survive another container relocation", async () => {
+  const firstDocuments = "file:///var/mobile/Containers/Data/Application/11111111-1111-4111-8111-111111111111/Documents/";
+  const secondDocuments = "file:///var/mobile/Containers/Data/Application/22222222-2222-4222-8222-222222222222/Documents/";
+  const relative = uri.replace("file:///documents/", "");
+  const relativeFolder = folder.replace("file:///documents/", "");
+  const filesystem = jest.requireMock("expo-file-system/legacy");
+  filesystem.documentDirectory = firstDocuments;
+  await journal().reserve(`${firstDocuments}${relative}`, 12);
+  mockFiles.set(`${firstDocuments}${relative}`, { size: 12 });
+  const draft = JSON.stringify({ text: "keep", attachments: [{ uri: relative }] });
+  mockFiles.set(`${firstDocuments}${relativeFolder}draft.json`, { text: draft, size: draft.length });
+  for (const [name, value] of [...mockFiles]) {
+    mockFiles.set(name.replace(firstDocuments, secondDocuments), value); mockFiles.delete(name);
+  }
+  filesystem.documentDirectory = secondDocuments;
+  await journal().prune();
+  expect(mockFiles.has(`${secondDocuments}${relative}`)).toBe(true);
+  expect(JSON.parse(mockFiles.get(`${secondDocuments}chat-media-drafts/files.json`)!.text!)).toEqual([
+    { uri: relative, bytes: 12, created: clock },
+  ]);
+});
+
+test.each([
+  "chat-media-drafts/../outside",
+  `${"a".repeat(64)}/%2e%2e/00000000-0000-4000-8000-000000000001`,
+  "file:///workspace/chat-media-drafts/" + "a".repeat(64) + "/00000000-0000-4000-8000-000000000001",
+  "file:///var/mobile/Containers/Data/Application/not-a-uuid/Documents/" + uri.replace("file:///documents/", ""),
+  uri.replace("00000000-0000-4000-8000-000000000001", "../other"),
+])("invalid persisted path %s blocks admission without deleting the record", async (invalid) => {
+  const record = JSON.stringify([{ uri: invalid, bytes: 12, created: clock }]);
+  mockFiles.set(`${root}files.json`, { text: record, size: record.length });
+  mockFiles.set(invalid, { size: 12 });
+  await expect(journal().reserve(uri, 12)).rejects.toThrow("保存管理");
+  expect(mockFiles.get(`${root}files.json`)!.text).toBe(record);
+  expect(mockFiles.has(invalid)).toBe(true);
+});
+
+test("legacy and relative aliases of one original are rejected before migration or cleanup", async () => {
+  const previous = "file:///private/var/mobile/Containers/Data/Application/11111111-1111-4111-8111-111111111111/Documents/";
+  const relative = uri.replace("file:///documents/", "");
+  const record = JSON.stringify([
+    { uri: `${previous}${relative}`, bytes: 12, created: clock },
+    { uri: relative, bytes: 12, created: clock },
+  ]);
+  mockFiles.set(`${root}files.json`, { text: record, size: record.length });
+  mockFiles.set(uri, { size: 12 });
+  await expect(journal().prune()).rejects.toThrow("保存管理");
+  expect(mockFiles.get(`${root}files.json`)!.text).toBe(record);
+  expect(mockFiles.has(uri)).toBe(true);
+});
+
+test("failed legacy migration cannot admit an unjournaled copy and can retry safely", async () => {
+  const record = JSON.stringify([{ uri, bytes: 12, created: clock }]);
+  mockFiles.set(`${root}files.json`, { text: record, size: record.length });
+  mockFiles.set(uri, { size: 12 }); manifest({ text: "keep", attachments: [{ uri }] });
+  const files = journal(); mockWriteFails = true;
+  await expect(files.reserve(imageUri(2), 12)).rejects.toThrow("disk full");
+  expect(mockFiles.get(`${root}files.json`)!.text).toBe(record);
+  mockWriteFails = false;
+  await files.reserve(imageUri(2), 12);
+  expect(mockFiles.has(uri)).toBe(true);
+  expect(JSON.parse(mockFiles.get(`${root}files.json`)!.text!)).toHaveLength(2);
+});
+
+test("migration preserves a deletion intent and original age instead of refreshing ownership", async () => {
+  const previous = "file:///var/mobile/Containers/Data/Application/11111111-1111-4111-8111-111111111111/Documents/";
+  const record = JSON.stringify([{ uri: uri.replace("file:///documents/", previous), bytes: 12, created: clock, deleting: true }]);
+  mockFiles.set(`${root}files.json`, { text: record, size: record.length });
+  mockFiles.set(uri, { size: 12 });
+  await journal().prune();
+  expect(mockFiles.has(uri)).toBe(false);
+  expect(JSON.parse(mockFiles.get(`${root}files.json`)!.text!)).toEqual([]);
 });
