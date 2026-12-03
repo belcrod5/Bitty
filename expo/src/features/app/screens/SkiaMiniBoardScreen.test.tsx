@@ -287,10 +287,12 @@ jest.mock("react-native-gesture-handler", () => {
   (globalThis as Record<string, unknown>).__skiaBoardGestureRegistry = registry;
   const makeChain = (name: string) => {
     const callbacks: Record<string, (...args: unknown[]) => unknown> = {};
-    registry[name] = callbacks;
+    let key = name;
     const chain: Record<string, unknown> = new Proxy({}, {
       get: (_target, prop: string) => (callback: (...args: unknown[]) => unknown) => {
+        if (prop === "numberOfTaps" && (callback as unknown) === 2) key = "DoubleTap";
         callbacks[prop] = callback;
+        registry[key] = callbacks;
         return chain;
       },
     });
@@ -799,6 +801,112 @@ function fireCardTap() {
   // カード0は col=0,row=0 → (18, 18) 起点なので (30, 30) のタップで命中する。
   gestureRegistry().Tap.onEnd({ x: 30, y: 30 }, true);
 }
+
+test("blank double taps zoom out around the tap, preserve a panned viewport and clamp at the minimum", async () => {
+  await render(<SkiaMiniBoardScreen onStartNewSessionInDirectory={jest.fn()} openSessionHistoryPopup={jest.fn()} />);
+  const { withTiming } = require("react-native-reanimated") as { withTiming: jest.Mock };
+  const registry = gestureRegistry();
+  const manager = { fail: jest.fn() };
+  await act(async () => {
+    registry.Pan.onTouchesDown({ numberOfTouches: 1 });
+    registry.Pan.onBegin({ x: 800, y: 700 });
+    registry.Pan.onStart();
+    registry.Pan.onUpdate({ numberOfPointers: 1, translationX: 40, translationY: 20 });
+    registry.Pan.onFinalize();
+  });
+  withTiming.mockClear();
+  mockPersistViewport.mockClear();
+  await act(async () => {
+    registry.DoubleTap.onTouchesDown({ numberOfTouches: 1, allTouches: [{ x: 800, y: 700 }] }, manager);
+    registry.DoubleTap.onEnd({ x: 800, y: 700 }, false);
+  });
+  expect(withTiming).not.toHaveBeenCalled();
+
+  await act(async () => { registry.DoubleTap.onEnd({ x: 800, y: 700 }, true); });
+  expect(manager.fail).not.toHaveBeenCalled();
+  expect(withTiming.mock.calls.map(([target]) => target)).toEqual([0.5, 420, 360]);
+  const onComplete = withTiming.mock.calls[0][2];
+  mockPersistViewport.mockClear();
+  onComplete(false);
+  expect(mockPersistViewport).not.toHaveBeenCalled();
+  onComplete(true);
+  expect(mockPersistViewport).toHaveBeenLastCalledWith(420, 360, 0.5);
+
+  withTiming.mockClear();
+  await act(async () => { registry.DoubleTap.onEnd({ x: 800, y: 700 }, true); });
+  expect(withTiming.mock.calls.map(([target]) => target)).toEqual([0.25, 610, 530]);
+  withTiming.mockClear();
+  await act(async () => { registry.DoubleTap.onEnd({ x: 800, y: 700 }, true); });
+  expect(withTiming.mock.calls.map(([target]) => target)).toEqual([0.25, 610, 530]);
+});
+
+test("double-tap recognition rejects either tap on a card or section and rejects multiple pointers", async () => {
+  mockSections = [mockSectionAt(300, 250, 200, 150)];
+  await render(<SkiaMiniBoardScreen onStartNewSessionInDirectory={jest.fn()} openSessionHistoryPopup={jest.fn()} />);
+  const doubleTap = gestureRegistry().DoubleTap;
+  for (const touch of [{ x: 30, y: 30 }, { x: 350, y: 300 }]) {
+    const manager = { fail: jest.fn() };
+    doubleTap.onTouchesDown({ numberOfTouches: 1, allTouches: [{ x: 800, y: 700 }] }, manager);
+    expect(manager.fail).not.toHaveBeenCalled();
+    doubleTap.onTouchesDown({ numberOfTouches: 1, allTouches: [touch] }, manager);
+    expect(manager.fail).toHaveBeenCalledTimes(1);
+  }
+  const manager = { fail: jest.fn() };
+  doubleTap.onTouchesDown({ numberOfTouches: 2, allTouches: [{ x: 800, y: 700 }] }, manager);
+  expect(manager.fail).toHaveBeenCalledTimes(1);
+});
+
+test("blank double taps still work after deselecting a card", async () => {
+  const openSessionHistoryPopup = jest.fn();
+  await render(<SkiaMiniBoardScreen onStartNewSessionInDirectory={jest.fn()} openSessionHistoryPopup={openSessionHistoryPopup} />);
+  await act(async () => { fireCardTap(); });
+  const manager = { fail: jest.fn() };
+  await act(async () => {
+    gestureRegistry().DoubleTap.onTouchesDown({ numberOfTouches: 1, allTouches: [{ x: 800, y: 700 }] }, manager);
+    gestureRegistry().Tap.onEnd({ x: 800, y: 700 }, true);
+  });
+  const { withTiming } = require("react-native-reanimated") as { withTiming: jest.Mock };
+  withTiming.mockClear();
+  await act(async () => {
+    gestureRegistry().DoubleTap.onTouchesDown({ numberOfTouches: 1, allTouches: [{ x: 800, y: 700 }] }, manager);
+    gestureRegistry().DoubleTap.onEnd({ x: 800, y: 700 }, true);
+  });
+  expect(manager.fail).not.toHaveBeenCalled();
+  expect(withTiming.mock.calls.map(([target]) => target)).toEqual([0.5, 400, 350]);
+  expect(openSessionHistoryPopup).not.toHaveBeenCalled();
+});
+
+test("section creation and pinch sequences cannot trigger double-tap zoom", async () => {
+  const screen = await render(<SkiaMiniBoardScreen onStartNewSessionInDirectory={jest.fn()} openSessionHistoryPopup={jest.fn()} />);
+  const { withTiming } = require("react-native-reanimated") as { withTiming: jest.Mock };
+  withTiming.mockClear();
+  await act(async () => {
+    gestureRegistry().Pan.onTouchesDown({ numberOfTouches: 1 });
+    gestureRegistry().Pan.onTouchesDown({ numberOfTouches: 2 });
+    gestureRegistry().DoubleTap.onEnd({ x: 800, y: 700 }, true);
+  });
+  expect(withTiming).not.toHaveBeenCalled();
+  await fireEvent.press(screen.getByLabelText("セクションを作成"));
+  const manager = { fail: jest.fn() };
+  await act(async () => {
+    gestureRegistry().Pan.onTouchesDown({ numberOfTouches: 1 });
+    gestureRegistry().DoubleTap.onTouchesDown({ numberOfTouches: 1, allTouches: [{ x: 800, y: 700 }] }, manager);
+    gestureRegistry().DoubleTap.onEnd({ x: 800, y: 700 }, true);
+  });
+  expect(manager.fail).toHaveBeenCalledTimes(1);
+  expect(withTiming).not.toHaveBeenCalled();
+});
+
+test("touching during double-tap zoom cancels scale and both translation animations", async () => {
+  await render(<SkiaMiniBoardScreen onStartNewSessionInDirectory={jest.fn()} openSessionHistoryPopup={jest.fn()} />);
+  const registry = gestureRegistry();
+  const { cancelAnimation } = reanimatedMocks();
+  await act(async () => { registry.DoubleTap.onEnd({ x: 800, y: 700 }, true); });
+  cancelAnimation.mockClear();
+  await act(async () => { registry.Pan.onTouchesDown({ numberOfTouches: 1 }); });
+  const canceled = cancelAnimation.mock.calls.map(([sharedValue]) => sharedValue.value);
+  expect(canceled).toEqual(expect.arrayContaining([400, 350, 0.5]));
+});
 
 test("animates mouse-wheel zoom but keeps two-pointer pinch direct", async () => {
   const platformDescriptor = Object.getOwnPropertyDescriptor(Platform, "OS");
