@@ -14,6 +14,7 @@ import {
   type TextInputSubmitEditingEventData,
 } from "react-native";
 import { KeyboardAvoidingView } from "../keyboardController";
+import { ComposerCameraButton } from "./ComposerCameraButton";
 import { AppModal } from "./AppModal";
 import type { MACOS_CHAT_SUBMIT_KEY_EVENTS } from "./ChatComposerInput";
 import {
@@ -31,6 +32,7 @@ type ComposerFullscreenEditorProps = {
   onImagePasteError?: (message: string) => void;
   attachments?: ReactNode;
   hasAttachments?: boolean;
+  imageInputDisabled?: boolean;
   visible: boolean;
   inputRef: RefObject<TextInput | null>;
   value: string;
@@ -44,7 +46,7 @@ type ComposerFullscreenEditorProps = {
 };
 
 export function ComposerFullscreenEditor({
-  pasteScope, onImagePaste, onImagePasteError, attachments, hasAttachments,
+  pasteScope, onImagePaste, onImagePasteError, attachments, hasAttachments, imageInputDisabled,
   visible,
   inputRef,
   value,
@@ -66,7 +68,7 @@ export function ComposerFullscreenEditor({
       <ModalTextInputDraft value={value} onChangeText={onChangeText}>
         {(draft) => (
           <ComposerFullscreenContent
-            pasteScope={pasteScope} onImagePaste={onImagePaste} onImagePasteError={onImagePasteError} attachments={attachments} hasAttachments={hasAttachments}
+            pasteScope={pasteScope} onImagePaste={onImagePaste} onImagePasteError={onImagePasteError} attachments={attachments} hasAttachments={hasAttachments} imageInputDisabled={imageInputDisabled}
             inputRef={inputRef}
             draft={draft}
             history={history}
@@ -90,7 +92,7 @@ type ComposerFullscreenContentProps = Omit<
 };
 
 function ComposerFullscreenContent({
-  pasteScope, onImagePaste, onImagePasteError, attachments, hasAttachments,
+  pasteScope, onImagePaste, onImagePasteError, attachments, hasAttachments, imageInputDisabled,
   inputRef,
   draft,
   history,
@@ -140,6 +142,8 @@ function ComposerFullscreenContent({
         <View style={componentStyles.header}>
           <Text style={componentStyles.title}>Input Editor</Text>
           <View style={componentStyles.headerActions}>
+            {onImagePaste ? <ComposerCameraButton scope={pasteScope} onImage={onImagePaste}
+              onError={onImagePasteError} disabled={imageInputDisabled} style={componentStyles.headerButton} /> : null}
             <TouchableOpacity
               style={[componentStyles.headerButton, historyOpen && componentStyles.headerButtonActive]}
               onPress={() => {

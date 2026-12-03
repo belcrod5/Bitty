@@ -1,6 +1,6 @@
 #import <Foundation/Foundation.h>
 
-// Only transient clipboard handoff files live here. Managed draft originals
+// Only transient image handoff files live here. Managed draft originals
 // have a separate directory and are never considered by this cleanup.
 static inline NSUInteger BittyPruneComposerStaging(NSURL *directory) {
   NSDirectoryEnumerator<NSURL *> *files = [NSFileManager.defaultManager enumeratorAtURL:directory
