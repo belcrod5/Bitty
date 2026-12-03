@@ -23,7 +23,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Cloudflare TunnelのPairing QRを読み取るためにカメラを使用します。",
+          "cameraPermission": "チャットに添付する写真の撮影と、Cloudflare TunnelのPairing QRの読み取りにカメラを使用します。",
           "barcodeScannerEnabled": true
         }
       ],
@@ -82,7 +82,7 @@
           "NSAllowsLocalNetworking": true
         },
         "NSLocalNetworkUsageDescription": "WebSocket接続のためにローカルネットワークを使用します。",
-        "NSCameraUsageDescription": "Cloudflare TunnelのPairing QRを読み取るためにカメラを使用します。",
+        "NSCameraUsageDescription": "チャットに添付する写真の撮影と、Cloudflare TunnelのPairing QRの読み取りにカメラを使用します。",
         "NSMicrophoneUsageDescription": "録音して文字起こしを行うためにマイクを使用します。",
         "NSPhotoLibraryUsageDescription": "ワークスペースへ写真をアップロードするために写真ライブラリを使用します。",
         "NSCalendarsUsageDescription": "Codexとの会話で予定を読み取り、確認後に予定を作成・更新・削除するためにカレンダーへアクセスします。",

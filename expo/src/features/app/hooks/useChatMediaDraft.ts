@@ -9,6 +9,7 @@ import type { RunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketManag
 import { requestChatMedia, uploadChatImage, type MediaConnection, type MediaDraftSnapshot, type MediaServer } from "../utils/chatMedia";
 import type { PastedImage } from "./useComposerImagePaste";
 import { chatMediaDraftFiles } from "../utils/chatMediaDraftFiles";
+import { chatMediaLocalImagePath } from "../utils/chatMediaLocalPaths";
 
 type Attachment = { uploadId: string; uri?: string; sourceUri?: string; mimeType: string; image?: MediaImage };
 type LocalDraft = {
@@ -28,7 +29,11 @@ const activeBindings = new Map<string, Binding>();
 const sentBindings = new WeakMap<MediaSend, Binding>();
 
 async function persist(binding: Binding) {
-  const contents = JSON.stringify(binding.local);
+  const contents = JSON.stringify({ ...binding.local, attachments: binding.local.attachments.map((entry) => {
+    const path = chatMediaLocalImagePath(entry.uri);
+    if (entry.uri && !path) throw new Error("画像の保存先を確認できませんでした。");
+    return { ...entry, uri: path, sourceUri: chatMediaLocalImagePath(entry.sourceUri) ?? entry.sourceUri };
+  }) });
   const write = binding.ioQueue.then(async () => {
     await FileSystem.makeDirectoryAsync(binding.directory, { intermediates: true });
     await FileSystem.writeAsStringAsync(`${binding.file}.pending`, contents);
@@ -145,26 +150,42 @@ export function useChatMediaDraft(options: MediaConnection & {
       const snapshot = await requestChatMedia<MediaDraftSnapshot>(connection,
         `/drafts?backendId=${encodeURIComponent(options.backendId)}&scopeId=${encodeURIComponent(options.scopeId)}`);
       let cached: LocalDraft | null = null;
+      let localDraftFound = false;
       // legacy move replaces the destination in two operations. Recover a
       // complete pending manifest if the process stopped between them.
       for (const candidate of [`${file}.pending`, file]) {
+        const info = await FileSystem.getInfoAsync(candidate);
+        if (!info.exists) continue;
+        localDraftFound = true;
+        if ("size" in info && info.size > 2 * 1024 * 1024) continue;
         try {
-          const info = await FileSystem.getInfoAsync(candidate);
-          if (!info.exists || ("size" in info && info.size > 2 * 1024 * 1024)) continue;
           const value = JSON.parse(await FileSystem.readAsStringAsync(candidate));
           if (typeof value?.draftId !== "string" || typeof value.text !== "string"
             || !Number.isSafeInteger(value.revision) || value.revision < 0 || !Array.isArray(value.attachments)
-            || value.attachments.length > 8 || !value.attachments.every((entry: Attachment) => entry && typeof entry.uploadId === "string"
-              && typeof entry.mimeType === "string" && (!entry.uri || entry.uri.startsWith(directory))
-              && (!entry.sourceUri || entry.sourceUri.startsWith("file://")))) continue;
+            || value.attachments.length > 8 || !value.attachments.every((entry: Attachment) => {
+              const path = chatMediaLocalImagePath(entry?.uri);
+              const sourcePath = chatMediaLocalImagePath(entry?.sourceUri);
+              return entry && typeof entry.uploadId === "string" && typeof entry.mimeType === "string"
+                && (entry.uri === undefined || path?.startsWith(`chat-media-drafts/${digest}/`))
+                && (entry.sourceUri === undefined || sourcePath?.startsWith("chat-media-staging/")
+                  || (!sourcePath && typeof entry.sourceUri === "string" && entry.sourceUri.startsWith("file://")));
+            })) continue;
+          value.attachments = value.attachments.map((entry: Attachment) => {
+            const path = chatMediaLocalImagePath(entry.uri);
+            const sourcePath = chatMediaLocalImagePath(entry.sourceUri);
+            return { ...entry, uri: path ? `${FileSystem.documentDirectory}${path}` : undefined,
+              sourceUri: sourcePath ? `${FileSystem.documentDirectory}${sourcePath}` : entry.sourceUri };
+          });
+          const originals = value.attachments.flatMap((entry: Attachment) => entry.uri ? [entry.uri] : []);
+          if (new Set(value.attachments.map((entry: Attachment) => entry.uploadId)).size !== value.attachments.length
+            || new Set(originals).size !== originals.length) continue;
           cached = value; break;
         } catch {}
       }
+      if (localDraftFound && !cached) throw Object.assign(new Error("端末の画像付き下書きを読み込めませんでした。"), { code: "invalid_local_media_draft" });
       if (snapshot.storeId !== server.storeId || snapshot.subjectId !== server.subjectId) throw new Error("保存先が変わりました。");
       const remote = snapshot.draft;
-      const usable = cached && typeof cached.draftId === "string" && Array.isArray(cached.attachments)
-        && cached.attachments.length <= 8 && cached.attachments.every((entry) => !entry.uri || entry.uri.startsWith(directory));
-      const local: LocalDraft = usable ? cached! : {
+      const local: LocalDraft = cached || {
         draftId: remote?.draftId || Crypto.randomUUID(), revision: remote?.revision || 0,
         text: remote?.text ?? latest.current.text,
         attachments: parseMediaImages(remote?.images).map((image) => ({ uploadId: Crypto.randomUUID(), mimeType: image.mimeType, image })),
@@ -177,7 +198,7 @@ export function useChatMediaDraft(options: MediaConnection & {
           catch (error) { if ((error as { code?: string }).code !== "local_media_full") throw error; }
         }
       }
-      const conflict = Boolean(usable && remote && !local.operationId && (local.draftId !== remote.draftId || local.revision !== remote.revision));
+      const conflict = Boolean(cached && remote && !local.operationId && (local.draftId !== remote.draftId || local.revision !== remote.revision));
       local.conflict = conflict;
       const registryKey = mediaScopeKey(server, options.backendId, options.scopeId);
       const binding: Binding = activeBindings.get(registryKey) || { connection, backendId: options.backendId, scopeId: options.scopeId,
@@ -207,7 +228,9 @@ export function useChatMediaDraft(options: MediaConnection & {
       // Keep text-only compatibility while reporting the actual initialization
       // failure if the user tries to paste an image.
       const status = (error as { status?: number }).status;
-      initializationError.current = status === 404
+      initializationError.current = (error as { code?: string }).code === "invalid_local_media_draft"
+        ? "端末の画像付き下書きを読み込めませんでした。保存済みの下書きは保持しています。"
+        : status === 404
         ? "接続先のRunnerが画像添付に対応していません。Runnerを更新してください。"
         : status === 401 || status === 403
           ? "画像の保存先への接続認証を確認してください。"

@@ -13,6 +13,7 @@
 @property(nonatomic, strong) NSMutableSet<NSString *> *stagedImages;
 - (void)discardStagedImage:(NSString *)uri;
 - (void)deliverImageEvent:(NSDictionary *)event;
+- (void)retainStagedImage:(NSString *)uri;
 @end
 
 static __weak BittyComposerPaste *imagePasteEmitter;
@@ -26,6 +27,20 @@ static NSString *composerInputId(UITextView *input) {
     if ([identifier hasPrefix:@"bitty-composer-image-paste:"]) return identifier;
   }
   return nil;
+}
+
+// Clipboard and camera ingress both normalize to the same bounded staged file.
+static NSDictionary *stageComposerImage(NSData *data, NSURL *directory, NSString **failure) {
+  NSDictionary *normalized = BittyNormalizeComposerImage(data, failure);
+  if (!normalized) return nil;
+  NSError *error = nil;
+  [NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:&error];
+  NSURL *file = [directory URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
+  NSData *output = normalized[@"data"];
+  if (!error) [output writeToURL:file options:NSDataWritingAtomic error:&error];
+  if (error) { *failure = @"画像の一時保存に失敗しました。"; return nil; }
+  return @{@"uri": file.absoluteString, @"mimeType": normalized[@"mimeType"],
+      @"size": @(output.length), @"width": normalized[@"width"], @"height": normalized[@"height"]};
 }
 
 static BOOL acceptsImagePaste(UITextView *input) {
@@ -86,19 +101,9 @@ static void composerPaste(UITextView *input, SEL selector, id sender) {
         data = UIImagePNGRepresentation(image);
       }
     }
-    NSDictionary *normalized = failure ? nil : BittyNormalizeComposerImage(data, &failure);
-    if (!normalized) event[@"error"] = failure;
-    else {
-      NSError *error = nil;
-      NSURL *directory = stagingDirectory;
-      [NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:&error];
-      NSURL *file = [directory URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
-      NSData *output = normalized[@"data"];
-      if (!error) [output writeToURL:file options:NSDataWritingAtomic error:&error];
-      if (error) event[@"error"] = @"画像の一時保存に失敗しました。";
-      else [event addEntriesFromDictionary:@{@"uri": file.absoluteString, @"mimeType": normalized[@"mimeType"],
-          @"size": @(output.length), @"width": normalized[@"width"], @"height": normalized[@"height"]}];
-    }
+    NSDictionary *staged = failure ? nil : stageComposerImage(data, stagingDirectory, &failure);
+    if (staged) [event addEntriesFromDictionary:staged];
+    else event[@"error"] = failure;
     dispatch_async(dispatch_get_main_queue(), ^{
       if (imagePasteEmitter.activePasteCount > 0) imagePasteEmitter.activePasteCount -= 1;
       [imagePasteEmitter deliverImageEvent:event];
@@ -143,18 +148,48 @@ RCT_EXPORT_MODULE()
 RCT_EXPORT_METHOD(releaseStagedImage:(NSString *)uri) {
   dispatch_async(dispatch_get_main_queue(), ^{ [self discardStagedImage:uri]; });
 }
+- (void)retainStagedImage:(NSString *)uri {
+  [self.stagedImages addObject:uri];
+  __weak BittyComposerPaste *weakSelf = self;
+  // A composer that disappears before its result arrives never acknowledges it.
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    [weakSelf discardStagedImage:uri];
+  });
+}
 - (void)deliverImageEvent:(NSDictionary *)event {
   if (!self.observing) return;
-  NSString *uri = event[@"uri"];
-  if (uri) {
-    [self.stagedImages addObject:uri];
-    __weak BittyComposerPaste *weakSelf = self;
-    // An input that unmounts before receiving its event never acknowledges it.
-    // At most eight unacknowledged native staging files can exist at a time.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-      [weakSelf discardStagedImage:uri];
-    });
-  }
+  if (event[@"uri"]) [self retainStagedImage:event[@"uri"]];
   [self sendEventWithName:@"BittyComposerImagePaste" body:event];
 }
+RCT_REMAP_METHOD(stageImage,
+    stageImage:(NSString *)uri
+    resolver:(RCTPromiseResolveBlock)resolve
+    rejecter:(RCTPromiseRejectBlock)reject) {
+  NSURL *source = [NSURL URLWithString:uri];
+  NSDictionary *attributes = source.isFileURL
+      ? [NSFileManager.defaultManager attributesOfItemAtPath:source.path error:nil] : nil;
+  if (![attributes[NSFileType] isEqual:NSFileTypeRegular] || ![attributes[NSFileSize] unsignedLongLongValue]
+      || [attributes[NSFileSize] unsignedLongLongValue] > BittyComposerMaxSourceBytes) {
+    reject(@"invalid_image", @"元画像は256MB以下の通常の画像ファイルを指定してください。", nil);
+    return;
+  }
+  NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+  NSURL *directory = [documents URLByAppendingPathComponent:@"chat-media-staging" isDirectory:YES];
+  if (self.activePasteCount >= 2 || BittyPruneComposerStaging(directory) + self.activePasteCount >= 8) {
+    reject(@"paste_busy", @"前の画像の取り込みを待ってください。", nil);
+    return;
+  }
+  self.activePasteCount += 1;
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ @autoreleasepool {
+    NSString *failure = nil;
+    NSData *data = [NSData dataWithContentsOfURL:source options:NSDataReadingMappedIfSafe error:nil];
+    NSDictionary *staged = stageComposerImage(data, directory, &failure);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      self.activePasteCount -= 1;
+      if (!staged) reject(@"invalid_image", failure, nil);
+      else { [self retainStagedImage:staged[@"uri"]]; resolve(staged); }
+    });
+  } });
+}
+
 @end

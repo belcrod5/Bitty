@@ -3,6 +3,7 @@ import { useRunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketContext
 import { useChatMediaDraft } from "../hooks/useChatMediaDraft";
 import { useChatMediaSnapshot } from "../hooks/useChatMediaSnapshot";
 import { ChatMediaImages } from "../components/ChatMediaImages";
+import { ComposerCameraButton } from "../components/ComposerCameraButton";
 import { ComposerImageAttachment } from "../components/ComposerImageAttachment";
 import type { PastedImage } from "../hooks/useComposerImagePaste";
 import type { MediaSend } from "../../agent/media";
@@ -2539,7 +2540,7 @@ export function ChatScreen({
           {composerAttachments}
           <View testID="chat-composer-input-wrapper" style={[styles.chatInputWrapper, serviceTierForView !== "default" && styles.chatInputWrapperFast]}>
             <ChatComposerInput
-                pasteScope={JSON.stringify([backendIdForView, selectedSessionIdForView, mediaDraft.identity])}
+                pasteScope={JSON.stringify([runnerUrl, backendIdForView, selectedSessionIdForView, mediaDraft.identity])}
                 onImagePaste={handlePastedImage}
                 onImagePasteError={(message) => showChatBottomToast("assistant", message)}
                 inputRef={chatComposerInputRef}
@@ -2602,6 +2603,13 @@ export function ChatScreen({
                 };
                 return (
                   <>
+                    <ComposerCameraButton
+                      scope={JSON.stringify([runnerUrl, backendIdForView, selectedSessionIdForView, mediaDraft.identity])}
+                      onImage={handlePastedImage}
+                      onError={(message) => showChatBottomToast("assistant", message)}
+                      disabled={!mediaDraft.supported || mediaDraft.busy || mediaDraft.unknown || mediaDraft.pending || mediaDraft.conflict}
+                      style={[styles.chatIconButton, styles.chatSlashIconButton]}
+                    />
                     <TouchableOpacity
                       style={[styles.chatIconButton, styles.chatSlashIconButton]}
                       onPress={openSlashCommandSelectForView}
@@ -2661,9 +2669,10 @@ export function ChatScreen({
           </View>
         </View>
         <ComposerFullscreenEditor
-          pasteScope={JSON.stringify([backendIdForView, selectedSessionIdForView, mediaDraft.identity])}
+          pasteScope={JSON.stringify([runnerUrl, backendIdForView, selectedSessionIdForView, mediaDraft.identity])}
           onImagePaste={handlePastedImage} onImagePasteError={(message) => showChatBottomToast("assistant", message)}
           attachments={composerAttachments} hasAttachments={mediaDraft.images.length > 0}
+          imageInputDisabled={!mediaDraft.supported || mediaDraft.busy || mediaDraft.unknown || mediaDraft.pending || mediaDraft.conflict}
           visible={popupComposerFullscreenOpen && !approvalDialogPending && !browserTyping}
           inputRef={popupComposerFullscreenInputRef}
           value={transcriptForView}

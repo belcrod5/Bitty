@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import { mkdtemp, writeFile, readFile, rm, open, symlink, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createDeflate, deflateSync } from "node:zlib";
 import { once } from "node:events";
 import { Readable, Writable } from "node:stream";
@@ -78,6 +79,30 @@ async function jpeg(directory, data, orientation = 1) {
   const app = Buffer.alloc(4); app[0] = 0xff; app[1] = 0xe1; app.writeUInt16BE(exif.length + 2, 2);
   return Buffer.concat([base.subarray(0, 2), app, exif, base.subarray(2)]);
 }
+
+test("Apple camera JPEG auxiliary images are flattened before the real single-frame processor", { skip: process.platform !== "darwin" }, async (t) => {
+  const f = await fixture(t);
+  const source = fileURLToPath(new URL("./fixtures/composer-image.m", import.meta.url));
+  const executable = path.join(f.directory, "composer-image");
+  await execute("xcrun", ["clang", "-fobjc-arc", "-framework", "Foundation", "-framework", "ImageIO",
+    "-framework", "CoreGraphics", source, "-o", executable]);
+  const { stdout } = await execute(executable, [f.directory]);
+  const normalized = JSON.parse(stdout);
+  await assert.rejects(processChatImage(path.join(f.directory, "hdr-source"), path.join(f.directory, "bad.webp"), CHAT_MEDIA_LIMITS),
+    { code: "unsupported_media_frames" });
+  for (const name of ["plain", "hdr", "png"]) {
+    const input = path.join(f.directory, name);
+    const thumbnail = `${input}.webp`;
+    const info = await processChatImage(input, thumbnail, CHAT_MEDIA_LIMITS);
+    assert.deepEqual(normalized[name], info);
+    assert.deepEqual([info.width, info.height], name === "png" ? [4032, 3024] : [3024, 4032]);
+    assert.deepEqual([(await imageInfo(thumbnail)).width, (await imageInfo(thumbnail)).height], name === "png" ? [512, 384] : [384, 512]);
+    const original = await readFile(`${input}-source`);
+    const output = await readFile(input);
+    if (name === "hdr") assert.notDeepEqual(output, original);
+    else assert.deepEqual(output, original, `ordinary ${name} bytes stay unchanged`);
+  }
+});
 
 test("real PNG/WebP thumbnails preserve alpha, limit to 512px and do not enlarge originals", async (t) => {
   const f = await fixture(t);

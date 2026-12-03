@@ -51,7 +51,15 @@ static NSDictionary *BittyNormalizeComposerImage(NSData *data, NSString **error)
     BOOL png = [type isEqualToString:@"public.png"];
     NSUInteger orientation = [properties[(NSString *)kCGImagePropertyOrientation] unsignedIntegerValue];
     BOOL rotated = orientation >= 5 && orientation <= 8;
-    if ((png || jpeg) && MAX(width, height) <= BittyComposerImageEdge && data.length <= 25 * 1024 * 1024) {
+    NSDictionary *container = CFBridgingRelease(CGImageSourceCopyProperties(source, NULL));
+    NSDictionary *contents = container[(NSString *)kCGImagePropertyFileContentsDictionary];
+    BOOL hasAuxiliaryImages = NO;
+    for (NSDictionary *imageProperties in contents[(NSString *)kCGImagePropertyImages]) {
+      if ([imageProperties[(NSString *)kCGImagePropertyAuxiliaryData] count]) hasAuxiliaryImages = YES;
+    }
+    // A camera JPEG can contain one primary image plus HDR/depth auxiliary
+    // images. Flatten those containers before the server's single-frame check.
+    if ((png || jpeg) && !hasAuxiliaryImages && MAX(width, height) <= BittyComposerImageEdge && data.length <= 25 * 1024 * 1024) {
       return @{@"data": data, @"mimeType": jpeg ? @"image/jpeg" : @"image/png",
           @"width": @(rotated ? height : width), @"height": @(rotated ? width : height)};
     }

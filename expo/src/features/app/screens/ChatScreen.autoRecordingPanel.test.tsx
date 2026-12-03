@@ -1,7 +1,7 @@
 import { configureCloudflareAccessFetch } from "../utils/cloudflareAccessFetch";
 import React from "react";
 import { act, fireEvent, render, userEvent, waitFor, within } from "@testing-library/react-native";
-import { Alert, AppState, DeviceEventEmitter, Platform, ScrollView, StyleSheet, View, type LayoutChangeEvent } from "react-native";
+import { Alert, AppState, DeviceEventEmitter, NativeModules, Platform, ScrollView, StyleSheet, View, type LayoutChangeEvent } from "react-native";
 import { CHAT_FIND_CANCEL_EVENT, CHAT_FIND_REQUEST_EVENT, ChatScreen } from "./ChatScreen";
 import { CHAT_CONTENT_MAX_WIDTH } from "../styles/layoutConstants";
 import { VisualThemeProvider } from "../theme/VisualThemeContext";
@@ -10,6 +10,10 @@ import type { ConversationMessage } from "../types/appTypes";
 import { BrowserControlContext } from "../contexts/BrowserControlContext";
 import type { BrowserControlRequest } from "../hooks/useBrowserControl";
 
+jest.mock("expo-image-picker", () => ({
+  requestCameraPermissionsAsync: jest.fn(async () => ({ granted: true })),
+  launchCameraAsync: jest.fn(async () => ({ canceled: false, assets: [{ uri: "file:///camera.jpg" }] })),
+}));
 jest.mock("../components/ChatMediaImages", () => ({ ChatMediaImages: () => null }));
 let mockMediaDraft: ReturnType<typeof import("../hooks/useChatMediaDraft").useChatMediaDraft> | undefined;
 jest.mock("../hooks/useChatMediaDraft", () => ({ useChatMediaDraft: (...args: unknown[]) =>
@@ -561,6 +565,30 @@ describe("ChatScreen voice input", () => {
 
   afterEach(() => {
     if (platformOSDescriptor) Object.defineProperty(Platform, "OS", platformOSDescriptor);
+  });
+
+  it.each(["inline", "fullscreen"])("%s camera sends the normalized image into the existing media draft", async (editor) => {
+    Object.defineProperty(Platform, "OS", { configurable: true, value: "ios" });
+    const image = { uri: "file:///staging/camera", mimeType: "image/jpeg", width: 3024, height: 4032 };
+    const previousModule = NativeModules.BittyComposerPaste;
+    NativeModules.BittyComposerPaste = { stageImage: jest.fn(async () => image), addListener: jest.fn(), removeListeners: jest.fn() };
+    const paste = jest.fn(async () => {});
+    mockMediaDraft = { images: [], busy: false, managed: true, supported: true, conflict: false,
+      pending: false, unknown: false, retryReady: false, error: "", paste } as unknown as typeof mockMediaDraft;
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    if (editor === "fullscreen") {
+      await fireEvent(screen.getByTestId("chat-composer-input"), "focus");
+      await fireEvent.press(screen.getByLabelText("入力欄を全画面表示"));
+    }
+    const cameras = screen.getAllByLabelText("カメラで撮影して添付");
+    expect(cameras).toHaveLength(editor === "fullscreen" ? 2 : 1);
+    if (editor === "fullscreen") expect(screen.getByTestId("composer-fullscreen-input")).toBeTruthy();
+    await act(async () => { fireEvent.press(cameras.at(-1)!); });
+    expect(paste).toHaveBeenCalledWith(image);
+    expect(mockSendReplyTranscript).not.toHaveBeenCalled();
+    expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
+    await screen.unmount();
+    NativeModules.BittyComposerPaste = previousModule;
   });
 
   it.each(["pending", "unknown"] as const)("keeps ordinary %s image submission silent", async (phase) => {
