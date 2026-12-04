@@ -29,7 +29,19 @@ node skills/bitty-browser-control/scripts/bitty-browser-control.mjs discover \
   --origin https://example.com --url https://example.com/account
 ```
 
-`browsers` は接続中のプロフィールIDと接続IDだけを一覧します。複数接続時は `--profile-id` または従来の `--browser-id` を明示します。両方の同時指定はできません。接続が一つの場合の省略は従来どおり使えますが、対象プロフィールが既知なら固定IDで指定してください。未接続・不明な固定IDは他プロフィールへ切り替えません。同じ固定IDが複数接続に現れた場合も停止します。同じURLや同じ数値のタブIDが別プロフィールにあっても、選んだ接続の中だけで探索・操作します。
+固定IDにはローカルな名前も登録できます。対象プロフィールの固定IDを確認して一度登録すれば、以後は名前だけで選べます。
+
+```sh
+node skills/bitty-browser-control/scripts/bitty-browser-control.mjs set-profile \
+  --name work --profile-id <対象プロフィールの固定ID>
+node skills/bitty-browser-control/scripts/bitty-browser-control.mjs profiles
+node skills/bitty-browser-control/scripts/bitty-browser-control.mjs discover \
+  --profile work --origin https://example.com --url https://example.com/account
+```
+
+名前は大文字・小文字を区別します。空白や括弧を含む名前はシェルで引用してください。同じ名前への `set-profile` は対応IDを更新し、他の登録は保持します。名前と固定IDだけを共有・Git管理外の `private_runner/logs/browser-control-profiles.json` に所有者専用権限で保存するため、worktreeを切り替えても登録は引き継がれます。既定のプロフィールは保存しません。`profiles` / `set-profile` はRunner未起動時も使えます。不明な名前や未接続の登録先は、他プロフィールへ切り替えず停止します。
+
+`browsers` は接続中のプロフィールIDと接続IDだけを一覧します。複数接続時は登録名の `--profile`、固定IDの `--profile-id`、または従来の `--browser-id` を一つだけ明示します。併用はできません。接続が一つの場合の省略は従来どおり使えますが、対象プロフィールが既知なら固定IDで指定してください。未接続・不明な固定IDは他プロフィールへ切り替えません。同じ固定IDが複数接続に現れた場合も停止します。同じURLや同じ数値のタブIDが別プロフィールにあっても、選んだ接続の中だけで探索・操作します。
 
 接続ID (`browserId`) はRunnerが接続ごとに割り当てます。`discover --profile-id` はその固定IDの現在の接続IDを返し、`request` / `replace` は返された接続IDとタブIDに固定します。再接続後は同じ固定IDで再探索できますが、古いカードは再利用せず作り直します。入力の自動再送は行いません。固定IDは認証情報ではなく、既存のローカル接続認証を引き続き使用します。
 

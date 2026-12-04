@@ -11,8 +11,8 @@ import { fileURLToPath } from "node:url";
 const execFile = promisify(callback);
 const script = fileURLToPath(new URL("../../skills/bitty-browser-control/scripts/bitty-browser-control.mjs", import.meta.url));
 const id = "ed7136da-8e5a-492d-b7ef-7e8eab59188d";
-async function fixture(t, handle) {
-  const directory = await fs.realpath(await fs.mkdtemp("/tmp/bitty-control-cli-"));
+async function fixture(t, handle, directory = null) {
+  directory ||= await fs.realpath(await fs.mkdtemp("/tmp/bitty-control-cli-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const tokenPath = path.join(directory, "token"); await fs.writeFile(tokenPath, "local-cli-test-token", { mode: 0o600 });
   const socketPath = path.join(directory, "runner.sock");
@@ -159,4 +159,50 @@ test("CLI reuses a fixed profile ID, validates its echo and returns fresh connec
   await assert.rejects(run(...args, "--browser-id", id));
   await assert.rejects(run("discover", "--origin", "https://example.com", "--profile-id", "wrong"));
   assert.equal(calls, 4);
+});
+
+test("saved profile names preserve mappings and resolve only their exact fixed ID", async (t) => {
+  const directory = await fs.realpath(await fs.mkdtemp("/tmp/bitty-profile-names-")); let calls = 0;
+  const profileId = "97ed42b9-1a81-41b1-a05f-214e8d13200a";
+  const run = await fixture(t, (req, res) => {
+    calls++;
+    assert.equal(req.url, `/browser-control/targets?origin=https%3A%2F%2Fexample.com&profileId=${profileId}`);
+    if (calls === 1) res.end(JSON.stringify({ browserId: id, profileId, targets: [] }));
+    else { res.statusCode = 400; res.end(JSON.stringify({ status: "browser_extension_not_connected" })); }
+  }, directory);
+  const sharedLogs = path.join(directory, "shared-logs"); await fs.mkdir(sharedLogs); await fs.mkdir(path.join(directory, "private_runner"));
+  await fs.symlink(sharedLogs, path.join(directory, "private_runner/logs"), "dir");
+  assert.deepEqual(JSON.parse((await run("profiles")).stdout), { profiles: {} });
+  await run("set-profile", "--name", "Personal", "--profile-id", id);
+  await run("set-profile", "--name", "Work(D)", "--profile-id", profileId);
+  await run("set-profile", "--name", "Personal", "--profile-id", profileId);
+  assert.deepEqual(JSON.parse((await run("profiles")).stdout), { profiles: { Personal: profileId, "Work(D)": profileId } });
+  const file = path.join(directory, "private_runner/logs/browser-control-profiles.json");
+  assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+  assert.deepEqual(await fs.readdir(path.dirname(file)), ["browser-control-profiles.json"], "atomic writes leave no temporary files");
+  const args = ["discover", "--origin", "https://example.com", "--profile", "Work(D)"];
+  assert.deepEqual(JSON.parse((await run(...args)).stdout), { browserId: id, profileId, targets: [] });
+  await assert.rejects(run(...args), (error) => error.stderr.includes("browser_extension_not_connected"));
+  await assert.rejects(run("discover", "--origin", "https://example.com", "--profile", "work(d)"), (error) => error.stderr.includes("browser_profile_not_configured"));
+  await assert.rejects(run("discover", "--origin", "https://example.com", "--profile", "constructor"), (error) => error.stderr.includes("browser_profile_not_configured"));
+  for (const selector of ["--profile-id", "--browser-id"]) await assert.rejects(run(...args, selector, id));
+  for (const name of ["../other", "$(touch injected)", "__proto__", "name\nother"]) await assert.rejects(run("set-profile", "--name", name, "--profile-id", id));
+  assert.equal(calls, 2, "invalid or unknown names never contact the Runner or select a fallback profile");
+});
+
+test("profile settings reject unsafe or malformed files without overwriting them", async (t) => {
+  const directory = await fs.realpath(await fs.mkdtemp("/tmp/bitty-profile-settings-"));
+  const run = await fixture(t, () => assert.fail("settings commands never contact the Runner"), directory);
+  const file = path.join(directory, "private_runner/logs/browser-control-profiles.json");
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  for (const contents of ["null", "[]", '{"Work":"not-a-uuid"}', '{"../invalid":"' + id + '"}', "invalid-json"]) {
+    await fs.writeFile(file, contents, { mode: 0o600 });
+    await assert.rejects(run("set-profile", "--name", "Work", "--profile-id", id), (error) => error.stderr.includes("browser_profile_config_invalid"));
+    assert.equal(await fs.readFile(file, "utf8"), contents);
+  }
+  await fs.writeFile(file, "{}"); await fs.chmod(file, 0o644);
+  await assert.rejects(run("profiles"), (error) => error.stderr.includes("browser_profile_config_invalid"));
+  await fs.rm(file); const target = path.join(directory, "keep.json"); await fs.writeFile(target, "{}", { mode: 0o600 }); await fs.symlink(target, file);
+  await assert.rejects(run("set-profile", "--name", "Work", "--profile-id", id), (error) => error.stderr.includes("browser_profile_config_invalid"));
+  assert.equal(await fs.readFile(target, "utf8"), "{}");
 });
