@@ -4,7 +4,10 @@
 <title>Bitty Browser Control</title>
 <style>body{font:14px system-ui;width:360px;padding:12px}input{box-sizing:border-box;width:100%;font:12px monospace;padding:8px}</style>
 <h1>Bitty Browser Control</h1>
-<p>このChromeプロフィールの接続IDです。接続先の指定に使ってください。ChromeやRunnerへの再接続で変わります。</p>
+<p>プロフィールIDはこのChromeプロフィールに保存されます。一度指定すれば、ChromeやRunnerへの再接続後も同じIDを使えます。</p>
+<label for="profile-id">プロフィールID（固定）</label>
+<input id="profile-id" readonly aria-describedby="status">
+<p>接続IDは接続ごとに変わります。</p>
 <label for="browser-id">接続ID</label>
 <input id="browser-id" readonly aria-describedby="status">
 <p id="status" role="status">接続を確認しています…</p>

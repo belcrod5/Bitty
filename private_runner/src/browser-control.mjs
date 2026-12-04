@@ -205,7 +205,7 @@ export function createBrowserControlHttp({ service, extension, json, readJsonBod
       if (req.method === "GET" && pathname === "/browser-control/browsers") json(res, 200, extension.browsers(subjectId));
       else if (req.method === "GET" && pathname === "/browser-control/targets") {
         const url = new URL(req.url, "http://runner.local");
-        json(res, 200, await extension.discover(subjectId, url.searchParams.get("origin"), url.searchParams.get("urlHash"), url.searchParams.get("browserId")));
+        json(res, 200, await extension.discover(subjectId, url.searchParams.get("origin"), url.searchParams.get("urlHash"), url.searchParams.get("browserId"), url.searchParams.get("profileId")));
       }
       else if (req.method === "POST" && pathname === "/browser-control/requests") json(res, 200, await service.request(subjectId, await readJsonBody(req, 8192)));
       else if (req.method === "POST" && /^\/browser-control\/requests\/[a-f0-9-]{36}\/cancel$/.test(pathname)) {

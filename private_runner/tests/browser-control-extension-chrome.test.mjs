@@ -80,11 +80,11 @@ test("isolated Chrome profiles select the same live tab through Native Messaging
   const companionId = (await call(chromeSocket, "Extensions.loadUnpacked", { path: companion })).id;
   await eventually(() => companionReady);
   assert.equal((await call(chromeSocket, "Extensions.loadUnpacked", { path: installed.extensionPath })).id, installed.extensionId);
-  let selectedBrowserId = null;
-  const discover = () => broker.discover("isolated-owner", origin, null, selectedBrowserId);
+  let selectedBrowserId = null, selectedProfileId = null;
+  const discover = () => broker.discover("isolated-owner", origin, null, null, selectedProfileId);
   const discovery = await eventually(async () => { try { return await discover(); } catch { return null; } });
   assert.equal(discovery.targets.length, 1); assert.equal(discovery.targets[0].targetId, tab.id);
-  selectedBrowserId = discovery.browserId;
+  selectedBrowserId = discovery.browserId; selectedProfileId = discovery.profileId; assert.ok(selectedProfileId);
   // Both native connections serve the same URL. Only an explicitly selected connection may own its tab.
   const secondProfile = path.join(root, "second-profile"); await fs.mkdir(secondProfile);
   await fs.cp(path.join(profile, "NativeMessagingHosts"), path.join(secondProfile, "NativeMessagingHosts"), { recursive: true });
@@ -98,12 +98,16 @@ test("isolated Chrome profiles select the same live tab through Native Messaging
   await eventually(() => broker.browsers("isolated-owner").browsers.length === 2);
   await assert.rejects(broker.discover("isolated-owner", origin), { code: "browser_extension_ambiguous" });
   const secondBrowserId = broker.browsers("isolated-owner").browsers.find((entry) => entry.browserId !== selectedBrowserId).browserId;
-  const secondDiscovery = await broker.discover("isolated-owner", origin, null, secondBrowserId);
+  const secondProfileId = broker.browsers("isolated-owner").browsers.find((entry) => entry.browserId === secondBrowserId).profileId;
+  assert.ok(secondProfileId); assert.notEqual(secondProfileId, selectedProfileId);
+  const secondDiscovery = await broker.discover("isolated-owner", origin, null, null, secondProfileId);
   assert.deepEqual(secondDiscovery.targets.map((target) => target.targetId), [secondTab.id]);
   assert.deepEqual((await discover()).targets.map((target) => target.targetId), [tab.id]);
   const popup = await call(secondChromeSocket, "Target.createTarget", { url: `chrome-extension://${installed.extensionId}/popup.html` });
   const popupSocket = await connect(`ws://127.0.0.1:${secondPort}/devtools/page/${popup.targetId}`);
   await eventually(async () => (await call(popupSocket, "Runtime.evaluate", { expression: 'document.getElementById("browser-id")?.value', returnByValue: true })).result.value === secondBrowserId);
+  assert.equal((await call(popupSocket, "Runtime.evaluate", { expression: 'document.getElementById("profile-id").value', returnByValue: true })).result.value, secondProfileId);
+  assert.equal((await call(popupSocket, "Runtime.evaluate", { expression: 'chrome.storage.local.get("profileId")', awaitPromise: true, returnByValue: true })).result.value.profileId, secondProfileId);
   await call(secondChromeSocket, "Target.closeTarget", { targetId: popup.targetId });
   await call(chromeSocket, "Target.createTarget", { url: `${origin}/other` });
   await call(chromeSocket, "Target.createTarget", { url: `${origin}/third` });
@@ -136,12 +140,10 @@ test("isolated Chrome profiles select the same live tab through Native Messaging
   await eventually(() => invalidated.includes("connection_closed"));
   const rediscovered = await eventually(async () => {
     if (nativeConnections <= previousConnections) return null;
-    for (const candidate of broker.browsers("isolated-owner").browsers) {
-      try { const result = await broker.discover("isolated-owner", origin, null, candidate.browserId); if (result.targets.some((target) => target.targetId === tab.id)) return result; } catch {}
-    }
-    return null;
+    try { return await discover(); } catch { return null; }
   });
   selectedBrowserId = rediscovered.browserId;
+  assert.equal(rediscovered.profileId, selectedProfileId);
   await assert.rejects(broker.discover("isolated-owner", origin, null, target.browserId), { code: "browser_extension_connection_changed" });
   assert.notEqual(rediscovered.browserId, target.browserId); assert.ok(rediscovered.targets.some((target) => target.targetId === tab.id));
   assert.throws(() => broker.open("isolated-owner", target), { code: "browser_extension_connection_changed" });
@@ -159,11 +161,14 @@ test("isolated Chrome profiles select the same live tab through Native Messaging
   await assert.rejects(browser.input({ type: "text", text: "must not replay" }, oldFrameId), { code: "stale_frame" });
   assert.deepEqual(invalidated, ["connection_closed"], "a real document navigation must not interrupt control");
   browser.close(); browser = null;
-  let currentSecond;
-  for (const candidate of broker.browsers("isolated-owner").browsers) {
-    const result = await broker.discover("isolated-owner", origin, null, candidate.browserId);
-    if (result.targets.some((target) => target.targetId === secondTab.id)) currentSecond = result.browserId;
-  }
+  const currentSecond = (await broker.discover("isolated-owner", origin, null, null, secondProfileId)).browserId;
+  assert.notEqual(currentSecond, secondBrowserId);
+  await assert.rejects(broker.discover("isolated-owner", origin, null, secondBrowserId), { code: "browser_extension_connection_changed" });
+  const recoveredPopup = await call(secondChromeSocket, "Target.createTarget", { url: `chrome-extension://${installed.extensionId}/popup.html` });
+  const recoveredPopupSocket = await connect(`ws://127.0.0.1:${secondPort}/devtools/page/${recoveredPopup.targetId}`);
+  await eventually(async () => (await call(recoveredPopupSocket, "Runtime.evaluate", { expression: 'document.getElementById("profile-id")?.value', returnByValue: true })).result.value === secondProfileId);
+  assert.equal((await call(recoveredPopupSocket, "Runtime.evaluate", { expression: 'chrome.storage.local.get("profileId")', awaitPromise: true, returnByValue: true })).result.value.profileId, secondProfileId);
+  await call(secondChromeSocket, "Target.closeTarget", { targetId: recoveredPopup.targetId });
   assert.ok(currentSecond); frame = null; focuses.length = 0;
   browser = await prepareBrowserControl({ browserId: currentSecond, targetId: secondTab.id, origin, label: "Second profile" }, options);
   await browser.start(); await eventually(() => frame); await click(100, 50); await eventually(() => focuses.at(-1)?.editable);

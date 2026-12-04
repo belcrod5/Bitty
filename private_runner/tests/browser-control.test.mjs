@@ -398,14 +398,17 @@ test("extension discovery HTTP is local-only and returns fixed recovery codes in
   await handler(request, {}, "/browser-control/targets"); assert.equal(calls.length, 0); assert.equal(replies.at(-1).status, 403);
   request[RUNNER_AUTHENTICATION] = { local: true, ownerSubjectId: "owner" };
   await handler(request, {}, "/browser-control/targets");
-  assert.deepEqual(calls, [["owner", "https://example.com", null, null]]);
+  assert.deepEqual(calls, [["owner", "https://example.com", null, null, null]]);
   assert.deepEqual(replies.at(-1), { status: 400, body: { status: "browser_extension_not_connected" } });
   request.url += "&urlHash=" + "a".repeat(64);
   await handler(request, {}, "/browser-control/targets");
-  assert.deepEqual(calls.at(-1), ["owner", "https://example.com", "a".repeat(64), null]);
+  assert.deepEqual(calls.at(-1), ["owner", "https://example.com", "a".repeat(64), null, null]);
   request.url += "&browserId=ca06417e-159e-4929-a97d-17ca1c189e01";
   await handler(request, {}, "/browser-control/targets");
   assert.equal(calls.at(-1)[3], "ca06417e-159e-4929-a97d-17ca1c189e01");
+  request.url = "/browser-control/targets?origin=https%3A%2F%2Fexample.com&profileId=97ed42b9-1a81-41b1-a05f-214e8d13200a";
+  await handler(request, {}, "/browser-control/targets");
+  assert.deepEqual(calls.at(-1), ["owner", "https://example.com", null, null, "97ed42b9-1a81-41b1-a05f-214e8d13200a"]);
 });
 
 test("an authenticated user can complete a paused recovery without opening or replaying its browser", async (t) => {

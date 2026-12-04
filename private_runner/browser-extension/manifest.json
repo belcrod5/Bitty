@@ -1,11 +1,12 @@
 {
   "manifest_version": 3,
   "name": "Bitty Browser Control",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Operate this Chrome profile privately from Bitty.",
   "permissions": [
     "debugger",
-    "nativeMessaging"
+    "nativeMessaging",
+    "storage"
   ],
   "background": {
     "service_worker": "background.js"

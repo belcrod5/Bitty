@@ -138,3 +138,25 @@ test("CLI lists connection IDs only and explicit discovery rejects a different b
   await assert.rejects(run("browsers", "--browser-id", browserId));
   assert.equal(calls, 3);
 });
+
+test("CLI reuses a fixed profile ID, validates its echo and returns fresh connection metadata", async (t) => {
+  const profileId = "97ed42b9-1a81-41b1-a05f-214e8d13200a"; let calls = 0;
+  const run = await fixture(t, (req, res) => {
+    calls++;
+    if (calls === 1) {
+      assert.equal(req.url, "/browser-control/browsers");
+      res.end(JSON.stringify({ browsers: [{ browserId: id, profileId, extra: "PRIVATE" }] }));
+    } else {
+      assert.equal(req.url, `/browser-control/targets?origin=https%3A%2F%2Fexample.com&profileId=${profileId}`);
+      res.end(JSON.stringify({ browserId: id, ...(calls === 2 ? { profileId } : calls === 3 ? { profileId: id } : {}), targets: [], extra: "PRIVATE" }));
+    }
+  });
+  assert.deepEqual(JSON.parse((await run("browsers")).stdout), { browsers: [{ browserId: id, profileId }] });
+  const args = ["discover", "--origin", "https://example.com", "--profile-id", profileId];
+  assert.deepEqual(JSON.parse((await run(...args)).stdout), { browserId: id, profileId, targets: [] });
+  await assert.rejects(run(...args), (error) => error.stderr.includes("browser_extension_connection_changed"));
+  await assert.rejects(run(...args), (error) => error.stderr.includes("browser_extension_update_required"));
+  await assert.rejects(run(...args, "--browser-id", id));
+  await assert.rejects(run("discover", "--origin", "https://example.com", "--profile-id", "wrong"));
+  assert.equal(calls, 4);
+});

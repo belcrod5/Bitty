@@ -2,7 +2,7 @@ const runs = new Map();
 const commands = new Set(["Page.enable", "Page.getFrameTree", "Page.getLayoutMetrics", "Page.bringToFront", "Page.startScreencast", "Page.stopScreencast", "Page.screencastFrameAck", "Page.createIsolatedWorld", "Page.addScriptToEvaluateOnNewDocument", "Page.removeScriptToEvaluateOnNewDocument", "Runtime.enable", "Runtime.addBinding", "Runtime.removeBinding", "Runtime.evaluate", "Target.setAutoAttach", "Emulation.setFocusEmulationEnabled", "Input.dispatchMouseEvent", "Input.insertText", "Input.dispatchKeyEvent"]);
 const allowedEvents = new Set(["Target.attachedToTarget", "Target.detachedFromTarget", "Runtime.executionContextCreated", "Runtime.executionContextDestroyed", "Runtime.executionContextsCleared", "Runtime.bindingCalled", "Page.frameAttached", "Page.frameStartedNavigating", "Page.frameNavigated", "Page.navigatedWithinDocument", "Page.frameStoppedLoading", "Inspector.detached", "Inspector.targetCrashed", "Page.frameDetached", "Page.screencastFrame"]);
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
-let port, browserId = null;
+let port, initializing, browserId = null, profileId = null, identityError = false;
 const originOf = (value) => { try { const url = new URL(value); return ["http:", "https:"].includes(url.protocol) ? url.origin : null; } catch { return null; } };
 const post = (value) => { try { port?.postMessage(value); } catch {} };
 const debuggee = (run, sessionId) => ({ tabId: run.tabId, ...(sessionId ? { sessionId } : {}) });
@@ -140,19 +140,40 @@ chrome.debugger.onDetach.addListener((source) => {
   post({ type: "closed", controlId: run.id });
 });
 function connect() {
-  if (port) return;
-  port = chrome.runtime.connectNative("com.bitty.browser_control");
-  const current = port;
-  port.onMessage.addListener((message) => { if (port === current) void receive(message); });
-  port.onDisconnect.addListener(() => {
-    void chrome.runtime.lastError;
-    if (port !== current) return;
-    port = null; browserId = null; for (const run of runs.values()) void stop(run);
-    setTimeout(connect, 5000);
-  });
+  if (port || initializing || identityError) return;
+  initializing = (async () => {
+    if (!profileId) {
+      try {
+        let stored = (await chrome.storage.local.get("profileId")).profileId;
+        if (stored === undefined) {
+          const created = crypto.randomUUID();
+          await chrome.storage.local.set({ profileId: created });
+          stored = (await chrome.storage.local.get("profileId")).profileId;
+          if (stored !== created) throw new Error();
+        }
+        if (typeof stored !== "string" || !uuid.test(stored)) throw new Error();
+        profileId = stored;
+      } catch { identityError = true; return; }
+    }
+    try {
+      const current = chrome.runtime.connectNative("com.bitty.browser_control");
+      port = current;
+      current.onMessage.addListener((message) => { if (port === current) void receive(message); });
+      current.onDisconnect.addListener(() => {
+        void chrome.runtime.lastError;
+        if (port !== current) return;
+        port = null; browserId = null; for (const run of runs.values()) void stop(run);
+        setTimeout(connect, 5000);
+      });
+      current.postMessage({ type: "hello", version: 1, profileId });
+    } catch {
+      const failed = port; port = null; browserId = null;
+      failed?.disconnect(); setTimeout(connect, 5000);
+    }
+  })().finally(() => { initializing = null; });
 }
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
-  if (sender.id === chrome.runtime.id && sender.url === chrome.runtime.getURL("popup.html") && message?.type === "browserIdentity") reply({ browserId });
+  if (sender.id === chrome.runtime.id && sender.url === chrome.runtime.getURL("popup.html") && message?.type === "browserIdentity") reply({ browserId, profileId, identityError });
 });
 chrome.runtime.onStartup.addListener(connect);
 chrome.runtime.onInstalled.addListener(connect);
