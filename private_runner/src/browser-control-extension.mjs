@@ -36,11 +36,15 @@ export function createBrowserControlExtension({ sendMessage, timeoutMs = 5000 } 
     for (const control of [...controls.values()]) if (control.client === client) control.socket.terminate();
   }
   const service = {
-    async discover(subjectId, origin, urlHash = null) {
+    browsers(subjectId) {
+      return { browsers: [...clients.values()].filter((client) => client.subjectId === subjectId).map((client) => ({ browserId: client.id })) };
+    },
+    async discover(subjectId, origin, urlHash = null, browserId = null) {
       let url; try { url = new URL(origin); } catch { throw fail(); }
       if (!["http:", "https:"].includes(url.protocol) || url.origin !== origin) throw fail();
       if (urlHash !== null && (typeof urlHash !== "string" || !/^[a-f0-9]{64}$/.test(urlHash))) throw fail();
-      const client = clientFor(subjectId), reply = await request(client, { type: "discover", origin, ...(urlHash ? { urlHash } : {}) });
+      if (browserId !== null && (typeof browserId !== "string" || !uuid.test(browserId))) throw fail();
+      const client = clientFor(subjectId, browserId), reply = await request(client, { type: "discover", origin, ...(urlHash ? { urlHash } : {}) });
       if (urlHash && reply.urlHash !== urlHash) throw fail("browser_extension_update_required");
       if (!Array.isArray(reply.targets) || reply.targets.length > 100) throw fail();
       const targets = reply.targets.map((entry) => {
@@ -50,6 +54,7 @@ export function createBrowserControlExtension({ sendMessage, timeoutMs = 5000 } 
       return { browserId: client.id, targets, ...(urlHash ? { urlHash } : {}) };
     },
     open(subjectId, target) {
+      if (typeof target?.browserId !== "string" || !uuid.test(target.browserId)) throw fail();
       const client = clientFor(subjectId, target.browserId), id = randomUUID();
       const socket = new EventEmitter(); socket.readyState = 0;
       const control = { client, socket }; controls.set(id, control);
@@ -93,7 +98,7 @@ export function createBrowserControlExtension({ sendMessage, timeoutMs = 5000 } 
       if (!payload || typeof payload !== "object" || Array.isArray(payload)) return true;
       if (payload.type === "hello" && payload.version === 1) {
         if (!clients.has(ws)) clients.set(ws, { ws, id: randomUUID(), subjectId: auth.ownerSubjectId });
-        try { send(clients.get(ws), { type: "ready" }); } catch { disconnect(ws); }
+        try { send(clients.get(ws), { type: "ready", browserId: clients.get(ws).id }); } catch { disconnect(ws); }
         return true;
       }
       const client = clients.get(ws); if (!client || client.subjectId !== auth.ownerSubjectId) return true;

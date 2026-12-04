@@ -78,6 +78,8 @@ test("installer is read-only by default, installs stable copied payloads, and re
   assert.ok((await fs.readFile(path.join(payload, "node_modules/ws/LICENSE"), "utf8")).includes("MIT"));
   assert.equal((await fs.readFile(launcher, "utf8")).includes(path.join(source, "private_runner/src")), false);
   assert.deepEqual(JSON.parse(await fs.readFile(manifestPath, "utf8")).allowed_origins, [`chrome-extension://${applied.extensionId}/`]);
+  for (const name of ["popup.html", "popup.js"]) assert.equal(await fs.readFile(path.join(applied.extensionPath, name), "utf8"), await fs.readFile(path.join(source, "private_runner/browser-extension", name), "utf8"));
+  assert.equal(JSON.parse(await fs.readFile(path.join(applied.extensionPath, "manifest.json"), "utf8")).action.default_popup, "popup.html");
   const before = await fs.readFile(path.join(applied.extensionPath, "background.js"), "utf8");
   await fs.rm(manifestPath); await fs.symlink(path.join(f.root, "keep"), manifestPath);
   await assert.rejects(run("--apply")); assert.equal(await fs.readFile(path.join(applied.extensionPath, "background.js"), "utf8"), before);

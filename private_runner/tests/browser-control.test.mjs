@@ -398,11 +398,14 @@ test("extension discovery HTTP is local-only and returns fixed recovery codes in
   await handler(request, {}, "/browser-control/targets"); assert.equal(calls.length, 0); assert.equal(replies.at(-1).status, 403);
   request[RUNNER_AUTHENTICATION] = { local: true, ownerSubjectId: "owner" };
   await handler(request, {}, "/browser-control/targets");
-  assert.deepEqual(calls, [["owner", "https://example.com", null]]);
+  assert.deepEqual(calls, [["owner", "https://example.com", null, null]]);
   assert.deepEqual(replies.at(-1), { status: 400, body: { status: "browser_extension_not_connected" } });
   request.url += "&urlHash=" + "a".repeat(64);
   await handler(request, {}, "/browser-control/targets");
-  assert.deepEqual(calls.at(-1), ["owner", "https://example.com", "a".repeat(64)]);
+  assert.deepEqual(calls.at(-1), ["owner", "https://example.com", "a".repeat(64), null]);
+  request.url += "&browserId=ca06417e-159e-4929-a97d-17ca1c189e01";
+  await handler(request, {}, "/browser-control/targets");
+  assert.equal(calls.at(-1)[3], "ca06417e-159e-4929-a97d-17ca1c189e01");
 });
 
 test("an authenticated user can complete a paused recovery without opening or replaying its browser", async (t) => {
@@ -412,4 +415,14 @@ test("an authenticated user can complete a paused recovery without opening or re
   assert.equal(f.service.getResult("owner", f.body.requestId).status, "pending");
   f.service.handleMessage(f.ws, { ...message, requestId: randomUUID() }, f.auth); await tick();
   assert.equal(f.service.getResult("owner", f.body.requestId).status, "completed"); assert.equal(f.prepared(), 0); assert.deepEqual(f.inputs, []);
+});
+
+
+test("browser connection listing is local-only and scoped to the authenticated owner", async () => {
+  const calls = [], replies = [];
+  const handler = createBrowserControlHttp({ extension: { browsers: (owner) => { calls.push(owner); return { browsers: [] }; } }, json: (_res, status, body) => replies.push({ status, body }) });
+  const request = { method: "GET", url: "/browser-control/browsers" };
+  await handler(request, {}, request.url); assert.equal(replies.at(-1).status, 403); assert.deepEqual(calls, []);
+  request[RUNNER_AUTHENTICATION] = { local: true, ownerSubjectId: "owner" };
+  await handler(request, {}, request.url); assert.deepEqual(calls, ["owner"]); assert.deepEqual(replies.at(-1), { status: 200, body: { browsers: [] } });
 });

@@ -117,3 +117,24 @@ test("exact observed URL discovery sends only its fingerprint, checks filter sup
     await assert.rejects(run("discover", "--origin", "https://example.com", "--url", invalid));
   assert.equal(calls, 3);
 });
+
+test("CLI lists connection IDs only and explicit discovery rejects a different browser without fallback", async (t) => {
+  const browserId = "ca06417e-159e-4929-a97d-17ca1c189e01"; let calls = 0;
+  const run = await fixture(t, (req, res) => {
+    calls++;
+    if (calls === 1) {
+      assert.equal(req.url, "/browser-control/browsers");
+      res.end(JSON.stringify({ browsers: [{ browserId, private: "PRIVATE" }], extra: "PRIVATE" }));
+    } else {
+      assert.equal(req.url, `/browser-control/targets?origin=https%3A%2F%2Fexample.com&browserId=${browserId}`);
+      res.end(JSON.stringify({ browserId: calls === 2 ? browserId : id, targets: [{ targetId: "PAGE", tabId: 1, origin: "https://example.com" }] }));
+    }
+  });
+  assert.deepEqual(JSON.parse((await run("browsers")).stdout), { browsers: [{ browserId }] });
+  const args = ["discover", "--origin", "https://example.com", "--browser-id", browserId];
+  assert.equal(JSON.parse((await run(...args)).stdout).browserId, browserId);
+  await assert.rejects(run(...args), (error) => error.stderr.includes("browser_extension_connection_changed"));
+  for (const invalid of ["", "wrong", "../private"]) await assert.rejects(run("discover", "--origin", "https://example.com", "--browser-id", invalid));
+  await assert.rejects(run("browsers", "--browser-id", browserId));
+  assert.equal(calls, 3);
+});
