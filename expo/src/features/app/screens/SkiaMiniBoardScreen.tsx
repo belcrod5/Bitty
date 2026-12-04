@@ -45,6 +45,7 @@ import {
   withTiming,
   withSequence,
   type SharedValue,
+  type WithTimingConfig,
 } from "react-native-reanimated";
 import { useRunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketContext";
 import { parseOptionalSessionId } from "../utils/llmSession";
@@ -127,9 +128,13 @@ import {
   type SkiaBoardSectionRect,
 } from "../utils/skiaBoardSectionGeometry";
 
-const ZOOM_ANIMATION = {
+const WHEEL_ZOOM_ANIMATION = {
   duration: 100,
   easing: Easing.out(Easing.cubic),
+};
+const DOUBLE_TAP_ZOOM_ANIMATION = {
+  duration: 300,
+  easing: Easing.inOut(Easing.cubic),
 };
 // 指を止めてから離した場合など、この時間より古いピンチ速度では慣性を開始しない。
 const PINCH_MOMENTUM_MAX_AGE_MS = 120;
@@ -888,7 +893,7 @@ export function SkiaMiniBoardScreen({
   const boardX = useSharedValue(0);
   const boardY = useSharedValue(0);
   const scale = useSharedValue(1);
-  const doubleTapRestoreScale = useSharedValue<number | null>(null);
+  const doubleTapZoomTargets = useSharedValue<{ nextScale: number; alternateScale: number } | null>(null);
   const { markViewportInteraction, persistViewport } = useSkiaBoardViewportPersistence({
     x: boardX, y: boardY, scale,
   });
@@ -1733,13 +1738,13 @@ export function SkiaMiniBoardScreen({
       return null;
     };
 
-    const animateViewport = (x: number, y: number, nextScale: number) => {
+    const animateViewport = (x: number, y: number, nextScale: number, animation: WithTimingConfig) => {
       "worklet";
-      scale.value = withTiming(nextScale, ZOOM_ANIMATION, (finished) => {
+      scale.value = withTiming(nextScale, animation, (finished) => {
         if (finished) runOnJS(persistViewport)(x, y, nextScale);
       });
-      boardX.value = withTiming(x, ZOOM_ANIMATION);
-      boardY.value = withTiming(y, ZOOM_ANIMATION);
+      boardX.value = withTiming(x, animation);
+      boardY.value = withTiming(y, animation);
     };
 
     const tap = Gesture.Tap()
@@ -1773,14 +1778,14 @@ export function SkiaMiniBoardScreen({
         if (!success || touchSequenceHadMultiplePointers.value || toolMode.value === "section") return;
         releaseGestureFrameLoop();
         stopCameraMotion();
-        const restoreScale = doubleTapRestoreScale.value;
-        const nextScale = restoreScale ?? (scale.value > MIN_SCALE
-          ? Math.max(MIN_SCALE, scale.value / 2)
-          : Math.min(MAX_SCALE, scale.value * 2));
-        doubleTapRestoreScale.value = restoreScale === null ? scale.value : null;
+        const targets = doubleTapZoomTargets.value ?? (scale.value > MIN_SCALE
+          ? { nextScale: Math.max(MIN_SCALE, scale.value / 2), alternateScale: Math.min(MAX_SCALE, scale.value * 2) }
+          : { nextScale: Math.min(MAX_SCALE, scale.value * 2), alternateScale: scale.value });
+        const nextScale = targets.nextScale;
+        doubleTapZoomTargets.value = { nextScale: targets.alternateScale, alternateScale: nextScale };
         const x = (event.x - boardX.value) / scale.value;
         const y = (event.y - boardY.value) / scale.value;
-        animateViewport(event.x - x * nextScale, event.y - y * nextScale, nextScale);
+        animateViewport(event.x - x * nextScale, event.y - y * nextScale, nextScale, DOUBLE_TAP_ZOOM_ANIMATION);
       });
 
     // 長押しの移動許容内ではpanがactiveにならないため、選択状態に関係なく
@@ -1808,7 +1813,7 @@ export function SkiaMiniBoardScreen({
       .onStart((event) => {
         // 直前のパンの未反映目標値を適用してから、現在のカメラ値を基準にする。
         flushGestureTargets();
-        doubleTapRestoreScale.value = null;
+        doubleTapZoomTargets.value = null;
         gestureStartScale.value = scale.value;
         pinchBoardX.value = (event.focalX - boardX.value) / scale.value;
         pinchBoardY.value = (event.focalY - boardY.value) / scale.value;
@@ -1878,7 +1883,7 @@ export function SkiaMiniBoardScreen({
           requestGestureFrameLoop();
           return;
         }
-        animateViewport(nextBoardX, nextBoardY, nextScale);
+        animateViewport(nextBoardX, nextBoardY, nextScale, WHEEL_ZOOM_ANIMATION);
       })
       .onFinalize(() => {
         // パンより先にピンチだけが終わる系列(3本指等)でもループを止め、常駐を防ぐ。
@@ -1901,7 +1906,7 @@ export function SkiaMiniBoardScreen({
     commitNewSection,
     commitSectionRect,
     draftSection,
-    doubleTapRestoreScale,
+    doubleTapZoomTargets,
     gestureStartScale,
     gestureStartX,
     gestureStartY,
@@ -1944,7 +1949,7 @@ export function SkiaMiniBoardScreen({
   // カード位置には触らず、パン・ズームだけを初期化する(整頓ボタンとの差別化)。
   const resetViewport = () => {
     stopCameraMotion();
-    doubleTapRestoreScale.value = null;
+    doubleTapZoomTargets.value = null;
     boardX.value = 0;
     boardY.value = 0;
     scale.value = 1;

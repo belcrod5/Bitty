@@ -802,7 +802,7 @@ function fireCardTap() {
   gestureRegistry().Tap.onEnd({ x: 30, y: 30 }, true);
 }
 
-test("blank double taps toggle zoom around the tap and retain the restore scale across panning", async () => {
+test("blank double taps toggle zoom around the tap and retain their zoom endpoints across panning", async () => {
   await render(<SkiaMiniBoardScreen onStartNewSessionInDirectory={jest.fn()} openSessionHistoryPopup={jest.fn()} />);
   const { withTiming } = require("react-native-reanimated") as { withTiming: jest.Mock };
   const registry = gestureRegistry();
@@ -841,13 +841,13 @@ test("blank double taps toggle zoom around the tap and retain the restore scale 
   });
   withTiming.mockClear();
   await act(async () => { registry.DoubleTap.onEnd({ x: 800, y: 700 }, true); });
-  expect(withTiming.mock.calls.map(([target]) => target)).toEqual([1, 120, 60]);
+  expect(withTiming.mock.calls.map(([target]) => target)).toEqual([2, -560, -580]);
   withTiming.mockClear();
   await act(async () => { registry.DoubleTap.onEnd({ x: 800, y: 700 }, true); });
   expect(withTiming.mock.calls.map(([target]) => target)).toEqual([0.5, 460, 380]);
 });
 
-test("double-tap zoom restores an arbitrary pinch scale around each tapped point", async () => {
+test("double-tap zoom derives stable endpoints from an arbitrary pinch scale and clamps the zoom-in endpoint", async () => {
   await render(<SkiaMiniBoardScreen onStartNewSessionInDirectory={jest.fn()} openSessionHistoryPopup={jest.fn()} />);
   const registry = gestureRegistry();
   await act(async () => {
@@ -862,15 +862,20 @@ test("double-tap zoom restores an arbitrary pinch scale around each tapped point
   withTiming.mockClear();
   await act(async () => { registry.DoubleTap.onEnd({ x: 900, y: 800 }, true); });
   const targets = withTiming.mock.calls.map(([target]) => target);
-  expect(targets[0]).toBe(1.6);
-  expect(targets[1]).toBeCloseTo(-580);
-  expect(targets[2]).toBeCloseTo(-520);
+  expect(targets[0]).toBe(2.5);
+  expect(targets[1]).toBeCloseTo(-1412.5);
+  expect(targets[2]).toBeCloseTo(-1262.5);
+  for (const expectedScale of [0.8, 2.5, 0.8, 2.5]) {
+    withTiming.mockClear();
+    await act(async () => { registry.DoubleTap.onEnd({ x: 900, y: 800 }, true); });
+    expect(withTiming.mock.calls[0][0]).toBe(expectedScale);
+  }
 });
 
 test.each([
-  { initialScale: 0.25, firstScale: 0.5 },
-  { initialScale: 0.3, firstScale: 0.25 },
-])("double-tap zoom remains reversible at initial scale $initialScale", async ({ initialScale, firstScale }) => {
+  { initialScale: 0.25, firstScale: 0.5, secondScale: 0.25 },
+  { initialScale: 0.3, firstScale: 0.25, secondScale: 0.6 },
+])("double-tap zoom remains reversible at initial scale $initialScale", async ({ initialScale, firstScale, secondScale }) => {
   await render(<SkiaMiniBoardScreen onStartNewSessionInDirectory={jest.fn()} openSessionHistoryPopup={jest.fn()} />);
   const registry = gestureRegistry();
   await act(async () => {
@@ -884,10 +889,13 @@ test.each([
   expect(withTiming.mock.calls[0][0]).toBe(firstScale);
   withTiming.mockClear();
   await act(async () => { registry.DoubleTap.onEnd({ x: 800, y: 700 }, true); });
-  expect(withTiming.mock.calls[0][0]).toBe(initialScale);
+  expect(withTiming.mock.calls[0][0]).toBe(secondScale);
+  withTiming.mockClear();
+  await act(async () => { registry.DoubleTap.onEnd({ x: 800, y: 700 }, true); });
+  expect(withTiming.mock.calls[0][0]).toBe(firstScale);
 });
 
-test.each([1, 2])("manual zoom with %i pointers replaces a pending double-tap restore scale", async (numberOfPointers) => {
+test.each([1, 2])("manual zoom with %i pointers replaces the double-tap zoom baseline", async (numberOfPointers) => {
   const platformDescriptor = Object.getOwnPropertyDescriptor(Platform, "OS");
   Object.defineProperty(Platform, "OS", { configurable: true, value: "macos" });
   try {
@@ -907,13 +915,16 @@ test.each([1, 2])("manual zoom with %i pointers replaces a pending double-tap re
     expect(withTiming.mock.calls[0][0]).toBe(0.375);
     withTiming.mockClear();
     await act(async () => { registry.DoubleTap.onEnd({ x: 800, y: 700 }, true); });
-    expect(withTiming.mock.calls[0][0]).toBe(0.75);
+    expect(withTiming.mock.calls[0][0]).toBe(1.5);
+    withTiming.mockClear();
+    await act(async () => { registry.DoubleTap.onEnd({ x: 800, y: 700 }, true); });
+    expect(withTiming.mock.calls[0][0]).toBe(0.375);
   } finally {
     if (platformDescriptor) Object.defineProperty(Platform, "OS", platformDescriptor);
   }
 });
 
-test("resetting the viewport discards the previous double-tap restore scale", async () => {
+test("resetting the viewport discards the previous double-tap zoom endpoints", async () => {
   const screen = await render(<SkiaMiniBoardScreen onStartNewSessionInDirectory={jest.fn()} openSessionHistoryPopup={jest.fn()} />);
   await act(async () => {
     const registry = gestureRegistry();
@@ -928,6 +939,9 @@ test("resetting the viewport discards the previous double-tap restore scale", as
   withTiming.mockClear();
   await act(async () => { gestureRegistry().DoubleTap.onEnd({ x: 800, y: 700 }, true); });
   expect(withTiming.mock.calls.map(([target]) => target)).toEqual([0.5, 400, 350]);
+  withTiming.mockClear();
+  await act(async () => { gestureRegistry().DoubleTap.onEnd({ x: 800, y: 700 }, true); });
+  expect(withTiming.mock.calls[0][0]).toBe(2);
 });
 
 test("double-tap recognition rejects either tap on a card or section and rejects multiple pointers", async () => {
