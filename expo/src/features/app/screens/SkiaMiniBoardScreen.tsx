@@ -888,6 +888,7 @@ export function SkiaMiniBoardScreen({
   const boardX = useSharedValue(0);
   const boardY = useSharedValue(0);
   const scale = useSharedValue(1);
+  const doubleTapRestoreScale = useSharedValue<number | null>(null);
   const { markViewportInteraction, persistViewport } = useSkiaBoardViewportPersistence({
     x: boardX, y: boardY, scale,
   });
@@ -1772,7 +1773,11 @@ export function SkiaMiniBoardScreen({
         if (!success || touchSequenceHadMultiplePointers.value || toolMode.value === "section") return;
         releaseGestureFrameLoop();
         stopCameraMotion();
-        const nextScale = Math.max(MIN_SCALE, scale.value / 2);
+        const restoreScale = doubleTapRestoreScale.value;
+        const nextScale = restoreScale ?? (scale.value > MIN_SCALE
+          ? Math.max(MIN_SCALE, scale.value / 2)
+          : Math.min(MAX_SCALE, scale.value * 2));
+        doubleTapRestoreScale.value = restoreScale === null ? scale.value : null;
         const x = (event.x - boardX.value) / scale.value;
         const y = (event.y - boardY.value) / scale.value;
         animateViewport(event.x - x * nextScale, event.y - y * nextScale, nextScale);
@@ -1803,6 +1808,7 @@ export function SkiaMiniBoardScreen({
       .onStart((event) => {
         // 直前のパンの未反映目標値を適用してから、現在のカメラ値を基準にする。
         flushGestureTargets();
+        doubleTapRestoreScale.value = null;
         gestureStartScale.value = scale.value;
         pinchBoardX.value = (event.focalX - boardX.value) / scale.value;
         pinchBoardY.value = (event.focalY - boardY.value) / scale.value;
@@ -1895,6 +1901,7 @@ export function SkiaMiniBoardScreen({
     commitNewSection,
     commitSectionRect,
     draftSection,
+    doubleTapRestoreScale,
     gestureStartScale,
     gestureStartX,
     gestureStartY,
@@ -1937,6 +1944,7 @@ export function SkiaMiniBoardScreen({
   // カード位置には触らず、パン・ズームだけを初期化する(整頓ボタンとの差別化)。
   const resetViewport = () => {
     stopCameraMotion();
+    doubleTapRestoreScale.value = null;
     boardX.value = 0;
     boardY.value = 0;
     scale.value = 1;

@@ -802,7 +802,7 @@ function fireCardTap() {
   gestureRegistry().Tap.onEnd({ x: 30, y: 30 }, true);
 }
 
-test("blank double taps zoom out around the tap, preserve a panned viewport and clamp at the minimum", async () => {
+test("blank double taps toggle zoom around the tap and retain the restore scale across panning", async () => {
   await render(<SkiaMiniBoardScreen onStartNewSessionInDirectory={jest.fn()} openSessionHistoryPopup={jest.fn()} />);
   const { withTiming } = require("react-native-reanimated") as { withTiming: jest.Mock };
   const registry = gestureRegistry();
@@ -832,12 +832,102 @@ test("blank double taps zoom out around the tap, preserve a panned viewport and 
   onComplete(true);
   expect(mockPersistViewport).toHaveBeenLastCalledWith(420, 360, 0.5);
 
+  await act(async () => {
+    registry.Pan.onTouchesDown({ numberOfTouches: 1 });
+    registry.Pan.onBegin({ x: 800, y: 700 });
+    registry.Pan.onStart();
+    registry.Pan.onUpdate({ numberOfPointers: 1, translationX: 40, translationY: 20 });
+    registry.Pan.onFinalize();
+  });
   withTiming.mockClear();
   await act(async () => { registry.DoubleTap.onEnd({ x: 800, y: 700 }, true); });
-  expect(withTiming.mock.calls.map(([target]) => target)).toEqual([0.25, 610, 530]);
+  expect(withTiming.mock.calls.map(([target]) => target)).toEqual([1, 120, 60]);
   withTiming.mockClear();
   await act(async () => { registry.DoubleTap.onEnd({ x: 800, y: 700 }, true); });
-  expect(withTiming.mock.calls.map(([target]) => target)).toEqual([0.25, 610, 530]);
+  expect(withTiming.mock.calls.map(([target]) => target)).toEqual([0.5, 460, 380]);
+});
+
+test("double-tap zoom restores an arbitrary pinch scale around each tapped point", async () => {
+  await render(<SkiaMiniBoardScreen onStartNewSessionInDirectory={jest.fn()} openSessionHistoryPopup={jest.fn()} />);
+  const registry = gestureRegistry();
+  await act(async () => {
+    registry.Pinch.onStart({ focalX: 800, focalY: 700 });
+    registry.Pinch.onUpdate({ focalX: 800, focalY: 700, numberOfPointers: 2, scale: 1.6 });
+    registry.Pinch.onFinalize();
+  });
+  const { withTiming } = require("react-native-reanimated") as { withTiming: jest.Mock };
+  withTiming.mockClear();
+  await act(async () => { registry.DoubleTap.onEnd({ x: 800, y: 700 }, true); });
+  expect(withTiming.mock.calls.map(([target]) => target)).toEqual([0.8, 160, 140]);
+  withTiming.mockClear();
+  await act(async () => { registry.DoubleTap.onEnd({ x: 900, y: 800 }, true); });
+  const targets = withTiming.mock.calls.map(([target]) => target);
+  expect(targets[0]).toBe(1.6);
+  expect(targets[1]).toBeCloseTo(-580);
+  expect(targets[2]).toBeCloseTo(-520);
+});
+
+test.each([
+  { initialScale: 0.25, firstScale: 0.5 },
+  { initialScale: 0.3, firstScale: 0.25 },
+])("double-tap zoom remains reversible at initial scale $initialScale", async ({ initialScale, firstScale }) => {
+  await render(<SkiaMiniBoardScreen onStartNewSessionInDirectory={jest.fn()} openSessionHistoryPopup={jest.fn()} />);
+  const registry = gestureRegistry();
+  await act(async () => {
+    registry.Pinch.onStart({ focalX: 800, focalY: 700 });
+    registry.Pinch.onUpdate({ focalX: 800, focalY: 700, numberOfPointers: 2, scale: initialScale });
+    registry.Pinch.onFinalize();
+  });
+  const { withTiming } = require("react-native-reanimated") as { withTiming: jest.Mock };
+  withTiming.mockClear();
+  await act(async () => { registry.DoubleTap.onEnd({ x: 800, y: 700 }, true); });
+  expect(withTiming.mock.calls[0][0]).toBe(firstScale);
+  withTiming.mockClear();
+  await act(async () => { registry.DoubleTap.onEnd({ x: 800, y: 700 }, true); });
+  expect(withTiming.mock.calls[0][0]).toBe(initialScale);
+});
+
+test.each([1, 2])("manual zoom with %i pointers replaces a pending double-tap restore scale", async (numberOfPointers) => {
+  const platformDescriptor = Object.getOwnPropertyDescriptor(Platform, "OS");
+  Object.defineProperty(Platform, "OS", { configurable: true, value: "macos" });
+  try {
+    await render(<SkiaMiniBoardScreen onStartNewSessionInDirectory={jest.fn()} openSessionHistoryPopup={jest.fn()} />);
+    const registry = gestureRegistry();
+    await act(async () => {
+      registry.DoubleTap.onEnd({ x: 800, y: 700 }, true);
+      registry.Pinch.onBegin();
+      registry.Pinch.onStart({ focalX: 800, focalY: 700 });
+      registry.Pinch.onUpdate({ focalX: 800, focalY: 700, numberOfPointers, scale: 1.5 });
+      registry.Pinch.onFinalize();
+      registry.Pan.onTouchesDown({ numberOfTouches: 1 });
+    });
+    const { withTiming } = require("react-native-reanimated") as { withTiming: jest.Mock };
+    withTiming.mockClear();
+    await act(async () => { registry.DoubleTap.onEnd({ x: 800, y: 700 }, true); });
+    expect(withTiming.mock.calls[0][0]).toBe(0.375);
+    withTiming.mockClear();
+    await act(async () => { registry.DoubleTap.onEnd({ x: 800, y: 700 }, true); });
+    expect(withTiming.mock.calls[0][0]).toBe(0.75);
+  } finally {
+    if (platformDescriptor) Object.defineProperty(Platform, "OS", platformDescriptor);
+  }
+});
+
+test("resetting the viewport discards the previous double-tap restore scale", async () => {
+  const screen = await render(<SkiaMiniBoardScreen onStartNewSessionInDirectory={jest.fn()} openSessionHistoryPopup={jest.fn()} />);
+  await act(async () => {
+    const registry = gestureRegistry();
+    registry.Pinch.onStart({ focalX: 800, focalY: 700 });
+    registry.Pinch.onUpdate({ focalX: 800, focalY: 700, numberOfPointers: 2, scale: 1.6 });
+    registry.Pinch.onFinalize();
+    registry.DoubleTap.onEnd({ x: 800, y: 700 }, true);
+  });
+  await fireEvent.press(screen.getByLabelText("ボードメニューを開く"));
+  await fireEvent.press(screen.getByLabelText("表示位置とズームをリセット"));
+  const { withTiming } = require("react-native-reanimated") as { withTiming: jest.Mock };
+  withTiming.mockClear();
+  await act(async () => { gestureRegistry().DoubleTap.onEnd({ x: 800, y: 700 }, true); });
+  expect(withTiming.mock.calls.map(([target]) => target)).toEqual([0.5, 400, 350]);
 });
 
 test("double-tap recognition rejects either tap on a card or section and rejects multiple pointers", async () => {
