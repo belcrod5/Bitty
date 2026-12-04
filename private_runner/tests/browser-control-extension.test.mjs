@@ -70,9 +70,10 @@ test("dedicated extension sockets reject remote roles, malformed/binary packets 
 });
 
 async function background(t, overrides = {}) {
-  const messages = [], calls = [], listeners = {}, timers = new Set();
+  const messages = [], calls = [], listeners = {}, timers = new Set(), storage = overrides.storage || {};
+  let nativeAttempts = 0;
   const signal = (key) => ({ addListener: (fn) => { listeners[key] = fn; } });
-  const chrome = { runtime: { connectNative: () => ({ postMessage: (message) => messages.push(message), onMessage: signal("message"), onDisconnect: signal("disconnect") }), onStartup: signal("startup"), onInstalled: signal("installed") },
+  const chrome = { storage: { local: { get: async () => { if (overrides.storageError === "get") throw new Error(); return { ...storage }; }, set: async (value) => { if (overrides.storageError === "set") throw new Error(); Object.assign(storage, value); } } }, runtime: { connectNative: () => { if (overrides.nativeFailure && ++nativeAttempts === 1) throw new Error(); return { postMessage: (message) => messages.push(message), disconnect: () => {}, onMessage: signal("message"), onDisconnect: signal("disconnect") }; }, onStartup: signal("startup"), onInstalled: signal("installed"), onMessage: signal("identity"), id: "bitty", getURL: (name) => `chrome-extension://bitty/${name}` },
     debugger: { getTargets: async () => overrides.targets || [{ id: "PAGE", tabId: 1, type: "page", url: origin + "/private?SECRET", title: "PRIVATE" }],
       attach: async (...args) => { calls.push(["attach", ...args]); return overrides.attach?.(...args); },
       detach: async (...args) => { calls.push(["detach", ...args]); return overrides.detach?.(...args); },
@@ -80,10 +81,11 @@ async function background(t, overrides = {}) {
   vm.runInNewContext(await readFile(new URL("../browser-extension/background.js", import.meta.url), "utf8"), { chrome, URL, crypto: webcrypto, TextEncoder,
     setTimeout: (fn, ms) => { const timer = setTimeout(fn, Math.min(ms, 20)); timers.add(timer); return timer; }, clearTimeout });
   t.after(() => { for (const timer of timers) clearTimeout(timer); });
+  await tick();
   const receive = async (message) => { listeners.message(message); await tick(); };
   const attach = async (controlId = randomUUID()) => { await receive({ type: "attach", controlId, id: randomUUID(), targetId: "PAGE", origin }); return controlId; };
   const cdp = async (controlId, method, params = {}, sessionId) => receive({ type: "cdp", controlId, message: { id: calls.length + 1, method, params, ...(sessionId ? { sessionId } : {}) } });
-  return { calls, messages, listeners, receive, attach, cdp };
+  return { calls, messages, listeners, receive, attach, cdp, storage };
 }
 test("pending attachment cancellation waits for late attach/detach before handing the same tab to its replacement", async (t) => {
   const attached = deferred(), detached = deferred(); let attaches = 0;
@@ -187,4 +189,104 @@ test("broker requires proof that the extension applied the exact URL filter", as
     await assert.rejects(stale, { code: "browser_extension_update_required" });
   }
   await assert.rejects(f.extension.discover("owner", origin, "invalid"));
+});
+
+test("explicit browser selection fences identical target/tab IDs, owner scopes, foreign replies and reconnections", async (t) => {
+  const f = broker(t), other = {}, stranger = {};
+  f.receive({ type: "hello", version: 1 }, other);
+  f.receive({ type: "hello", version: 1 }, stranger, { ...auth, ownerSubjectId: "stranger" });
+  const [first, second] = f.extension.browsers("owner").browsers;
+  assert.notEqual(first.browserId, second.browserId);
+  assert.deepEqual(f.extension.browsers("unknown"), { browsers: [] });
+  assert.equal(f.extension.browsers("stranger").browsers.length, 1);
+  assert.deepEqual(f.sent.filter((m) => m.type === "ready" && m.ws !== stranger).map((m) => m.browserId), [first.browserId, second.browserId]);
+  const discovery = f.extension.discover("owner", origin, null, second.browserId), request = f.sent.at(-1);
+  assert.equal(request.ws, other);
+  f.answer(request, { targets: [{ targetId: "WRONG", tabId: 1, origin }] });
+  f.receive({ type: "reply", id: request.id, ok: true, targets: [{ targetId: "SAME", tabId: 1, origin }] }, other);
+  assert.deepEqual(await discovery, { browserId: second.browserId, targets: [{ targetId: "SAME", tabId: 1, origin }] });
+  const socket = f.extension.open("owner", { browserId: second.browserId, targetId: "SAME", origin });
+  await tick(); const attach = f.sent.at(-1); assert.equal(attach.ws, other);
+  f.receive({ type: "reply", id: attach.id, ok: true }, other); await tick(); assert.equal(socket.readyState, 1);
+  f.extension.disconnect(other); assert.equal(socket.readyState, 3);
+  f.receive({ type: "hello", version: 1 }, other);
+  const count = f.sent.length;
+  await assert.rejects(f.extension.discover("owner", origin, null, second.browserId), { code: "browser_extension_connection_changed" });
+  assert.throws(() => f.extension.open("owner", { browserId: second.browserId, targetId: "SAME", origin }), { code: "browser_extension_connection_changed" });
+  await assert.rejects(f.extension.discover("stranger", origin, null, first.browserId), { code: "browser_extension_connection_changed" });
+  for (const invalid of ["", "wrong", 42]) await assert.rejects(f.extension.discover("owner", origin, null, invalid));
+  assert.throws(() => f.extension.open("owner", { targetId: "SAME", origin }));
+  assert.equal(f.sent.length, count, "unavailable/invalid explicit IDs never send to a fallback profile");
+});
+
+test("extension popup reports only its connection identity and clears it on reset/native loss", async (t) => {
+  const f = await background(t), browserId = randomUUID();
+  const identity = (sender = { id: "bitty", url: "chrome-extension://bitty/popup.html" }) => {
+    let result;
+    f.listeners.identity({ type: "browserIdentity" }, sender, (value) => { result = value; });
+    return result;
+  };
+  assert.equal(identity().browserId, null);
+  await f.receive({ type: "ready", browserId }); assert.equal(identity().browserId, browserId);
+  assert.equal(identity({ id: "foreign", url: "chrome-extension://bitty/popup.html" }), undefined);
+  assert.equal(identity({ id: "bitty", url: "https://example.com" }), undefined);
+  await f.receive({ type: "reset" }); assert.equal(identity().browserId, null);
+  await f.receive({ type: "ready", browserId: randomUUID() });
+  const oldMessage = f.listeners.message;
+  f.listeners.disconnect(); assert.equal(identity().browserId, null);
+  await tick(); await tick(); await tick();
+  oldMessage({ type: "ready", browserId }); assert.equal(identity().browserId, null, "an obsolete native port cannot restore its identity");
+});
+
+test("fixed profile selection survives reconnect, rejects unknown/colliding identities, and never rebinds a live connection", async (t) => {
+  const f = broker(t), profileId = randomUUID(), otherProfileId = randomUUID(), other = {};
+  f.extension.disconnect(f.ws);
+  f.receive({ type: "hello", version: 1, profileId });
+  f.receive({ type: "hello", version: 1, profileId: otherProfileId }, other);
+  const lookup = () => f.extension.browsers("owner").browsers.find((entry) => entry.profileId === profileId);
+  const first = lookup(); assert.ok(first);
+  const discover = () => f.extension.discover("owner", origin, null, null, profileId);
+  let pending = discover(); assert.equal(f.sent.at(-1).ws, f.ws);
+  f.answer(f.sent.at(-1), { targets: [{ targetId: "SAME", tabId: 1, origin }] });
+  assert.equal((await pending).profileId, profileId);
+  f.extension.disconnect(f.ws); f.receive({ type: "hello", version: 1, profileId });
+  assert.notEqual(lookup().browserId, first.browserId);
+  pending = discover(); f.answer(f.sent.at(-1), { targets: [{ targetId: "SAME", tabId: 1, origin }] });
+  assert.equal((await pending).browserId, lookup().browserId);
+  assert.throws(() => f.extension.open("owner", { browserId: first.browserId, targetId: "SAME", origin }), { code: "browser_extension_connection_changed" });
+  const count = f.sent.length;
+  await assert.rejects(f.extension.discover("owner", origin, null, null, randomUUID()), { code: "browser_extension_not_connected" });
+  await assert.rejects(f.extension.discover("owner", origin, null, lookup().browserId, profileId));
+  assert.equal(f.sent.length, count);
+  const duplicate = {};
+  pending = discover(); const request = f.sent.at(-1);
+  f.receive({ type: "hello", version: 1, profileId }, duplicate);
+  f.answer(request, { targets: [] });
+  await assert.rejects(pending, { code: "browser_extension_ambiguous" });
+  await assert.rejects(discover(), { code: "browser_extension_ambiguous" });
+  f.extension.disconnect(duplicate);
+  f.receive({ type: "hello", version: 1, profileId: otherProfileId });
+  assert.equal(lookup(), undefined, "a live identity change disconnects rather than reassigning the connection");
+});
+
+test("profile ID is stored once locally, reused after worker reload, and storage errors never create anonymous connections", async (t) => {
+  const storage = {}, first = await background(t, { storage });
+  const profileId = storage.profileId; assert.match(profileId, /^[a-f0-9-]{36}$/);
+  assert.equal(first.messages.find((message) => message.type === "hello").profileId, profileId);
+  const second = await background(t, { storage });
+  assert.equal(second.messages.find((message) => message.type === "hello").profileId, profileId);
+  for (const overrides of [{ storageError: "get" }, { storageError: "set" }, { storage: { profileId: "invalid" } }]) {
+    const f = await background(t, overrides); assert.deepEqual(f.messages, []);
+    let result; f.listeners.identity({ type: "browserIdentity" }, { id: "bitty", url: "chrome-extension://bitty/popup.html" }, (reply) => { result = reply; });
+    assert.equal(result.identityError, true); assert.equal(result.profileId, null); assert.equal(result.browserId, null);
+  }
+});
+
+
+test("transient native connection failure retries without replacing the fixed stored profile ID", async (t) => {
+  const f = await background(t, { nativeFailure: true }), profileId = f.storage.profileId;
+  await tick(); await tick(); await tick();
+  assert.equal(f.messages.find((message) => message.type === "hello").profileId, profileId);
+  let result; f.listeners.identity({ type: "browserIdentity" }, { id: "bitty", url: "chrome-extension://bitty/popup.html" }, (reply) => { result = reply; });
+  assert.equal(result.profileId, profileId); assert.equal(result.identityError, false);
 });

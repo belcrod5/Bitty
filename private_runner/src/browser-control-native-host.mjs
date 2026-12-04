@@ -8,7 +8,7 @@ import { readBrowserControlNativeKey } from "./browser-control-native-auth.mjs";
 export async function runBrowserControlNativeHost(config) {
   if (process.argv[2] !== config.extensionOrigin || !/^chrome-extension:\/\/[a-p]{32}\/$/.test(config.extensionOrigin)) throw new Error("native_host_origin_invalid");
   const { WebSocket } = createRequire(import.meta.url)("ws");
-  let socket, retry, stopped = false, header = Buffer.alloc(4), headerSize = 0, body = null, bodySize = 0;
+  let socket, retry, profileId = null, stopped = false, header = Buffer.alloc(4), headerSize = 0, body = null, bodySize = 0;
   const write = (payload) => {
     if (stopped || process.stdout.destroyed) return;
     const data = Buffer.from(JSON.stringify(payload));
@@ -23,6 +23,11 @@ export async function runBrowserControlNativeHost(config) {
   };
   const forward = (data) => {
     const payload = JSON.parse(data.toString("utf8"));
+    if (payload?.type === "hello") {
+      if (payload.version !== 1 || typeof payload.profileId !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(payload.profileId) || profileId && profileId !== payload.profileId) throw new Error();
+      if (!profileId) { profileId = payload.profileId; void connect(); }
+      return;
+    }
     if (!payload || !["reply", "cdp", "closed"].includes(payload.type)) throw new Error();
     // Native results are never queued across a Runner connection change.
     if (socket?.readyState !== WebSocket.OPEN) return;
@@ -60,7 +65,7 @@ export async function runBrowserControlNativeHost(config) {
       if (stopped) return;
       socket = new WebSocket("ws://localhost/browser-extension", { createConnection: () => net.createConnection(config.socketPath), followRedirects: false, handshakeTimeout: 5000, maxPayload: 1024 * 1024,
         headers: { authorization: `Bearer ${token}` } });
-      socket.on("open", () => socket.send(JSON.stringify({ type: "hello", version: 1 })));
+      socket.on("open", () => socket.send(JSON.stringify({ type: "hello", version: 1, profileId })));
       socket.on("message", (raw) => {
         try {
           const message = JSON.parse(String(raw));
@@ -76,6 +81,5 @@ export async function runBrowserControlNativeHost(config) {
       if (!stopped) retry = setTimeout(connect, 3000);
     }
   }
-  void connect();
   return stop;
 }

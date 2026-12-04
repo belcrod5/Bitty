@@ -10,6 +10,7 @@ import { WebSocketServer } from "ws";
 
 const execFile = promisify(callback), source = fileURLToPath(new URL("../../", import.meta.url));
 const origin = `chrome-extension://${"a".repeat(32)}/`;
+const profileId = "97ed42b9-1a81-41b1-a05f-214e8d13200a";
 const encode = (value) => { const data = Buffer.from(JSON.stringify(value)), header = Buffer.alloc(4); header.writeUInt32LE(data.length); return Buffer.concat([header, data]); };
 async function fixture(t) {
   const root = await fs.realpath(await fs.mkdtemp("/tmp/bitty-native-")), logs = path.join(root, "logs"), keyPath = path.join(logs, "token"), socketPath = path.join(logs, "runner.sock");
@@ -43,8 +44,10 @@ test("native host uses authenticated Unix only, frames stdout, bounds traffic, a
   });
   await new Promise((r) => server.listen(f.socketPath, r)); await fs.chmod(f.socketPath, 0o600);
   t.after(() => { for (const socket of sockets) socket.terminate(); server.close(); wss.close(); });
-  const host = await native(t, f); await wait(() => received.length === 1);
-  assert.deepEqual(received[0], { type: "hello", version: 1 });
+  const host = await native(t, f);
+  await new Promise((r) => setTimeout(r, 100)); assert.deepEqual(received, [], "host waits for the extension profile identity before registering");
+  host.send({ type: "hello", version: 1, profileId }); await wait(() => received.length === 1);
+  assert.deepEqual(received[0], { type: "hello", version: 1, profileId });
   sockets[0].send(JSON.stringify({ channel: "agent", op: "PRIVATE_OTHER_CHANNEL", payload: "PRIVATE" }));
   sockets[0].send(JSON.stringify({ type: "ready" }));
   await wait(() => host.packets.length === 1); assert.deepEqual(host.packets, [{ type: "ready" }]);
@@ -54,6 +57,7 @@ test("native host uses authenticated Unix only, frames stdout, bounds traffic, a
   host.send({ type: "reply", id: "MUST_NOT_REPLAY", ok: true });
   await wait(() => sockets.length === 2 && received.filter((m) => m.type === "hello").length === 2);
   assert.equal(received.some((message) => message.id === "MUST_NOT_REPLAY"), false);
+  assert.deepEqual(received.filter((message) => message.type === "hello"), [{ type: "hello", version: 1, profileId }, { type: "hello", version: 1, profileId }]);
   assert.equal(host.stderr(), ""); host.child.stdin.end(); assert.equal(await host.exited, 0);
 });
 test("native host rejects foreign extension origins and oversized/malformed frames without exposing their contents", async (t) => {
@@ -78,8 +82,20 @@ test("installer is read-only by default, installs stable copied payloads, and re
   assert.ok((await fs.readFile(path.join(payload, "node_modules/ws/LICENSE"), "utf8")).includes("MIT"));
   assert.equal((await fs.readFile(launcher, "utf8")).includes(path.join(source, "private_runner/src")), false);
   assert.deepEqual(JSON.parse(await fs.readFile(manifestPath, "utf8")).allowed_origins, [`chrome-extension://${applied.extensionId}/`]);
+  for (const name of ["popup.html", "popup.js"]) assert.equal(await fs.readFile(path.join(applied.extensionPath, name), "utf8"), await fs.readFile(path.join(source, "private_runner/browser-extension", name), "utf8"));
+  assert.equal(JSON.parse(await fs.readFile(path.join(applied.extensionPath, "manifest.json"), "utf8")).action.default_popup, "popup.html");
   const before = await fs.readFile(path.join(applied.extensionPath, "background.js"), "utf8");
   await fs.rm(manifestPath); await fs.symlink(path.join(f.root, "keep"), manifestPath);
   await assert.rejects(run("--apply")); assert.equal(await fs.readFile(path.join(applied.extensionPath, "background.js"), "utf8"), before);
   await fs.unlink(manifestPath); await fs.chmod(applied.extensionPath, 0o777); await assert.rejects(run("--apply"));
+});
+
+test("native host refuses profile identity changes and malformed registration", async (t) => {
+  const f = await fixture(t), host = await native(t, f);
+  host.send({ type: "hello", version: 1, profileId });
+  host.send({ type: "hello", version: 1, profileId: "ed7136da-8e5a-492d-b7ef-7e8eab59188d" });
+  assert.equal(await host.exited, 0); assert.equal(host.stderr(), "bitty_browser_host_invalid_message\n");
+  const malformed = await native(t, f);
+  malformed.send({ type: "hello", version: 1, profileId: "not-a-profile" });
+  assert.equal(await malformed.exited, 0); assert.equal(malformed.stderr(), "bitty_browser_host_invalid_message\n");
 });

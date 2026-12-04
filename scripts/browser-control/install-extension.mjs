@@ -37,7 +37,7 @@ export async function installBrowserControlExtension({ repoRoot = source, home =
   const keyPath = path.join(payloadRoot, "native-key"), config = { extensionOrigin: origin, socketPath, keyPath };
   const files = new Map([
     [path.join(extensionPath, "manifest.json"), await fs.readFile(path.join(repo, "private_runner/browser-extension/manifest.json"))],
-    [path.join(extensionPath, "background.js"), await fs.readFile(path.join(repo, "private_runner/browser-extension/background.js"))],
+    ...await Promise.all(["background.js", "popup.html", "popup.js"].map(async (name) => [path.join(extensionPath, name), await fs.readFile(path.join(repo, "private_runner/browser-extension", name))])),
     [path.join(payloadRoot, "host.mjs"), await fs.readFile(path.join(repo, "private_runner/src/browser-control-native-host.mjs"))],
     [path.join(payloadRoot, "browser-control-native-auth.mjs"), await fs.readFile(path.join(repo, "private_runner/src/browser-control-native-auth.mjs"))],
     [path.join(payloadRoot, "native-host.mjs"), `#!${process.execPath}\nimport { runBrowserControlNativeHost } from ${JSON.stringify(pathToFileURL(path.join(payloadRoot, "host.mjs")).href)};\nrunBrowserControlNativeHost(${JSON.stringify(config)}).catch(() => { process.stderr.write("bitty_browser_host_unavailable\\n"); process.exitCode = 1; });\n`],
