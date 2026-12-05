@@ -26,6 +26,25 @@ const emit = (op: string, payload: unknown) => {
 beforeEach(() => { AppState.currentState = "active"; connected = true; generation = 1; optionsGeneration = 1; handlers.clear(); listeners.clear(); send.mockClear(); request.mockClear(); jest.spyOn(AppState, "addEventListener").mockImplementation(() => ({ remove: jest.fn() })); });
 afterEach(() => { AppState.currentState = original; jest.restoreAllMocks(); });
 
+test("desktop scope and fixed setup failures survive commands and sync without accepting arbitrary fields", async () => {
+  const view = await renderHook(() => useBrowserControl(manager));
+  await act(async () => emit("request", { ...card(), scope: "desktop", origin: "Mac全体", private: "PRIVATE" }));
+  expect(view.result.current.requests[0].scope).toBe("desktop");
+  const stop = view.result.current.watch("one", jest.fn());
+  request.mockImplementationOnce(async () => ({ channel: "control", op: "browser.control.command.result", payload: { status: "failed", failureCode: "desktop_permission_required", private: "PRIVATE" } }));
+  await act(async () => view.result.current.command("one", "start"));
+  expect(view.result.current.requests[0]).toMatchObject({ scope: "desktop", status: "failed", failureCode: "desktop_permission_required" });
+  await act(async () => {
+    emit("sync.result", { requests: [{ ...card("two"), scope: "desktop", status: "failed", failureCode: "desktop_app_not_installed" },
+      { ...card("three"), scope: "desktop", status: "failed", failureCode: "PRIVATE" }, { ...card("invalid"), scope: "PRIVATE" }] });
+  });
+  expect(view.result.current.requests.find((entry) => entry.requestId === "two")?.failureCode).toBe("desktop_app_not_installed");
+  expect(view.result.current.requests.find((entry) => entry.requestId === "three")?.failureCode).toBeUndefined();
+  expect(view.result.current.requests.find((entry) => entry.requestId === "invalid")).toBeUndefined();
+  expect(JSON.stringify(view.result.current.requests)).not.toContain("PRIVATE");
+  await act(async () => stop?.()); await view.unmount();
+});
+
 test("cards are asynchronous; only the mounted viewer receives private frames and status remains metadata-only", async () => {
   const view = await renderHook(() => useBrowserControl(manager));
   await act(async () => { emit("request", card()); emit("request", card("two", "other-chat")); });
@@ -354,6 +373,24 @@ test.each(["background", "stop", "terminal"] as const)("a pending recovery is ca
     jest.advanceTimersByTime(10_000);
   });
   expect(frames).toHaveBeenLastCalledWith(null); expect(request.mock.calls.filter(([m]) => m.payload.action === "start")).toHaveLength(1);
+  await view.unmount(); jest.useRealTimers();
+});
+
+test("desktop native loss ends control and cancels any pending reconnect without replay", async () => {
+  jest.useFakeTimers();
+  const view = await renderHook(() => useBrowserControl(manager));
+  await act(async () => emit("request", { ...card(), scope: "desktop", origin: "Mac全体" }));
+  const frames = jest.fn(), focus = jest.fn(); view.result.current.watch("one", frames, focus, jest.fn());
+  await act(async () => view.result.current.command("one", "start"));
+  await act(async () => emit("frame", { requestId: "one", frameId: 1, data: "PRIVATE_DESKTOP", width: 800, height: 600 }));
+  await act(async () => emit("resolved", { requestId: "one", status: "pending" }));
+  expect(view.result.current.requests[0].viewState).toBe("reconnecting");
+  await act(async () => handlers.get("browser.control.resolved")?.({ channel: "control", op: "browser.control.resolved", payload: { requestId: "one", status: "control_status_unknown", inputStatusUnknown: true } }));
+  await act(async () => { jest.advanceTimersByTime(60_000); generation++; listeners.forEach((listener) => listener()); });
+  expect(view.result.current.requests[0].status).toBe("control_status_unknown");
+  expect(frames).toHaveBeenLastCalledWith(null); expect(focus).toHaveBeenLastCalledWith(null);
+  expect(request.mock.calls.filter(([message]) => message.payload.action === "start")).toHaveLength(1);
+  expect(JSON.stringify(view.result.current.requests)).not.toContain("PRIVATE_DESKTOP");
   await view.unmount(); jest.useRealTimers();
 });
 

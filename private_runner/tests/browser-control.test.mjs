@@ -26,7 +26,7 @@ function fixture(t, options = {}) {
   const control = appControl.acceptTurn(ws, origin, { subjectId: "owner", callerOperationId: "turn", target: session });
   const context = control.instruction.match(/ctx_[a-f0-9-]+/)[0];
   const prepare = async (_target, cb) => { prepared++; callbacks = cb; return { start: async () => { started++; }, pause: async () => { paused++; }, ack: async () => {}, input: async (value) => { inputs.push(value); }, close: () => { closed++; } }; };
-  const service = createBrowserControlService({ appControl, sendEnvelope, prepare, ...serviceOptions });
+  const service = createBrowserControlService({ appControl, sendEnvelope, prepare, prepareDesktop: prepare, ...serviceOptions });
   t.after(() => { service.close(); appControl.close(); });
   const body = { requestId: randomUUID(), context, target };
   const command = async (action, extra = {}, socket = ws, device = true) => {
@@ -428,4 +428,49 @@ test("browser connection listing is local-only and scoped to the authenticated o
   await handler(request, {}, request.url); assert.equal(replies.at(-1).status, 403); assert.deepEqual(calls, []);
   request[RUNNER_AUTHENTICATION] = { local: true, ownerSubjectId: "owner" };
   await handler(request, {}, request.url); assert.deepEqual(calls, ["owner"]); assert.deepEqual(replies.at(-1), { status: 200, body: { browsers: [] } });
+});
+
+
+test("desktop cards explicitly identify their broader scope and reserve the Mac before Open", async (t) => {
+  const f = fixture(t); f.body.target = { kind: "desktop", label: "Macを操作" };
+  await f.service.request("owner", f.body);
+  const card = f.sent.find((m) => m.op === "browser.control.request").payload;
+  assert.equal(card.scope, "desktop"); assert.equal(card.origin, "Mac全体"); assert.equal(f.prepared(), 0);
+  await assert.rejects(f.service.request("owner", { ...f.body, requestId: randomUUID(), target }), { code: "capacity_exceeded" });
+  await assert.rejects(f.service.request("owner", { ...f.body, requestId: randomUUID() }), { code: "capacity_exceeded" });
+  assert.equal((await f.command("start")).status, "active");
+  assert.equal((await f.command("start", {}, {}, { ...f.auth, sessionId: "other-phone" })).status, "request_unavailable");
+  assert.equal((await f.command("pause")).status, "pending"); assert.equal(f.counts().closed, 1);
+});
+
+test("page reservations also prevent desktop takeover and desktop replacement remains conversation-bound", async (t) => {
+  const f = fixture(t); await f.service.request("owner", f.body);
+  await assert.rejects(f.service.request("owner", { ...f.body, requestId: randomUUID(), target: { kind: "desktop", label: "Mac" }, replace: true }), { code: "capacity_exceeded" });
+  await f.command("cancel");
+  const body = { ...f.body, requestId: randomUUID(), target: { kind: "desktop", label: "Mac" } }; await f.service.request("owner", body);
+  const context = newContext(f, { ...f.auth, sessionId: "other-device" });
+  await assert.rejects(f.service.request("owner", { ...body, context, requestId: randomUUID(), replace: true }), { code: "request_unavailable" });
+  assert.equal(f.service.getResult("owner", body.requestId).status, "pending");
+});
+
+test("desktop setup and permission failures are fixed metadata without leaking native errors", async (t) => {
+  for (const [code, expected] of [["desktop_app_not_installed", "desktop_app_not_installed"], ["desktop_permission_required", "desktop_permission_required"], ["PRIVATE_PATH_OR_VALUE", "desktop_control_unavailable"]]) {
+    const f = fixture(t, { prepareDesktop: async () => { throw Object.assign(new Error(code), { code }); } });
+    f.body.target = { kind: "desktop", label: "Mac" }; await f.service.request("owner", f.body);
+    const result = await f.command("start"); assert.equal(result.status, "failed"); assert.equal(result.failureCode, expected);
+    assert.equal(JSON.stringify(f.sent).includes("PRIVATE_PATH_OR_VALUE"), false);
+  }
+});
+
+
+test("native desktop stop, exit or failure ends the card without automatic restart", async (t) => {
+  const f = fixture(t); f.body.target = { kind: "desktop", label: "Mac" };
+  await f.service.request("owner", f.body); await f.command("start");
+  f.callbacks().onInvalidated("connection_closed");
+  assert.equal(f.service.getResult("owner", f.body.requestId).status, "control_status_unknown");
+  assert.equal(f.sent.findLast((m) => m.op === "browser.control.resolved").payload.status, "control_status_unknown");
+  assert.equal((await f.command("start")).status, "request_unavailable");
+  assert.equal(f.prepared(), 1); assert.equal(f.counts().closed, 1);
+  const next = { ...f.body, requestId: randomUUID() };
+  assert.equal((await f.service.request("owner", next)).status, "pending");
 });

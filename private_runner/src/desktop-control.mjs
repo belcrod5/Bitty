@@ -1,0 +1,151 @@
+import { promises as fs, constants } from "node:fs";
+import { createConnection } from "node:net";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { randomUUID } from "node:crypto";
+import os from "node:os";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { validBrowserControlInput } from "./remote-control-input.mjs";
+
+const execFileAsync = promisify(execFile);
+const failure = (code = "desktop_control_unavailable") => Object.assign(new Error(code), { code });
+export const desktopFailures = new Set(["desktop_app_not_installed", "desktop_app_invalid", "desktop_permission_required", "desktop_control_unavailable"]);
+const nativeErrors = new Set([...desktopFailures, "stale_frame", "stale_focus"]);
+
+export function validateDesktopControlTarget(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value) || value.kind !== "desktop"
+    || Object.keys(value).some((key) => !["kind", "label"].includes(key))
+    || typeof value.label !== "string" || !value.label || value.label.length > 120 || /[\u0000-\u001f\u007f]/.test(value.label)) throw failure();
+  return { kind: "desktop", label: value.label };
+}
+
+// This directory belongs to the signed app, not to a checkout or an agent session.
+export async function readDesktopControlEndpoint(directory = `/private/tmp/bitty-desktop-${process.getuid()}`) {
+  const folder = await fs.lstat(directory), socketPath = path.join(directory, "control.sock");
+  if (!folder.isDirectory() || folder.isSymbolicLink() || folder.uid !== process.getuid() || (folder.mode & 0o777) !== 0o700) throw failure();
+  const socket = await fs.lstat(socketPath);
+  if (!socket.isSocket() || socket.uid !== process.getuid() || (socket.mode & 0o777) !== 0o600) throw failure();
+  const file = await fs.open(path.join(directory, "session-token"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o777) !== 0o600 || info.size > 128) throw failure();
+    const token = (await file.readFile("utf8")).trim();
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw failure();
+    return { socketPath, token };
+  } finally { await file.close(); }
+}
+
+async function connectDesktopControl(signal) {
+  if (process.platform !== "darwin") throw failure();
+  const app = path.join(os.homedir(), "Applications/Bitty Desktop Control.app");
+  try {
+    const stat = await fs.lstat(app);
+    if (!stat.isDirectory() || stat.isSymbolicLink() || ![0, process.getuid()].includes(stat.uid) || stat.mode & 0o022) throw failure("desktop_app_invalid");
+  } catch (error) { throw failure(error.code === "ENOENT" ? "desktop_app_not_installed" : "desktop_app_invalid"); }
+  signal?.throwIfAborted();
+  try {
+    await execFileAsync("/usr/bin/codesign", ["--verify", "--strict", "-R", '=identifier "com.bitty.private-runner.desktop-control" and anchor apple generic', app], { timeout: 5000, signal });
+  } catch { throw failure("desktop_app_invalid"); }
+  signal?.throwIfAborted();
+  await execFileAsync("/usr/bin/open", ["-g", "-a", app], { timeout: 5000, signal }).catch(() => { throw failure(); });
+  const deadline = Date.now() + 5000;
+  while (true) {
+    signal?.throwIfAborted();
+    try {
+      const endpoint = await readDesktopControlEndpoint();
+      const socket = createConnection(endpoint.socketPath);
+      await new Promise((resolve, reject) => {
+        const abort = () => { socket.destroy(); reject(failure()); };
+        const timer = setTimeout(abort, 1000);
+        signal?.addEventListener("abort", abort, { once: true });
+        const done = (error) => { clearTimeout(timer); signal?.removeEventListener("abort", abort); socket.removeListener("error", failed); error ? reject(error) : resolve(); };
+        const failed = (error) => done(error);
+        socket.once("connect", () => done()); socket.once("error", failed);
+      });
+      return { socket, token: endpoint.token };
+    } catch {
+      if (signal?.aborted || Date.now() >= deadline) throw failure();
+      await delay(100, undefined, { signal });
+    }
+  }
+}
+
+// Only the authenticated private viewer sees these frames. No capture or input endpoint is exposed to agents.
+export async function prepareDesktopControl(target, { signal, onFrame, onViewInvalidated, onFocus, onInvalidated, connect = connectDesktopControl, timeoutMs = 5000 } = {}) {
+  validateDesktopControlTarget(target);
+  const { socket, token } = await connect(signal);
+  let stopped = false, active = false, sequence = 0, buffer = "", lastFrame = 0;
+  const sessionId = randomUUID(), pending = new Map(), displayed = new Set();
+  function close(unexpected = false) {
+    if (stopped) return;
+    stopped = true; active = false; displayed.clear();
+    signal?.removeEventListener("abort", abort);
+    for (const { reject, timer } of pending.values()) { clearTimeout(timer); reject(failure()); }
+    pending.clear();
+    // Disconnect itself stops capture and releases held input, even if stop cannot be delivered.
+    if (!socket.destroyed) {
+      socket.end(JSON.stringify({ id: ++sequence, method: "stop", sessionId }) + "\n");
+      const timer = setTimeout(() => socket.destroy(), 100); timer.unref?.();
+    }
+    if (unexpected) onInvalidated?.("connection_closed");
+  }
+  const abort = () => close();
+  const call = (method, fields = {}) => new Promise((resolve, reject) => {
+    if (stopped || signal?.aborted || socket.destroyed) { reject(failure()); return; }
+    const id = ++sequence;
+    const timer = setTimeout(() => { pending.delete(id); reject(failure()); close(true); }, timeoutMs);
+    pending.set(id, { resolve, reject, timer });
+    socket.write(JSON.stringify({ id, method, ...(method === "authenticate" ? {} : { sessionId }), ...fields }) + "\n", (error) => { if (error) close(true); });
+  });
+  socket.on("error", () => close(true)); socket.on("close", () => close(true));
+  socket.on("data", (chunk) => {
+    if (stopped) return;
+    buffer += chunk.toString("utf8");
+    if (Buffer.byteLength(buffer) > 4 * 1024 * 1024) { close(true); return; }
+    while (buffer.includes("\n") && !stopped) {
+      const end = buffer.indexOf("\n"), line = buffer.slice(0, end); buffer = buffer.slice(end + 1);
+      let message;
+      try { message = JSON.parse(line); } catch { close(true); return; }
+      if (Number.isSafeInteger(message?.id) && pending.has(message.id)) {
+        const request = pending.get(message.id); pending.delete(message.id); clearTimeout(request.timer);
+        if (message.sessionId !== undefined && message.sessionId !== sessionId) { request.reject(failure()); close(true); return; }
+        if (message.error) request.reject(failure(nativeErrors.has(message.error.code) ? message.error.code : undefined));
+        else request.resolve(message.result || {});
+        continue;
+      }
+      if (!active || message.sessionId !== sessionId) continue;
+      if (message.type === "invalidated") { displayed.clear(); onViewInvalidated?.(); continue; }
+      if (message.type === "focus") {
+        const f = message.focus;
+        if (typeof f?.editable !== "boolean" || typeof f.focusRevision !== "string" || !/^[A-Za-z0-9:-]{1,120}$/.test(f.focusRevision)) { close(true); return; }
+        onFocus?.({ editable: f.editable, multiline: false, kind: f.kind === "password" ? "password" : "text", focusRevision: f.focusRevision }); continue;
+      }
+      if (message.type === "error") { close(true); return; }
+      if (message.type !== "frame" || !Number.isSafeInteger(message.frameId) || message.frameId <= lastFrame
+        || typeof message.data !== "string" || !/^[A-Za-z0-9+/]+=*$/.test(message.data) || message.data.length > 3 * 1024 * 1024
+        || !Number.isSafeInteger(message.width) || !Number.isSafeInteger(message.height) || message.width < 1 || message.height < 1 || message.width > 16384 || message.height > 16384) { close(true); return; }
+      lastFrame = message.frameId;
+      onFrame?.({ frameId: message.frameId, data: message.data, width: message.width, height: message.height });
+    }
+  });
+  signal?.addEventListener("abort", abort, { once: true });
+  try {
+    if (signal?.aborted) { close(); throw failure(); }
+    await call("authenticate", { token });
+    return {
+      close,
+      async start() { active = true; try { await call("start"); } catch (error) { close(); throw error; } },
+      async ack(frameId) {
+        if (!active || !Number.isSafeInteger(frameId) || frameId < 1 || frameId > lastFrame) return;
+        await call("ack", { frameId });
+        displayed.add(frameId); if (displayed.size > 16) displayed.delete(displayed.values().next().value);
+      },
+      async input(input, frameId) {
+        if (!active || !validBrowserControlInput(input)) throw failure();
+        if (!displayed.has(frameId)) throw failure("stale_frame");
+        await call("input", { frameId, input });
+      },
+    };
+  } catch (error) { close(); throw error; }
+}

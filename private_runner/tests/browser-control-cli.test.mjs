@@ -44,6 +44,36 @@ test("CLI requests a browser panel using non-secret metadata and returns only st
   assert.equal(result.stdout.includes("PRIVATE"), false);
 });
 
+test("desktop request and replace require explicit scope and never perform browser discovery", async (t) => {
+  const bodies = [];
+  const run = await fixture(t, (req, res, body) => {
+    assert.equal(req.method, "POST"); assert.equal(req.url, "/browser-control/requests");
+    bodies.push(body);
+    res.end(JSON.stringify({ requestId: body.requestId, status: "pending", extra: "PRIVATE" }));
+  });
+  for (const command of ["request", "replace"]) {
+    const result = await run(command, "--desktop", "--context", "ctx_current", "--label", "Macを操作");
+    assert.deepEqual(bodies.at(-1).target, { kind: "desktop", label: "Macを操作" });
+    assert.equal(bodies.at(-1).replace, command === "replace" ? true : undefined);
+    assert.equal(result.stdout.includes("PRIVATE"), false);
+  }
+  for (const args of [
+    ["--origin", "https://example.com"], ["--cdp-url", "ws://127.0.0.1:9222/devtools/page/TAB"],
+    ["--browser-id", id, "--target-id", "TAB"], ["--profile-id", id], ["--desktop"], ["true"],
+  ]) await assert.rejects(run("request", "--desktop", "--context", "ctx_current", "--label", "Mac", ...args));
+  await assert.rejects(run("request", "--context", "ctx_current", "--label", "Mac"));
+  await assert.rejects(run("discover", "--desktop", "--origin", "https://example.com"));
+  assert.equal(bodies.length, 2);
+});
+
+test("desktop failure statuses return only fixed setup codes", async (t) => {
+  let failureCode = "desktop_permission_required";
+  const run = await fixture(t, (_req, res) => res.end(JSON.stringify({ requestId: id, status: "failed", failureCode, message: "PRIVATE" })));
+  assert.deepEqual(JSON.parse((await run("status", "--request", id)).stdout), { requestId: id, status: "failed", failureCode });
+  failureCode = "PRIVATE_ERROR";
+  assert.deepEqual(JSON.parse((await run("status", "--request", id)).stdout), { requestId: id, status: "failed" });
+});
+
 test("status recovery is read-only; raw backend errors and invalid IDs cannot leak", async (t) => {
   let requests = 0;
   const run = await fixture(t, (req, res) => {

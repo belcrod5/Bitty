@@ -30,6 +30,58 @@ function fixture() {
   return { controller, invalidate: () => invalidate?.(), emit: (next: BrowserControlFrame | null) => listener?.(next), emitFocus: (next: BrowserControlFocus | null) => keyboard?.(next) };
 }
 afterEach(() => jest.restoreAllMocks());
+test("desktop scope is explicit and manual typing follows native focus generations", async () => {
+  const f = fixture();
+  const desktopCard: BrowserControlRequest = { ...card, scope: "desktop", origin: "Mac全体" };
+  const content = (status: BrowserControlRequest["status"]) => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...desktopCard, status }} /></BrowserControlContext.Provider>;
+  const view = await render(content("pending"));
+  expect(view.getByText("Mac全体（メイン画面）")).toBeTruthy();
+  expect(view.queryByText("ブラウザを開く")).toBeNull();
+  expect(f.controller.command).not.toHaveBeenCalled();
+  await fireEvent.press(view.getByText("Macを開く")); await view.rerender(content("active"));
+  await act(async () => { f.emit(frame); f.emitFocus({ editable: false, multiline: false, kind: "text", focusRevision: "os-1" }); });
+  await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
+  expect(view.getByTestId("browser-control-keyboard").props.focusRevision).toBeNull();
+  expect(view.getByText("文字入力には、Mac上の入力欄を選んでください。")).toBeTruthy();
+  expect(view.getByRole("button", { name: "文字入力" }).props.accessibilityState.disabled).toBe(true);
+  await act(async () => f.emitFocus({ editable: true, multiline: false, kind: "text", focusRevision: "os-1" }));
+  expect(view.queryByText("文字入力には、Mac上の入力欄を選んでください。")).toBeNull();
+  await fireEvent.press(view.getByText("文字入力"));
+  const keyboard = view.getByTestId("browser-control-keyboard"), localRevision = keyboard.props.focusRevision;
+  expect(localRevision).toMatch(/^desktop:/);
+  const oldInput = keyboard.props.onInput;
+  await fireEvent(keyboard, "input", { nativeEvent: { text: "private desktop input", focusRevision: localRevision } });
+  expect(f.controller.input).toHaveBeenLastCalledWith("one", { type: "text", text: "private desktop input", focusRevision: "os-1" }, 1);
+  await act(async () => f.emitFocus({ editable: true, multiline: false, kind: "password", focusRevision: "os-2" }));
+  expect(view.getByTestId("browser-control-keyboard").props.focusRevision).toBeNull();
+  await act(async () => oldInput({ nativeEvent: { text: "late private draft", focusRevision: localRevision } }));
+  expect(f.controller.input).toHaveBeenCalledTimes(1);
+  await fireEvent.press(view.getByText("文字入力"));
+  const nextRevision = view.getByTestId("browser-control-keyboard").props.focusRevision;
+  expect(nextRevision).not.toBe(localRevision);
+  await fireEvent(view.getByTestId("browser-control-keyboard"), "input", { nativeEvent: { key: "Enter", focusRevision: nextRevision } });
+  expect(f.controller.input).toHaveBeenLastCalledWith("one", { type: "key", key: "Enter", focusRevision: "os-2" }, 1);
+  await act(async () => f.invalidate());
+  expect(view.getByTestId("browser-control-keyboard").props.focusRevision).toBeNull();
+  await act(async () => oldInput({ nativeEvent: { text: "late private draft", focusRevision: nextRevision } }));
+  expect(f.controller.input).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(view.toJSON())).not.toContain("private");
+  await fireEvent.press(view.getByText("閉じる"));
+  expect(view.queryByLabelText("Macのメイン画面")).toBeNull();
+  await view.unmount();
+});
+
+test.each([
+  ["desktop_app_not_installed", "MacにBitty Desktop Controlをインストールしてください。"],
+  ["desktop_permission_required", "Macのシステム設定でBitty Desktop Controlの画面収録とアクセシビリティを許可してください。"],
+] as const)("desktop setup failure %s shows a fixed instruction", async (failureCode, text) => {
+  const f = fixture();
+  const view = await render(<BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...card, scope: "desktop", status: "failed", failureCode }} /></BrowserControlContext.Provider>);
+  expect(view.getByText(text)).toBeTruthy();
+  expect(f.controller.command).not.toHaveBeenCalled();
+  await view.unmount();
+});
+
 test("already displayed identical frames acknowledge new IDs without another native load", async () => {
   const f = fixture(); const content = (status: BrowserControlRequest["status"]) => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...card, status }} /></BrowserControlContext.Provider>;
   const view = await render(content("pending")); await fireEvent.press(view.getByText("ブラウザを開く")); await view.rerender(content("active"));
@@ -116,14 +168,14 @@ test("a current image decode failure reports a fixed display failure", async () 
 });
 
 // Exercise the real GestureDetector registry and RNGH event receiver, with only the native bridge mocked.
-async function touchFixture() {
+async function touchFixture(request = card) {
   const f = fixture();
-  const content = (status: BrowserControlRequest["status"]) => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...card, status }} /></BrowserControlContext.Provider>;
-  const view = await render(content("pending")); await fireEvent.press(view.getByText("ブラウザを開く")); await view.rerender(content("active"));
+  const content = (status: BrowserControlRequest["status"]) => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...request, status }} /></BrowserControlContext.Provider>;
+  const view = await render(content("pending")); await fireEvent.press(view.getByText(request.scope === "desktop" ? "Macを開く" : "ブラウザを開く")); await view.rerender(content("active"));
   const pan = () => getByGestureTestId("browser-control-pan-one");
   const tap = () => getByGestureTestId("browser-control-tap-one");
   expect(pan().config.enabled).toBe(false);
-  await act(async () => f.emit(frame)); await fireEvent(view.getByLabelText("ブラウザの画面"), "load");
+  await act(async () => f.emit(frame)); await fireEvent(view.getByLabelText(request.scope === "desktop" ? "Macのメイン画面" : "ブラウザの画面"), "load");
   await fireEvent(view.getByTestId("browser-control-screen"), "layout", { nativeEvent: { layout: { width: 200 } } });
   expect(pan().config).toMatchObject({ enabled: true, minDist: 0, runOnJS: true, needsPointerData: true });
   expect(tap().config).toMatchObject({ enabled: true, maxDist: 5, runOnJS: true });
@@ -144,6 +196,18 @@ async function touchFixture() {
   return { ...f, view, pan, tap, state, touch, click };
 }
 const finger = (id: number, x: number, y: number): TouchData => ({ id, x, y, absoluteX: x + 100, absoluteY: y + 200 });
+test("a desktop click discards the open keyboard draft before changing the OS focus", async () => {
+  const f = await touchFixture({ ...card, scope: "desktop", origin: "Mac全体" });
+  await act(async () => f.emitFocus({ editable: true, multiline: false, kind: "text", focusRevision: "os-1" }));
+  await fireEvent.press(f.view.getByText("文字入力"));
+  const keyboard = f.view.getByTestId("browser-control-keyboard");
+  const oldInput = keyboard.props.onInput, revision = keyboard.props.focusRevision;
+  await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75)]); await f.click();
+  expect(f.view.getByTestId("browser-control-keyboard").props.focusRevision).toBeNull();
+  await act(async () => oldInput({ nativeEvent: { text: "old private draft", focusRevision: revision } }));
+  expect(f.controller.input.mock.calls.map(([, input]) => input.type)).toEqual(["down", "up"]);
+  await f.view.unmount();
+});
 async function armDrag(f: Awaited<ReturnType<typeof touchFixture>>, x = 50, y = 75) {
   jest.spyOn(Date, "now").mockReturnValue(1000);
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, x, y)]); await f.click(true, x, y);

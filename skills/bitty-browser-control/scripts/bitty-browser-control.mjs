@@ -6,7 +6,8 @@ import { requestControl, resolveControlSocket } from "../../bitty-session-orches
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const profileName = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]{0,63}$/u;
-const usage = "bitty-browser-control.mjs profiles | set-profile --name <name> --profile-id <UUID> | browsers | discover --origin <origin> [--profile <name> | --profile-id <UUID> | --browser-id <UUID>] [--url <observed exact URL>] | request|replace --context <ctx> (--browser-id <UUID> --target-id <CDP page ID> | --cdp-url <local page ws URL>) --origin <origin> --label <label> | cancel --context <ctx> --request <UUID> | status --request <UUID>";
+const desktopFailures = ["desktop_app_not_installed", "desktop_app_invalid", "desktop_permission_required", "desktop_control_unavailable"];
+const usage = "bitty-browser-control.mjs profiles | set-profile --name <name> --profile-id <UUID> | browsers | discover --origin <origin> [--profile <name> | --profile-id <UUID> | --browser-id <UUID>] [--url <observed exact URL>] | request|replace --context <ctx> (--desktop | (--browser-id <UUID> --target-id <CDP page ID> | --cdp-url <local page ws URL>) --origin <origin>) --label <label> | cancel --context <ctx> --request <UUID> | status --request <UUID>";
 async function root() {
   if (process.env.BITTY_REPO_ROOT) return path.resolve(process.env.BITTY_REPO_ROOT);
   for (let directory = process.cwd();; directory = path.dirname(directory)) {
@@ -19,16 +20,18 @@ async function main() {
   if (command === "--help") { console.log(usage); return; }
   const options = {};
   while (args.length) {
-    const key = args.shift(); const value = args.shift();
-    if (!key?.startsWith("--") || !value || value.startsWith("--") || Object.hasOwn(options, key)) throw new Error(usage);
+    const key = args.shift(); const value = key === "--desktop" ? true : args.shift();
+    if (!key?.startsWith("--") || !value || typeof value === "string" && value.startsWith("--") || Object.hasOwn(options, key)) throw new Error(usage);
     options[key] = value;
   }
-  const allowed = ["request", "replace"].includes(command) ? ["--context", "--cdp-url", "--browser-id", "--target-id", "--origin", "--label"]
+  const allowed = ["request", "replace"].includes(command) ? ["--context", "--desktop", "--cdp-url", "--browser-id", "--target-id", "--origin", "--label"]
     : ["browsers", "profiles"].includes(command) ? [] : command === "set-profile" ? ["--name", "--profile-id"] : command === "discover" ? ["--origin", "--url", "--browser-id", "--profile-id", "--profile"] : command === "cancel" ? ["--context", "--request"] : ["--request"];
-  const required = ["request", "replace"].includes(command) ? ["--context", "--origin", "--label"] : command === "discover" ? ["--origin"] : allowed;
+  const required = ["request", "replace"].includes(command) ? ["--context", "--label", ...(options["--desktop"] ? [] : ["--origin"])] : command === "discover" ? ["--origin"] : allowed;
   if (!["request", "replace", "browsers", "profiles", "set-profile", "discover", "cancel", "status"].includes(command) || Object.keys(options).some((key) => !allowed.includes(key))
     || required.some((key) => !options[key])) throw new Error(usage);
-  if (["request", "replace"].includes(command) && (!!options["--cdp-url"] === !!options["--browser-id"] || !!options["--browser-id"] !== !!options["--target-id"])) throw new Error(usage);
+  if (["request", "replace"].includes(command) && (options["--desktop"]
+    ? ["--cdp-url", "--browser-id", "--target-id", "--origin"].some((key) => options[key])
+    : !!options["--cdp-url"] === !!options["--browser-id"] || !!options["--browser-id"] !== !!options["--target-id"])) throw new Error(usage);
   if (options["--request"] && !/^[a-f0-9-]{36}$/i.test(options["--request"])) throw new Error("Invalid request ID");
   if (options["--browser-id"] && !uuid.test(options["--browser-id"]) || options["--profile-id"] && !uuid.test(options["--profile-id"]) || ["--browser-id", "--profile-id", "--profile"].filter((key) => options[key]).length > 1) throw new Error("Invalid browser/profile selection");
   if ([options["--name"], options["--profile"]].some((name) => name !== undefined && !profileName.test(name))) throw new Error("Invalid profile name");
@@ -103,7 +106,8 @@ async function main() {
     // Do not forward arbitrary server response fields to the model.
     if (result.requestId !== (body?.requestId || pathname.split("/").at(-1))
       || !["preparing", "pending", "starting", "active", "completed", "cancelled", "expired", "invalidated", "failed", "control_status_unknown", "not_found"].includes(result.status)) throw new Error("Invalid browser input status");
-    return { requestId: result.requestId, status: result.status, ...(result.inputStatusUnknown === true ? { inputStatusUnknown: true } : {}) };
+    return { requestId: result.requestId, status: result.status, ...(result.inputStatusUnknown === true ? { inputStatusUnknown: true } : {}),
+      ...(desktopFailures.includes(result.failureCode) ? { failureCode: result.failureCode } : {}) };
   };
   if (command === "browsers") { console.log(JSON.stringify(await request("/browser-control/browsers"))); return; }
   if (command === "discover") { console.log(JSON.stringify(await request(`/browser-control/targets?origin=${encodeURIComponent(options["--origin"])}${urlHash ? `&urlHash=${urlHash}` : ""}${options["--browser-id"] ? `&browserId=${encodeURIComponent(options["--browser-id"])}` : ""}${options["--profile-id"] ? `&profileId=${encodeURIComponent(options["--profile-id"])}` : ""}`))); return; }
@@ -115,7 +119,7 @@ async function main() {
   const id = randomUUID();
   console.log(JSON.stringify({ requestId: id, status: "requesting" }));
   const result = await request("/browser-control/requests", {
-    requestId: id, context: options["--context"], ...(command === "replace" ? { replace: true } : {}), target: {
+    requestId: id, context: options["--context"], ...(command === "replace" ? { replace: true } : {}), target: options["--desktop"] ? { kind: "desktop", label: options["--label"] } : {
       ...(options["--browser-id"] ? { browserId: options["--browser-id"], targetId: options["--target-id"] } : { cdpUrl: options["--cdp-url"] }), origin: options["--origin"], label: options["--label"],
     },
   });

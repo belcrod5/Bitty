@@ -1,16 +1,18 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { RUNNER_AUTHENTICATION } from "./runner-login-http.mjs";
-import { prepareBrowserControl, validBrowserControlInput, validateBrowserControlTarget } from "./browser-control-cdp.mjs";
+import { prepareBrowserControl, validateBrowserControlTarget } from "./browser-control-cdp.mjs";
+import { validBrowserControlInput } from "./remote-control-input.mjs";
+import { prepareDesktopControl, validateDesktopControlTarget, desktopFailures } from "./desktop-control.mjs";
 
 const failure = (code) => Object.assign(new Error(code), { code });
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const terminal = new Set(["completed", "cancelled", "expired", "invalidated", "failed", "control_status_unknown"]);
 const extensionErrors = new Set(["browser_extension_not_connected", "browser_extension_ambiguous", "browser_extension_connection_changed", "browser_extension_timeout", "browser_extension_update_required"]);
 
-export function createBrowserControlService({ appControl, sendEnvelope, extension, prepare = prepareBrowserControl, isSessionActive = () => true, now = Date.now, log } = {}) {
+export function createBrowserControlService({ appControl, sendEnvelope, extension, prepare = prepareBrowserControl, prepareDesktop = prepareDesktopControl, isSessionActive = () => true, now = Date.now, log } = {}) {
   const entries = new Map(), devices = new Map();
-  const result = (entry) => ({ requestId: entry.id, status: entry.status, ...(entry.inputStatusUnknown ? { inputStatusUnknown: true } : {}) });
-  const card = (entry) => ({ ...result(entry), target: entry.conversation, origin: entry.origin, label: entry.target.label, createdAt: entry.createdAt });
+  const result = (entry) => ({ requestId: entry.id, status: entry.status, ...(entry.inputStatusUnknown ? { inputStatusUnknown: true } : {}), ...(entry.failureCode ? { failureCode: entry.failureCode } : {}) });
+  const card = (entry) => ({ ...result(entry), target: entry.conversation, origin: entry.origin, label: entry.target.label, createdAt: entry.createdAt, ...(entry.target.kind === "desktop" ? { scope: "desktop" } : {}) });
   const owns = (entry, auth) => auth?.local === false && auth.ownerSubjectId === entry.subjectId && auth.sessionId === entry.deviceSessionId && isSessionActive(entry.deviceSessionId);
   const matchesContext = (entry, subjectId, context) => entry.subjectId === subjectId && entry.deviceSessionId === context.deviceSessionId
     && JSON.stringify(entry.conversation) === JSON.stringify(context.origin.target);
@@ -57,8 +59,8 @@ export function createBrowserControlService({ appControl, sendEnvelope, extensio
       || Object.keys(body).some((key) => !["requestId", "context", "target", "replace"].includes(key))
       || body.replace !== undefined && body.replace !== true
       || !uuid.test(body.requestId) || typeof body.context !== "string" || !/^ctx_[a-f0-9-]{36}$/.test(body.context)) throw failure("invalid_request");
-    const target = validateBrowserControlTarget(body.target);
-    const page = target.targetId || new URL(target.cdpUrl).pathname.split("/").at(-1);
+    const target = body.target?.kind === "desktop" ? validateDesktopControlTarget(body.target) : validateBrowserControlTarget(body.target);
+    const page = target.kind === "desktop" ? "desktop:main" : target.targetId || new URL(target.cdpUrl).pathname.split("/").at(-1);
     const canonical = JSON.stringify({ context: body.context, target, ...(body.replace ? { replace: true } : {}) });
     const previous = entries.get(body.requestId);
     if (previous) {
@@ -69,11 +71,13 @@ export function createBrowserControlService({ appControl, sendEnvelope, extensio
     if (conversation.kind === "session" && !conversation.sessionRef.nativeSessionId) throw failure("session_unresolved");
     const active = [...entries.values()].filter((entry) => !terminal.has(entry.status));
     const replaced = active.find((entry) => entry.page === page);
+    // A desktop reservation excludes page control too: the Mac has one shared cursor and focus.
+    if (active.some((entry) => entry !== replaced && (target.kind === "desktop" || entry.target.kind === "desktop"))) throw failure("capacity_exceeded");
     if (replaced && body.replace && !matchesContext(replaced, subjectId, context)) throw failure("request_unavailable");
     if (entries.size >= 128 || active.length - (replaced && body.replace ? 1 : 0) >= 8 || replaced && !body.replace) throw failure("capacity_exceeded");
     if (replaced) finish(replaced, "cancelled", undefined, context.ws);
     const entry = { id: body.requestId, subjectId, deviceSessionId: context.deviceSessionId, canonical, page, conversation, target,
-      origin: replaced?.origin ?? target.origin, status: "pending", createdAt: new Date(now()).toISOString(), run: null, inputStatusUnknown: replaced?.inputStatusUnknown === true };
+      origin: target.kind === "desktop" ? "Mac全体" : replaced?.origin ?? target.origin, status: "pending", createdAt: new Date(now()).toISOString(), run: null, inputStatusUnknown: replaced?.inputStatusUnknown === true };
     entries.set(entry.id, entry); diagnose(entry, "prepared");
     // Card metadata is independent of a live browser or socket. A reconnect sync recovers missed delivery.
     const sockets = new Set([context.ws, ...[...devices].filter(([, auth]) => owns(entry, auth)).map(([ws]) => ws)]);
@@ -109,11 +113,13 @@ export function createBrowserControlService({ appControl, sendEnvelope, extensio
         await delay(25, undefined, { signal: run.controller.signal });
       }
       if (entry.run !== run) return result(entry);
-      run.browser = await prepare({ ...entry.target, origin: entry.origin }, { signal: run.controller.signal,
+      const desktop = entry.target.kind === "desktop";
+      run.browser = await (desktop ? prepareDesktop : prepare)(desktop ? entry.target : { ...entry.target, origin: entry.origin }, { signal: run.controller.signal,
         connectExtension: (target) => extension.open(entry.subjectId, target),
         onInvalidated: (reason) => { if (entry.run === run) {
           diagnose(entry, "interrupted", ["connection_closed", "command_timeout", "frame_timeout", "render_ack_timeout"].includes(reason) ? reason : "connection_closed");
-          detach(entry, true);
+          if (desktop) finish(entry, "control_status_unknown");
+          else detach(entry, true);
         } },
         onDiagnostic: (phase, command) => {
           if (entry.run !== run) return;
@@ -130,7 +136,10 @@ export function createBrowserControlService({ appControl, sendEnvelope, extensio
       if (entry.run !== run) { run.browser.close(); return result(entry); }
       await run.browser.start();
       if (entry.run === run) entry.status = "active";
-    } catch (error) { if (entry.run === run) finish(entry, "failed", extensionErrors.has(error?.code) ? error.code : undefined); }
+    } catch (error) { if (entry.run === run) {
+      if (entry.target.kind === "desktop") entry.failureCode = desktopFailures.has(error?.code) ? error.code : "desktop_control_unavailable";
+      finish(entry, "failed", extensionErrors.has(error?.code) ? error.code : entry.failureCode);
+    } }
     return result(entry);
   }
   function command(ws, payload, auth) {
