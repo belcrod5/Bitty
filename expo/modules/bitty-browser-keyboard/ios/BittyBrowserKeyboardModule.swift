@@ -106,9 +106,8 @@ final class BittyBrowserKeyboardView: ExpoView, UITextViewDelegate {
     input.isScrollEnabled = false
     input.accessibilityElementsHidden = true
     input.inputAccessoryView = compositionPreview
-    pasteButton.setTitle("ペースト", for: .normal)
-    pasteButton.titleLabel?.font = .systemFont(ofSize: 14)
-    pasteButton.setTitleColor(.secondaryLabel, for: .disabled)
+    pasteButton.setImage(UIImage(systemName: "clipboard", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)), for: .normal)
+    pasteButton.accessibilityLabel = "ペースト"
     pasteButton.addTarget(self, action: #selector(pasteFromClipboard), for: .touchUpInside)
     pasteButton.isEnabled = false
     addSubview(pasteButton)
@@ -129,7 +128,7 @@ final class BittyBrowserKeyboardView: ExpoView, UITextViewDelegate {
   }
 
   func updateFocus() {
-    pasteButton.setTitleColor(foregroundColor, for: .normal)
+    pasteButton.tintColor = foregroundColor
     pasteButton.isEnabled = revision != nil && nextRevision == revision && pendingPaste == nil
     guard nextRevision != revision else { return }
     // Invalidate the token before resigning: UIKit may finalize marked text while losing focus.

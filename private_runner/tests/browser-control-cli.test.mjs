@@ -44,6 +44,40 @@ test("CLI requests a browser panel using non-secret metadata and returns only st
   assert.equal(result.stdout.includes("PRIVATE"), false);
 });
 
+test("desktop request and replace require explicit scope and never perform browser discovery", async (t) => {
+  const bodies = [];
+  const run = await fixture(t, (req, res, body) => {
+    assert.equal(req.method, "POST"); assert.equal(req.url, "/browser-control/requests");
+    bodies.push(body);
+    res.end(JSON.stringify({ requestId: body.requestId, status: "pending", extra: "PRIVATE" }));
+  });
+  for (const command of ["request", "replace"]) {
+    const result = await run(command, "--desktop", "--context", "ctx_current", "--label", "Macを操作");
+    assert.deepEqual(bodies.at(-1).target, { kind: "desktop", label: "Macを操作" });
+    assert.equal(bodies.at(-1).replace, command === "replace" ? true : undefined);
+    assert.equal(result.stdout.includes("PRIVATE"), false);
+  }
+  for (const args of [
+    ["--origin", "https://example.com"], ["--cdp-url", "ws://127.0.0.1:9222/devtools/page/TAB"],
+    ["--browser-id", id, "--target-id", "TAB"], ["--profile-id", id], ["--desktop"], ["true"],
+  ]) await assert.rejects(run("request", "--desktop", "--context", "ctx_current", "--label", "Mac", ...args));
+  await assert.rejects(run("request", "--context", "ctx_current", "--label", "Mac"));
+  await assert.rejects(run("discover", "--desktop", "--origin", "https://example.com"));
+  assert.equal(bodies.length, 2);
+});
+
+test("desktop failure statuses return only fixed setup codes", async (t) => {
+  let failureCode = "desktop_permission_required";
+  const run = await fixture(t, (_req, res) => res.end(JSON.stringify({ requestId: id, status: "failed", failureCode, message: "PRIVATE" })));
+  assert.deepEqual(JSON.parse((await run("status", "--request", id)).stdout), { requestId: id, status: "failed", failureCode });
+  failureCode = "desktop_app_update_required";
+  assert.deepEqual(JSON.parse((await run("status", "--request", id)).stdout), { requestId: id, status: "failed", failureCode });
+  failureCode = "desktop_display_unavailable";
+  assert.deepEqual(JSON.parse((await run("status", "--request", id)).stdout), { requestId: id, status: "failed", failureCode });
+  failureCode = "PRIVATE_ERROR";
+  assert.deepEqual(JSON.parse((await run("status", "--request", id)).stdout), { requestId: id, status: "failed" });
+});
+
 test("status recovery is read-only; raw backend errors and invalid IDs cannot leak", async (t) => {
   let requests = 0;
   const run = await fixture(t, (req, res) => {
@@ -205,4 +239,16 @@ test("profile settings reject unsafe or malformed files without overwriting them
   await fs.rm(file); const target = path.join(directory, "keep.json"); await fs.writeFile(target, "{}", { mode: 0o600 }); await fs.symlink(target, file);
   await assert.rejects(run("set-profile", "--name", "Work", "--profile-id", id), (error) => error.stderr.includes("browser_profile_config_invalid"));
   assert.equal(await fs.readFile(target, "utf8"), "{}");
+});
+
+
+test("request errors preserve only fixed actionable codes even before a card exists", async (t) => {
+  let status = "desktop_control_busy";
+  const run = await fixture(t, (_req, res) => { res.statusCode = 400; res.end(JSON.stringify({ status, message: "PRIVATE_ERROR", owner: "PRIVATE_OWNER" })); });
+  for (const code of ["desktop_control_busy", "capacity_exceeded", "context_expired", "request_unavailable", "session_unresolved"]) {
+    status = code;
+    await assert.rejects(run("request", "--desktop", "--context", "ctx_current", "--label", "Mac"), (error) => error.stderr.startsWith(code + ":") && !error.stderr.includes("PRIVATE"));
+  }
+  status = "PRIVATE_UNKNOWN_ERROR";
+  await assert.rejects(run("request", "--desktop", "--context", "ctx_current", "--label", "Mac"), (error) => error.stderr.startsWith("Browser control unavailable.") && !error.stderr.includes("PRIVATE"));
 });

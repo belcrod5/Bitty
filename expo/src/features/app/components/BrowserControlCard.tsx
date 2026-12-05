@@ -1,4 +1,5 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { MaterialCommunityIcons } from "@expo/vector-icons";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { ActivityIndicator, Image, Platform, SafeAreaView, StyleSheet, Text, TouchableOpacity, View, type ViewProps } from "react-native";
 import { requireNativeViewManager, requireOptionalNativeModule } from "expo-modules-core";
 import { Gesture, GestureDetector, GestureHandlerRootView, type TouchData } from "react-native-gesture-handler";
@@ -13,6 +14,18 @@ import { formatMessageTimestampLabel } from "../utils/formatting";
 const statusText = { starting: "ブラウザに接続中…", completed: "ブラウザの操作を終了しました", cancelled: "キャンセルしました",
   expired: "接続が終了しました", invalidated: "操作開始前にページが変わりました", failed: "画面を取得できませんでした。もう一度ブラウザ操作を依頼してください。",
   control_status_unknown: "画面を確認できないため操作を停止しました。操作結果はブラウザで確認してください。" };
+const desktopStatusText = { ...statusText, starting: "Macに接続中…", completed: "Macの操作を終了しました", invalidated: "操作対象の画面が変わりました",
+  failed: "画面を取得できませんでした。もう一度Macの操作を依頼してください。",
+  control_status_unknown: "画面を確認できないため操作を停止しました。操作結果はMacで確認してください。" };
+const desktopFailureText = {
+  desktop_app_not_installed: "MacにBitty Desktop Controlをインストールしてください。",
+  desktop_display_unavailable: "Macの画面を利用できません。ロックを解除し、画面を点灯してから、もう一度操作を依頼してください。",
+  desktop_app_update_required: "MacのBitty Desktop Controlを更新してください。",
+  desktop_app_invalid: "MacのBitty Desktop Controlの署名を確認して、再インストールしてください。",
+  desktop_permission_required: "Macのシステム設定でBitty Desktop Controlの画面収録とアクセシビリティを許可してください。",
+  desktop_control_unavailable: "Macに接続できませんでした。Bitty Desktop Controlを確認してください。",
+  desktop_control_busy: "別の接続で操作中です。現在の操作を終了してから接続してください。",
+};
 
 type KeyboardInput = { focusRevision: string; text?: string; key?: "Backspace" | "Enter" };
 type ViewZoom = { scale: number; x: number; y: number };
@@ -34,16 +47,23 @@ function clampViewZoom(g: ReturnType<typeof browserViewGeometry>, scale: number,
 const NativeKeyboard = Platform.OS === "ios" && requireOptionalNativeModule("BittyBrowserKeyboard")
   ? requireNativeViewManager<ViewProps & { focusRevision: string | null; kind: string; foregroundColor: string; onInput: (event: { nativeEvent: KeyboardInput }) => void }>("BittyBrowserKeyboard") : null;
 
-export function BrowserControlCard({ request }: { request: BrowserControlRequest }) {
+export function BrowserControlCard({ request, initiallyOpened = false }: { request: BrowserControlRequest; initiallyOpened?: boolean }) {
   const controller = useContext(BrowserControlContext);
   const { theme } = useVisualTheme();
-  const [opened, setOpened] = useState(false);
+  const desktop = request.scope === "desktop";
+  const [opened, setOpened] = useState(initiallyOpened);
   const [fullscreen, setFullscreen] = useState(false);
   const [frame, setFrame] = useState<BrowserControlFrame | null>(null);
   const [displayedId, setDisplayedId] = useState(0);
   const [focus, setFocus] = useState<BrowserControlFocus | null>(null);
   const latestFocus = useRef<BrowserControlFocus | null>(null);
-  const updateFocus = useCallback((next: BrowserControlFocus | null) => { latestFocus.current = next; setFocus(next); }, []);
+  const [desktopKeyboardOpen, setDesktopKeyboardOpen] = useState(false);
+  const keyboardGeneration = useRef(0);
+  const closeDesktopKeyboard = useCallback(() => { keyboardGeneration.current++; setDesktopKeyboardOpen(false); }, []);
+  const updateFocus = useCallback((next: BrowserControlFocus | null) => {
+    if (!next || next.focusRevision !== latestFocus.current?.focusRevision) closeDesktopKeyboard();
+    latestFocus.current = next; setFocus(next);
+  }, [closeDesktopKeyboard]);
   const [cursor, setCursor] = useState<Cursor>({ x: 0.5, y: 0.5 });
   const cursorRef = useRef(cursor);
   const updateCursor = useCallback((next: Cursor) => { cursorRef.current = next; setCursor(next); }, []);
@@ -59,15 +79,15 @@ export function BrowserControlCard({ request }: { request: BrowserControlRequest
   const canTap = useRef(false);
   const lastTap = useRef<{ time: number; x: number; y: number } | null>(null);
   const gesture = useRef<BrowserGesture | null>(null);
-  const clear = useCallback(() => { imageEpoch.current++; latestFrame.current = null; setFrame(null); setDisplayedId(0); displayed.current = null; latestFocus.current = null; setFocus(null); gesture.current = null; canTap.current = false; lastTap.current = null; updateCursor({ x: 0.5, y: 0.5 }); updateZoom({ scale: 1, x: 0, y: 0 }); }, [updateCursor, updateZoom]);
+  const clear = useCallback(() => { imageEpoch.current++; latestFrame.current = null; setFrame(null); setDisplayedId(0); displayed.current = null; updateFocus(null); gesture.current = null; canTap.current = false; lastTap.current = null; updateCursor({ x: 0.5, y: 0.5 }); updateZoom({ scale: 1, x: 0, y: 0 }); }, [updateCursor, updateZoom, updateFocus]);
   const invalidate = useCallback(() => {
     // Restore the last decoded source if a replacement image was still loading.
     if (latestFrame.current && latestFrame.current !== displayed.current) {
       imageEpoch.current++; setFrame(displayed.current); displayed.current = null;
     }
-    latestFrame.current = null; setDisplayedId(0); latestFocus.current = null; setFocus(null);
+    latestFrame.current = null; setDisplayedId(0); updateFocus(null);
     gesture.current = null; canTap.current = false; lastTap.current = null;
-  }, []);
+  }, [updateFocus]);
   useEffect(() => {
     if (!opened || !controller) return;
     const stop = controller.watch(request.requestId, (next) => {
@@ -79,6 +99,7 @@ export function BrowserControlCard({ request }: { request: BrowserControlRequest
         controller.ack(request.requestId, next.frameId); return;
       }
       if (shown && (shown.width !== next.width || shown.height !== next.height)) {
+        closeDesktopKeyboard();
         displayed.current = null; setDisplayedId(0); gesture.current = null; canTap.current = false;
         lastTap.current = null; updateCursor({ x: 0.5, y: 0.5 });
         updateZoom({ scale: 1, x: 0, y: 0 });
@@ -88,7 +109,7 @@ export function BrowserControlCard({ request }: { request: BrowserControlRequest
     if (!stop) { clear(); setOpened(false); setFullscreen(false); return; }
     void controller.command(request.requestId, "start");
     return stop;
-  }, [clear, controller?.command, controller?.watch, opened, request.requestId, updateCursor, updateFocus, updateZoom, invalidate]);
+  }, [clear, controller?.command, controller?.watch, opened, request.requestId, updateCursor, updateFocus, updateZoom, invalidate, closeDesktopKeyboard]);
   useEffect(() => {
     const paused = request.status === "pending" && !request.viewState && (["starting", "active"].includes(previousStatus.current) || !!previousViewState.current);
     previousStatus.current = request.status; previousViewState.current = request.viewState;
@@ -97,6 +118,7 @@ export function BrowserControlCard({ request }: { request: BrowserControlRequest
   const send = (input: BrowserControlInput) => {
     const drawn = displayed.current;
     if (request.status !== "active" || request.viewState || !displayedId || !drawn || !controller) return;
+    if (desktop && (input.type === "down" || input.type === "contextmenu")) closeDesktopKeyboard();
     return controller.input(request.requestId, input, drawn.frameId);
   };
   const aspectRatio = frame ? frame.width / frame.height : 4 / 3;
@@ -152,6 +174,7 @@ export function BrowserControlCard({ request }: { request: BrowserControlRequest
     updateZoom({ scale: 1, x: 0, y: 0 }); setViewport({ width: 0, height: 0 }); setFullscreen(next);
   };
   const ready = request.status === "active" && !request.viewState && displayedId > 0;
+  const keyboardRevision = desktop ? ready && desktopKeyboardOpen ? `desktop:${keyboardGeneration.current}` : null : ready && focus?.editable ? focus.focusRevision : null;
   const touchGesture = useMemo(() => {
     // A native recognizer owns the touch before the enclosing chat ScrollView starts scrolling.
     const pan = Gesture.Pan().enabled(ready).minDistance(0).runOnJS(true).withTestId(`browser-control-pan-${request.requestId}`)
@@ -233,12 +256,21 @@ export function BrowserControlCard({ request }: { request: BrowserControlRequest
         lastTap.current = { time: Date.now(), x: p.localX, y: p.localY };
         current.current.send({ type: "down", ...cursorRef.current }); current.current.send({ type: "up", ...cursorRef.current });
       }).onFinalize((_event, success) => { canTap.current = false; if (!success) lastTap.current = null; });
-    return Gesture.Simultaneous(pan, tap);
-  }, [ready, request.requestId]);
+    const longPress = Gesture.LongPress().enabled(ready && desktop).minDuration(500).maxDistance(5).numberOfPointers(1)
+      .runOnJS(true).withTestId(`browser-control-long-press-${request.requestId}`)
+      .onStart((event) => {
+        const previous = gesture.current;
+        if (!desktop || !current.current.point([event])?.inside || !previous || previous.moved || previous.twoFinger || previous.dragArmed || previous.dragging || current.current.status !== "active") return;
+        canTap.current = false; lastTap.current = null; gesture.current = null;
+        current.current.send({ type: "contextmenu", ...cursorRef.current });
+      });
+    return Gesture.Simultaneous(pan, tap, longPress);
+  }, [ready, desktop, request.requestId]);
   if (!controller) return null;
   const text = { color: theme.colors.textPrimary };
-  const button = (label: string, onPress: () => void, disabled = false) => <TouchableOpacity key={label} accessibilityRole="button" accessibilityLabel={label}
-    accessibilityState={{ disabled }} disabled={disabled} onPress={onPress} style={styles.button}><Text style={{ color: theme.colors.controlAccent, opacity: disabled ? 0.4 : 1 }}>{label}</Text></TouchableOpacity>;
+  const button = (label: string, onPress: () => void, disabled = false, icon?: ComponentProps<typeof MaterialCommunityIcons>["name"]) => <TouchableOpacity key={label} accessibilityRole="button" accessibilityLabel={label}
+    accessibilityState={{ disabled }} disabled={disabled} onPress={onPress} style={[styles.button, icon && styles.iconButton, disabled && { opacity: 0.4 }]}>
+    {icon ? <MaterialCommunityIcons name={icon} size={24} color={theme.colors.controlAccent} /> : <Text style={{ color: theme.colors.controlAccent }}>{label}</Text>}</TouchableOpacity>;
   const renderEpoch = imageEpoch.current;
   const imageLeft = fittedX + zoom.x, imageTop = fittedY + zoom.y;
   const body = <>
@@ -256,7 +288,7 @@ export function BrowserControlCard({ request }: { request: BrowserControlRequest
         setViewport({ width, height: height || 0 });
       }
     }} style={[styles.screen, fullscreen ? styles.fullscreenViewport : { aspectRatio }, { borderColor: theme.colors.borderStrong }]}>
-      {frame ? <Image key={`${renderEpoch}:${frame.width}x${frame.height}`} accessibilityLabel="ブラウザの画面" source={{ uri: `data:image/jpeg;base64,${frame.data}` }}
+      {frame ? <Image key={`${renderEpoch}:${frame.width}x${frame.height}`} accessibilityLabel={desktop ? "Macのメイン画面" : "ブラウザの画面"} source={{ uri: `data:image/jpeg;base64,${frame.data}` }}
         style={{ position: "absolute", left: imageLeft, top: imageTop, width: fittedWidth * zoom.scale, height: fittedHeight * zoom.scale }}
         resizeMode="stretch" onLoad={() => {
           if (imageEpoch.current !== renderEpoch) return;
@@ -269,58 +301,67 @@ export function BrowserControlCard({ request }: { request: BrowserControlRequest
         }} onError={() => {
           if (imageEpoch.current !== renderEpoch || latestFrame.current !== frame) return;
           clear(); controller.failDisplay(request.requestId, "render_failed");
-        }} /> : <Text style={text}>{request.status === "active" ? "画面を読み込み中…" : "ブラウザに接続中…"}</Text>}
+        }} /> : <Text style={text}>{request.status === "active" ? "画面を読み込み中…" : desktop ? "Macに接続中…" : "ブラウザに接続中…"}</Text>}
       {request.viewState && request.viewState !== "retry" && <View testID="browser-control-loading" pointerEvents="none" style={styles.loading}>
         <ActivityIndicator size="small" color={theme.colors.controlAccent} /><Text style={[text, { fontSize: 12 }]}>{request.viewState === "reconnecting" ? "再接続中…" : "読み込み中…"}</Text>
       </View>}
-      {request.viewState === "retry" && <View style={styles.loading}>{button("再接続", () => { void controller.command(request.requestId, "start"); })}</View>}
+      {request.viewState === "retry" && <View style={styles.loading}>{button("再接続", () => { void controller.command(request.requestId, "start"); }, false, "refresh")}</View>}
       {ready && <View testID="browser-control-cursor" pointerEvents="none" accessible={false}
         style={{ position: "absolute", left: imageLeft + cursor.x * fittedWidth * zoom.scale, top: imageTop + cursor.y * fittedHeight * zoom.scale }}>
         <Svg width={20} height={26} viewBox="0 0 20 26"><Path d="M1 1 L1 20 L6 16 L10 24 L14 22 L10 14 L17 14 Z" fill="white" stroke="black" strokeWidth={1.5} strokeLinejoin="round" /></Svg>
       </View>}
     </View></GestureDetector>
     {request.inputNotApplied && <Text style={text}>画面が変わったため文字・キーを送信しませんでした。画面を確認して再入力してください。</Text>}
+    {desktop && ready && NativeKeyboard && !focus?.editable && <Text style={text}>文字入力には、Mac上の入力欄を選んでください。</Text>}
     <View testID="browser-control-actions" style={styles.actions}>
+      {desktop && button(desktopKeyboardOpen ? "文字入力を閉じる" : "文字入力", () => {
+        if (desktopKeyboardOpen) closeDesktopKeyboard(); else { keyboardGeneration.current++; setDesktopKeyboardOpen(true); }
+      }, !ready || !NativeKeyboard || !focus?.editable, "keyboard-outline")}
       {NativeKeyboard ? <NativeKeyboard testID="browser-control-keyboard" accessibilityLabel="ペースト" accessibilityRole="button"
-        accessibilityState={{ disabled: !ready || !focus?.editable }} foregroundColor={theme.colors.controlAccent}
-        focusRevision={ready && focus?.editable ? focus.focusRevision : null} kind={focus?.kind || "text"}
+        accessibilityState={{ disabled: !keyboardRevision }} foregroundColor={theme.colors.controlAccent}
+        focusRevision={keyboardRevision} kind={focus?.kind || "text"}
         onInput={({ nativeEvent: input }) => {
-          if (imageEpoch.current !== renderEpoch || !latestFocus.current?.editable || input.focusRevision !== latestFocus.current.focusRevision) return;
-          if (typeof input.text === "string" && input.text.length > 0 && input.text.length <= 4096) send({ type: "text", text: input.text, focusRevision: input.focusRevision });
-          else if (input.key === "Backspace" || input.key === "Enter") send({ type: "key", key: input.key, focusRevision: input.focusRevision });
-        }} style={[styles.button, styles.pasteButton]} /> : button("ペースト", () => {}, true)}
-      {button(fullscreen ? "インラインに戻す" : "全画面", () => switchFullscreen(!fullscreen))}
-      {button("閉じる", () => { cancelGesture(); clear(); setOpened(false); setFullscreen(false); })}
+          const currentFocus = latestFocus.current;
+          if (imageEpoch.current !== renderEpoch || !currentFocus || (desktop
+            ? !desktopKeyboardOpen || input.focusRevision !== `desktop:${keyboardGeneration.current}`
+            : !currentFocus.editable || input.focusRevision !== currentFocus.focusRevision)) return;
+          if (typeof input.text === "string" && input.text.length > 0 && input.text.length <= 4096) send({ type: "text", text: input.text, focusRevision: currentFocus.focusRevision });
+          else if (input.key === "Backspace" || input.key === "Enter") send({ type: "key", key: input.key, focusRevision: currentFocus.focusRevision });
+        }} style={styles.iconButton} /> : button("ペースト", () => {}, true, "clipboard-outline")}
+      {button(fullscreen ? "インラインに戻す" : "全画面", () => switchFullscreen(!fullscreen), false, fullscreen ? "fullscreen-exit" : "fullscreen")}
+      {button("閉じる", () => { cancelGesture(); clear(); setOpened(false); setFullscreen(false); }, false, "close")}
       {button("操作を完了", () => { const epoch = imageEpoch.current; void controller.command(request.requestId, "finish").then(() => {
         if (imageEpoch.current === epoch) { clear(); setOpened(false); setFullscreen(false); }
-      }); })}
+      }); }, false, "check")}
     </View>
   </>;
   return <View testID={`browser-control-${request.requestId}`} style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.borderStrong }]}>
-    <Text style={[styles.title, text]}>ブラウザを操作 · {formatMessageTimestampLabel(request.createdAt)}</Text>
-    <Text style={text}>{request.origin}</Text><Text style={text}>{request.label}</Text>
+    <Text style={[styles.title, text]}>{desktop ? "Macを操作" : "ブラウザを操作"} · {formatMessageTimestampLabel(request.createdAt)}</Text>
+    <Text style={text}>{desktop ? "Mac全体（メイン画面）" : request.origin}</Text><Text style={text}>{request.label}</Text>
     {request.inputStatusUnknown && !request.viewState && <Text style={text}>直前の操作が反映されたか確認してください。</Text>}
     {request.status === "pending" && !opened && <>
       <Text style={text}>画面と入力はAIへの回答・会話履歴に送信しません。</Text>
+      {desktop && <Text style={text}>メイン画面を表示し、Mac全体を操作します。パネルを開いている間だけ接続します。</Text>}
       <View style={styles.actions}>{button("キャンセル", () => { void controller.command(request.requestId, "cancel"); })}
-        {button("ブラウザを開く", () => { setOpened(true); })}</View>
+        {button(desktop ? "Macを開く" : "ブラウザを開く", () => { setOpened(true); })}</View>
     </>}
     {opened && ["pending", "starting", "active"].includes(request.status) && (fullscreen
       ? <AppModal visible presentationStyle="fullScreen" animationType="none" onRequestClose={() => switchFullscreen(false)} testID="browser-control-fullscreen">
           <GestureHandlerRootView style={styles.fullscreenRoot}>
             <SafeAreaView style={[styles.fullscreenRoot, { backgroundColor: theme.colors.surface }]} accessibilityViewIsModal>
               <KeyboardAvoidingView style={styles.fullscreenBody} behavior={Platform.OS === "ios" ? "padding" : undefined} automaticOffset={Platform.OS === "ios"}>
-                <Text style={text} numberOfLines={1}>{request.origin}</Text>
+                <Text style={text} numberOfLines={1}>{desktop ? "Mac全体（メイン画面）" : request.origin}</Text>
                 {body}
               </KeyboardAvoidingView>
             </SafeAreaView>
           </GestureHandlerRootView>
         </AppModal> : body)}
-    {request.status !== "pending" && request.status !== "active" && <Text style={text}>{statusText[request.status]}</Text>}
+    {request.status !== "pending" && request.status !== "active" && <Text style={text}>{desktop && request.failureCode
+      ? desktopFailureText[request.failureCode] : (desktop ? desktopStatusText : statusText)[request.status]}</Text>}
   </View>;
 }
 const styles = StyleSheet.create({ card: { padding: 16, gap: 12, borderRadius: 12, borderWidth: 1, marginVertical: 8 },
-  title: { fontSize: 15, fontWeight: "700" }, pasteButton: { width: 68, height: 34 },
+  title: { fontSize: 15, fontWeight: "700" }, iconButton: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   screen: { width: "100%", borderWidth: 1, justifyContent: "center", alignItems: "center", overflow: "hidden" },
   fullscreenRoot: { flex: 1 }, fullscreenBody: { flex: 1, padding: 12, gap: 12 }, fullscreenViewport: { flex: 1, minHeight: 0 },
   loading: { position: "absolute", right: 8, top: 8, flexDirection: "row", alignItems: "center", gap: 6, borderRadius: 8, padding: 6, backgroundColor: "rgba(128,128,128,0.85)" },

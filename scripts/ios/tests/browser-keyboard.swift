@@ -21,17 +21,10 @@ final class BrowserKeyboardController: UIViewController {
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = .white
-    controls.frame = CGRect(x: 20, y: 80, width: 330, height: 34)
+    controls.frame = CGRect(x: 20, y: 80, width: 44, height: 44)
     controls.backgroundColor = .white
-    keyboard.frame = CGRect(x: 0, y: 0, width: 68, height: 34)
+    keyboard.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
     controls.addSubview(keyboard)
-    for (index, title) in ["全画面", "閉じる", "操作を完了"].enumerated() {
-      let label = UILabel(frame: CGRect(x: 80 + index * 76, y: 0, width: 76, height: 34))
-      label.text = title
-      label.font = .systemFont(ofSize: 14)
-      label.textColor = .systemBlue
-      controls.addSubview(label)
-    }
     view.addSubview(controls)
   }
 
@@ -72,7 +65,7 @@ final class BrowserKeyboardController: UIViewController {
     var button = keyboard.subviews.compactMap { $0 as? UIButton }.first!
     paste([NSItemProvider(object: "ignored" as NSString)])
     check(pasteboardReads == 0, "unfocused tap read the clipboard")
-    check(button.titleColor(for: .disabled) == .secondaryLabel, "unfocused paste button is not gray")
+    check(!button.isEnabled, "unfocused paste button is enabled")
     NotificationCenter.default.post(name: UIPasteboard.changedNotification, object: nil)
     try? await Task.sleep(nanoseconds: 100_000_000)
     check(!button.isEnabled, "clipboard notification enabled an unfocused paste button")
@@ -84,8 +77,10 @@ final class BrowserKeyboardController: UIViewController {
     button = keyboard.subviews.compactMap { $0 as? UIButton }.first!
     check(input.isFirstResponder, "native input did not acquire focus")
     check(button.actions(forTarget: keyboard, forControlEvent: .touchUpInside)?.contains("pasteFromClipboard") == true, "row paste button has wrong action")
-    check(button.title(for: .normal) == "ペースト" && button.titleLabel?.font.pointSize == 14 && button.backgroundColor == nil, "paste button does not match the text actions")
-    check(button.frame == keyboard.bounds && button.bounds.size == CGSize(width: 68, height: 34), "paste button does not use compact row geometry")
+    check(button.title(for: .normal) == nil && button.image(for: .normal) != nil && button.accessibilityLabel == "ペースト", "paste icon lost its image or accessible label")
+    check(button.tintColor == keyboard.foregroundColor, "paste icon does not use the toolbar tint")
+    check(button.image(for: .normal)?.size.height ?? 45 <= 26 && button.image(for: .normal)?.size.width ?? 45 <= 26, "paste glyph is larger than the other toolbar icons")
+    check(button.frame == keyboard.bounds && button.bounds.size == CGSize(width: 44, height: 44), "paste button does not use the toolbar 44-point target")
     check(input.bounds.size == CGSize(width: 1, height: 1) && !input.isUserInteractionEnabled && input.alpha < 0.02, "native input is no longer hidden")
     check(accessory.intrinsicContentSize.height == 0 && !accessory.subviews.contains(where: { $0 is UIPasteControl }), "paste button remains in keyboard accessory")
     let center = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: view.window)
@@ -203,7 +198,7 @@ final class BrowserKeyboardController: UIViewController {
     await waitForPaste()
     check(text() == "later\nfirst", "item-provider completion reordered pasted fragments")
 
-    let result = failure.map { "FAIL: \($0)" } ?? "PASS: compact row paste, disabled gating, Unicode/chunking, newline/Return, IME order, focus/close cancellation, secure fields, provider order"
+    let result = failure.map { "FAIL: \($0)" } ?? "PASS: icon row paste, disabled gating, Unicode/chunking, newline/Return, IME order, focus/close cancellation, secure fields, provider order"
     let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("result.txt")
     try! result.write(to: url, atomically: true, encoding: .utf8)
   }

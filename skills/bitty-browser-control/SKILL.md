@@ -1,9 +1,34 @@
 ---
 name: bitty-browser-control
-description: Hand an existing local Chromium tab from agent browser work to the user through a private Bitty remote control panel, or open, replace or close that panel on request. Use for user handoff, not ordinary agent browsing.
+description: Hand an existing Chromium tab or, when explicitly requested, the Mac desktop to the user through a private Bitty control panel. Open, replace or close that panel on request. Use for user handoff, not agent browsing.
 ---
 
-# Remote browser control
+# Private browser and Mac control
+
+## Mac desktop control
+
+The user can also connect directly from the app’s Computer screen without an AI context. Only that explicit user Open can replace their same-device controls across conversations. Agent requests/replacements keep their original conversation binding and cannot take over another device or a Computer connection.
+
+Use `--desktop` only when the user requests control of the Mac itself, browser chrome, native popups, or other desktop UI. A page control request must never silently become desktop control. Desktop control does not require Chrome, a profile, tab discovery, or a CDP connection. The page-only instructions below apply only when `--desktop` is absent.
+
+The Mac needs the signed Bitty Desktop Control app installed at its fixed location outside repository worktrees, with Screen Recording and Accessibility granted to that app. Setup is a separate user-authorized action; do not install, replace the app, change permissions, or grant them through remote input as part of opening a panel. An app built with ad hoc signing does not provide stable permission identity across rebuilds. A desktop failure returns only a fixed `failureCode`; never inspect private pixels to diagnose setup.
+
+```sh
+node <skill-directory>/scripts/bitty-browser-control.mjs request \
+  --desktop --context ctx_CURRENT_TURN --label 'Macを操作してください'
+```
+
+Tell the user to tap 「Macを開く」, then end the AI turn. The panel shows the Mac's main display and operates the Mac, including supported Chrome native popups. Other displays, Touch ID and protected system authentication screens are not guaranteed. The user can tap 「文字入力」 to open the iPhone keyboard. Native focus changes discard the draft; stale frames or focus reject input rather than replay it. IME drafts stay on the iPhone. Only one desktop control session can run at a time.
+
+For an explicit redisplay request use `replace --desktop --context ctx_CURRENT_TURN --label 'Mac操作の再表示'`. Replacement is restricted to the same authenticated device and conversation. `cancel` and `status` use the request ID exactly as shown below for browser cards. Do not mix `--desktop` with page/profile/origin options, and do not fall back to a different control scope on failure.
+
+Control starts only when the user opens the panel. Closing, leaving the viewer, backgrounding the app or disconnecting stops capture/input and drops unsent input; recovery never replays actions. While the desktop card is pending/active, **stop all agent observation and operation of the Mac and its browsers**, including screenshots, DOM/accessibility reads, clipboard, value inspection and tracing. Only fixed request status and explicit replace/cancel metadata may be read. Continue only after the user completes manual control, and do not inspect remaining private content.
+
+Desktop frames and actions pass through the authenticated app–Runner connection and a private local connection to the dedicated Mac app. They never enter AI tool responses, chat history, response caches or application logs. This uses the same private viewer, frame acknowledgements and input ordering as page control; it does not expose a desktop screenshot or input endpoint to the agent.
+
+The local IPC trusts the current macOS user: other user IDs are rejected and an active connection cannot be taken over, but another process running as that same user can read the local IPC credential. This does not technically block arbitrary same-user agent shell access. The observation/input restrictions above remain mandatory agent behavior.
+
+## Page-only browser control
 
 Use this skill when the user requests a browser control panel or needs private manual input. Agent browsing uses the installed browser tool and its own instructions; this skill's tab-matching and stop rules apply only to the private panel. The agent browser connection and Bitty extension are independent: the latter gives the user a private panel. Bitty `discover`/`request` do not reconnect Playwright or restore its tab ownership. Keep private input out of ordinary chat and request_user_input.
 
@@ -70,4 +95,6 @@ Continue the authorized task only after completed (the user pressed 操作を完
 
 control_status_unknown or inputStatusUnknown: true means actions may have happened before a connection/input failure. A pending card with that flag can be reopened by the user to check the result; reopening does not clear the uncertainty. Never blindly replay or read private values to decide. Ask the user to confirm the result if needed. Even after control ends, avoid screenshots/DOM/value/tracing while private content remains visible; resume those observations only after the private page/form is gone.
 
-Frames and actions travel only over the authenticated app–Runner connection and the selected local page connection (Native Messaging or loopback CDP). They are transient and never put into chat history, agent status, response caches, or application logs. The AI gets only request ID, status and an optional fixed uncertainty flag. Keyboard-focus metadata contains only bounded editable/type/revision information and stays on the private app channel; no remote field values are returned. There is no screenshot masking or end-to-end encryption beyond the existing app–Runner TLS path; local CDP stays loopback-only. Do not pass user text via an alternate shell/MCP command, script, environment variable, or tool result.
+Page frames and actions travel only over the authenticated app–Runner connection and the selected local page connection (Native Messaging or loopback CDP). They are transient and never put into chat history, agent status, response caches, or application logs. The AI gets only request ID, status, an optional fixed uncertainty flag and a fixed desktop setup failure code when applicable. Keyboard-focus metadata contains only bounded editable/type/revision information and stays on the private app channel; no remote field values are returned. There is no screenshot masking or end-to-end encryption beyond the existing app–Runner TLS path; local CDP stays loopback-only. Do not pass user text via an alternate shell/MCP command, script, environment variable, or tool result.
+
+Request rejection codes are fixed metadata: `desktop_control_busy` means another panel reserves the Mac; ask the user to close it without cancelling a foreign conversation or device. `capacity_exceeded` means a duplicate page reservation or the card limit. `context_expired` requires a new user turn from the intended chat. A rejected request has no card, so a subsequent `status` can correctly return `not_found`; use the original request error rather than inferring the reason from that status. Unknown backend error details remain hidden.

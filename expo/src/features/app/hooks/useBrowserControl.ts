@@ -5,18 +5,21 @@ import type { VoiceTarget } from "../../appControl/voiceControl";
 import type { RunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketManager";
 
 export type BrowserControlStatus = "pending" | "starting" | "active" | "completed" | "cancelled" | "expired" | "invalidated" | "failed" | "control_status_unknown";
-export type BrowserControlRequest = { requestId: string; target: VoiceTarget; origin: string; label: string; createdAt: string; status: BrowserControlStatus; inputNotApplied?: boolean; inputStatusUnknown?: boolean; viewState?: "loading" | "reconnecting" | "retry" };
+const desktopFailures = ["desktop_app_not_installed", "desktop_app_invalid", "desktop_app_update_required", "desktop_display_unavailable", "desktop_permission_required", "desktop_control_unavailable", "desktop_control_busy"] as const;
+export type BrowserControlRequest = { requestId: string; target: VoiceTarget | { kind: "computer" }; scope?: "desktop"; origin: string; label: string; createdAt: string; status: BrowserControlStatus; failureCode?: typeof desktopFailures[number]; inputNotApplied?: boolean; inputStatusUnknown?: boolean; viewState?: "loading" | "reconnecting" | "retry" };
 export type BrowserControlFrame = { frameId: number; data: string; width: number; height: number };
 export type BrowserControlFocus = { editable: boolean; multiline: boolean; kind: "text" | "password" | "email" | "number" | "tel" | "url" | "search"; focusRevision: string };
 export type BrowserControlInput = { type: "text"; text: string; focusRevision?: string } | { type: "key"; key: string; focusRevision?: string }
-  | { type: "down" | "move" | "up"; x: number; y: number } | { type: "scroll"; x: number; y: number; deltaX: number; deltaY: number };
+  | { type: "down" | "move" | "up" | "contextmenu"; x: number; y: number } | { type: "scroll"; x: number; y: number; deltaX: number; deltaY: number };
 const terminal = new Set<BrowserControlStatus>(["completed", "cancelled", "expired", "invalidated", "failed", "control_status_unknown"]);
 
 function parseCard(value: unknown): BrowserControlRequest | null {
   const entry = value as BrowserControlRequest | undefined;
   if (!entry || typeof entry.requestId !== "string" || !entry.target || typeof entry.label !== "string" || typeof entry.origin !== "string"
+    || entry.scope !== undefined && entry.scope !== "desktop" || entry.target.kind === "computer" && entry.scope !== "desktop"
     || !Number.isFinite(Date.parse(entry.createdAt)) || !["pending", "starting", "active", ...terminal].includes(entry.status)) return null;
-  return { requestId: entry.requestId, target: entry.target, origin: entry.origin, label: entry.label, createdAt: entry.createdAt, status: entry.status,
+  return { requestId: entry.requestId, target: entry.target.kind === "computer" ? { kind: "computer" } : entry.target, origin: entry.origin, label: entry.label, createdAt: entry.createdAt, status: entry.status,
+    ...(entry.scope === "desktop" ? { scope: "desktop", ...(entry.failureCode && desktopFailures.includes(entry.failureCode) ? { failureCode: entry.failureCode } : {}) } : {}),
     ...(entry.inputStatusUnknown === true ? { inputStatusUnknown: true } : {}) };
 }
 
@@ -32,6 +35,7 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
   const commandGenerations = useRef(new Map<string, number>());
   const displays = useRef(new Map<string, { received: boolean; rendered: boolean; timer?: ReturnType<typeof setTimeout> }>());
   const diagnostic = useRef(onDiagnostic); diagnostic.current = onDiagnostic;
+  const desktopIntent = useRef(0);
   const diagnose = useCallback((requestId: string, phase: "start" | "frame_received" | "frame_rendered" | "frame_timeout" | "render_failed" | "command_failed") => {
     try { diagnostic.current?.("browser_control", { requestId, phase }); } catch {}
   }, []);
@@ -55,6 +59,11 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
   const suspend = useCallback((requestId: string, uncertain = false, retry = true) => {
     const entry = entries.current.get(requestId); if (!entry || terminal.has(entry.status)) return;
     const controlId = controls.current.get(requestId), queue = queues.current.get(requestId);
+    if (entry.target.kind === "computer" && !retry) {
+      try { manager.send({ channel: "control", op: "browser.control.command", payload: { requestId, action: "cancel" } }); } catch {}
+      update({ ...entry, status: "cancelled", viewState: undefined, inputStatusUnknown: entry.inputStatusUnknown || uncertain && (queue?.sequence || 0) > 0 });
+      return;
+    }
     commandGenerations.current.set(requestId, (commandGenerations.current.get(requestId) || 0) + 1);
     controls.current.delete(requestId); clearDisplay(requestId);
     if (queue) queue.pending = []; queues.current.delete(requestId);
@@ -70,6 +79,32 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
     }
     if (controlId) { try { manager.send({ channel: "control", op: "browser.control.command", payload: { requestId, controlId, action: "pause" } }); } catch {} }
   }, [clearDisplay, manager, update]);
+  const requestDesktop = useCallback(async () => {
+    if (AppState.currentState !== "active") throw new Error("desktop_request_unavailable");
+    const requestId = randomUUID(), scope = manager.getSnapshot().connectionOptionsGeneration, intent = ++desktopIntent.current;
+    let busy = false;
+    try {
+      await manager.connect();
+      if (intent !== desktopIntent.current || scope !== manager.getSnapshot().connectionOptionsGeneration || AppState.currentState !== "active") throw new Error("desktop_request_unavailable");
+      const response = await manager.request({ channel: "control", op: "browser.control.desktop.request", payload: { requestId } }, { timeoutMs: 10_000 });
+      const failure = response.payload as { status?: string; failureCode?: string };
+      if (failure?.status === "request_unavailable" && failure.failureCode === "desktop_control_busy") {
+        busy = true;
+        throw new Error("desktop_control_busy");
+      }
+      const entry = parseCard(response.payload);
+      if (!entry || entry.requestId !== requestId || entry.scope !== "desktop" || entry.target.kind !== "computer"
+        || intent !== desktopIntent.current || scope !== manager.getSnapshot().connectionOptionsGeneration || AppState.currentState !== "active") throw new Error("desktop_request_unavailable");
+      update(entry);
+      return requestId;
+    } catch {
+      // A lost metadata reply must not leave a new reservation behind or retry an Open.
+      try { manager.send({ channel: "control", op: "browser.control.command", payload: { requestId, action: "cancel" } }); } catch {}
+      const current = entries.current.get(requestId);
+      if (current) update({ ...current, status: "cancelled", viewState: undefined });
+      throw new Error(busy ? "desktop_control_busy" : "desktop_request_unavailable");
+    }
+  }, [manager, update]);
   const failDisplay = useCallback((requestId: string, reason: "frame_timeout" | "render_failed") => {
     const current = entries.current.get(requestId);
     if (!current || terminal.has(current.status) || !viewers.current.has(requestId)) return;
@@ -104,12 +139,13 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
       const controlId = controls.current.get(requestId);
       if (action === "start" && !controlId) { suspend(requestId); return; }
       const response = await manager.request({ channel: "control", op: "browser.control.command", payload: { requestId, action, ...(action !== "cancel" && controlId ? { controlId } : {}) } }, { timeoutMs: 10_000 });
-      const payload = response.payload as { status?: BrowserControlStatus; inputStatusUnknown?: boolean };
+      const payload = response.payload as { status?: BrowserControlStatus; inputStatusUnknown?: boolean; failureCode?: BrowserControlRequest["failureCode"] };
       const current = entries.current.get(requestId);
       if (commandGenerations.current.get(requestId) !== generation || !current || terminal.has(current.status)) return;
       const status = payload?.status;
       if (status === "pending") { suspend(requestId); return; }
       update({ ...current, status: status && (terminal.has(status) || status === "active") ? status : "control_status_unknown",
+        ...(current.scope === "desktop" && payload?.failureCode && desktopFailures.includes(payload.failureCode) ? { failureCode: payload.failureCode } : {}),
         inputStatusUnknown: current.inputStatusUnknown || payload?.inputStatusUnknown === true });
       const display = displays.current.get(requestId);
       if (action === "start" && status === "active" && display && !display.received) display.timer = setTimeout(() => {
@@ -181,6 +217,7 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
     const receiveCard = (value: unknown) => {
       const entry = parseCard(value); if (!entry) return;
       const current = entries.current.get(entry.requestId);
+      if (current?.target.kind === "computer" && terminal.has(current.status) && !terminal.has(entry.status)) return;
       if (current && ["starting", "active"].includes(current.status) && !terminal.has(entry.status)) return;
       // The previous Wi-Fi socket may still exist. Recover its card, never its private run.
       update({ ...entry, status: ["active", "starting"].includes(entry.status) ? "pending" : entry.status,
@@ -225,14 +262,16 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
       if (entry && !terminal.has(entry.status) && typeof payload.origin === "string") update({ ...entry, origin: payload.origin });
     });
     const offResolved = manager.subscribe({ channel: "control", op: "browser.control.resolved" }, (message) => {
-      const result = message.payload as { requestId?: string; controlId?: string; status?: BrowserControlStatus }, entry = entries.current.get(result?.requestId || "");
+      const result = message.payload as { requestId?: string; controlId?: string; status?: BrowserControlStatus; failureCode?: BrowserControlRequest["failureCode"] }, entry = entries.current.get(result?.requestId || "");
       if (result.controlId && controls.current.get(result.requestId || "") !== result.controlId) return;
       if (entry && result.controlId && result.status === "pending") { suspend(entry.requestId, true); return; }
-      if (entry && result.status && terminal.has(result.status) && !terminal.has(entry.status)) update({ ...entry, status: result.status });
+      if (entry && result.status && terminal.has(result.status) && !terminal.has(entry.status)) update({ ...entry, status: result.status,
+        ...(entry.scope === "desktop" && result.failureCode && desktopFailures.includes(result.failureCode) ? { failureCode: result.failureCode } : {}) });
     });
     const changed = () => {
       const snapshot = manager.getSnapshot();
       if (snapshot.connectionOptionsGeneration !== scope) {
+        ++desktopIntent.current;
         for (const entry of entries.current.values()) suspend(entry.requestId, true, false);
         scope = snapshot.connectionOptionsGeneration; entries.current.clear(); setRequests([]);
       }
@@ -241,14 +280,15 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
     };
     const offSnapshot = manager.subscribeSnapshot(changed);
     const subscription = AppState.addEventListener("change", (state) => {
-      if (state !== "active") { for (const entry of entries.current.values()) if (!terminal.has(entry.status)) suspend(entry.requestId, true, false); }
+      if (state !== "active") { ++desktopIntent.current; for (const entry of entries.current.values()) if (!terminal.has(entry.status)) suspend(entry.requestId, true, false); }
       else sync();
     });
     changed();
     return () => {
+      ++desktopIntent.current;
       for (const entry of entries.current.values()) suspend(entry.requestId, true, false);
       offRequest(); offSync(); offRegistered(); offFrame(); offFocus(); offViewInvalidated(); offOrigin(); offResolved(); offSnapshot(); subscription.remove(); viewers.current.clear(); queues.current.clear();
     };
   }, [diagnose, failDisplay, manager, suspend, update]);
-  return { requests, typingRequestId, command, input, ack, watch, failDisplay };
+  return { requests, typingRequestId, requestDesktop, command, input, ack, watch, failDisplay };
 }

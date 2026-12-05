@@ -121,7 +121,8 @@ export function createAppControlService({ sendEnvelope, validateTarget, now = Da
       const conn = connections.get(ws);
       if (!conn || payload?.connectionGeneration !== conn.connectionGeneration) throw failure("stale_origin");
       if (message.op === "app.control.update") {
-        if (!keys(payload, ["connectionGeneration", "foreground", "surfaces", "chats"]) || typeof payload.foreground !== "boolean"
+        if (!keys(payload, ["connectionGeneration", "foreground", "surfaces", "chats", "computerVisible"]) || typeof payload.foreground !== "boolean"
+          || (payload.computerVisible !== undefined && typeof payload.computerVisible !== "boolean")
           || !Array.isArray(payload.surfaces) || payload.surfaces.length > MAX_SURFACES
           || (payload.chats !== undefined && (!Array.isArray(payload.chats) || payload.chats.length > MAX_SURFACES))) throw failure("invalid_snapshot");
         const surfaces = new Map();
@@ -138,6 +139,7 @@ export function createAppControlService({ sendEnvelope, validateTarget, now = Da
           chats.set(chat.chatId, { ...chat, target: normalizeAppControlTarget(chat.target, { allowUnresolved: true }) });
         }
         conn.foreground = payload.foreground;
+        conn.computerVisible = payload.computerVisible === true;
         conn.surfaces = surfaces;
         conn.chats = chats;
         if (!conn.foreground) {
@@ -242,7 +244,7 @@ export function createAppControlService({ sendEnvelope, validateTarget, now = Da
   function browserConnectionReady(ws, { subjectId, deviceSessionId, conversation }) {
     const conn = connections.get(ws);
     return !!conn?.foreground && conn.authentication?.ownerSubjectId === subjectId && conn.authentication?.sessionId === deviceSessionId
-      && [...conn.chats.values()].some((chat) => same(chat.target, conversation));
+      && (conversation?.kind === "computer" ? conn.computerVisible === true : [...conn.chats.values()].some((chat) => same(chat.target, conversation)));
   }
   async function submit(subjectId, body) {
     prune();

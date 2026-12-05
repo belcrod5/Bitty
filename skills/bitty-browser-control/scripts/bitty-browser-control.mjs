@@ -6,7 +6,8 @@ import { requestControl, resolveControlSocket } from "../../bitty-session-orches
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const profileName = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]{0,63}$/u;
-const usage = "bitty-browser-control.mjs profiles | set-profile --name <name> --profile-id <UUID> | browsers | discover --origin <origin> [--profile <name> | --profile-id <UUID> | --browser-id <UUID>] [--url <observed exact URL>] | request|replace --context <ctx> (--browser-id <UUID> --target-id <CDP page ID> | --cdp-url <local page ws URL>) --origin <origin> --label <label> | cancel --context <ctx> --request <UUID> | status --request <UUID>";
+const desktopFailures = ["desktop_app_not_installed", "desktop_app_invalid", "desktop_app_update_required", "desktop_display_unavailable", "desktop_control_busy", "desktop_permission_required", "desktop_control_unavailable"];
+const usage = "bitty-browser-control.mjs profiles | set-profile --name <name> --profile-id <UUID> | browsers | discover --origin <origin> [--profile <name> | --profile-id <UUID> | --browser-id <UUID>] [--url <observed exact URL>] | request|replace --context <ctx> (--desktop | (--browser-id <UUID> --target-id <CDP page ID> | --cdp-url <local page ws URL>) --origin <origin>) --label <label> | cancel --context <ctx> --request <UUID> | status --request <UUID>";
 async function root() {
   if (process.env.BITTY_REPO_ROOT) return path.resolve(process.env.BITTY_REPO_ROOT);
   for (let directory = process.cwd();; directory = path.dirname(directory)) {
@@ -19,16 +20,18 @@ async function main() {
   if (command === "--help") { console.log(usage); return; }
   const options = {};
   while (args.length) {
-    const key = args.shift(); const value = args.shift();
-    if (!key?.startsWith("--") || !value || value.startsWith("--") || Object.hasOwn(options, key)) throw new Error(usage);
+    const key = args.shift(); const value = key === "--desktop" ? true : args.shift();
+    if (!key?.startsWith("--") || !value || typeof value === "string" && value.startsWith("--") || Object.hasOwn(options, key)) throw new Error(usage);
     options[key] = value;
   }
-  const allowed = ["request", "replace"].includes(command) ? ["--context", "--cdp-url", "--browser-id", "--target-id", "--origin", "--label"]
+  const allowed = ["request", "replace"].includes(command) ? ["--context", "--desktop", "--cdp-url", "--browser-id", "--target-id", "--origin", "--label"]
     : ["browsers", "profiles"].includes(command) ? [] : command === "set-profile" ? ["--name", "--profile-id"] : command === "discover" ? ["--origin", "--url", "--browser-id", "--profile-id", "--profile"] : command === "cancel" ? ["--context", "--request"] : ["--request"];
-  const required = ["request", "replace"].includes(command) ? ["--context", "--origin", "--label"] : command === "discover" ? ["--origin"] : allowed;
+  const required = ["request", "replace"].includes(command) ? ["--context", "--label", ...(options["--desktop"] ? [] : ["--origin"])] : command === "discover" ? ["--origin"] : allowed;
   if (!["request", "replace", "browsers", "profiles", "set-profile", "discover", "cancel", "status"].includes(command) || Object.keys(options).some((key) => !allowed.includes(key))
     || required.some((key) => !options[key])) throw new Error(usage);
-  if (["request", "replace"].includes(command) && (!!options["--cdp-url"] === !!options["--browser-id"] || !!options["--browser-id"] !== !!options["--target-id"])) throw new Error(usage);
+  if (["request", "replace"].includes(command) && (options["--desktop"]
+    ? ["--cdp-url", "--browser-id", "--target-id", "--origin"].some((key) => options[key])
+    : !!options["--cdp-url"] === !!options["--browser-id"] || !!options["--browser-id"] !== !!options["--target-id"])) throw new Error(usage);
   if (options["--request"] && !/^[a-f0-9-]{36}$/i.test(options["--request"])) throw new Error("Invalid request ID");
   if (options["--browser-id"] && !uuid.test(options["--browser-id"]) || options["--profile-id"] && !uuid.test(options["--profile-id"]) || ["--browser-id", "--profile-id", "--profile"].filter((key) => options[key]).length > 1) throw new Error("Invalid browser/profile selection");
   if ([options["--name"], options["--profile"]].some((name) => name !== undefined && !profileName.test(name))) throw new Error("Invalid profile name");
@@ -80,7 +83,7 @@ async function main() {
       ...(body ? { body: JSON.stringify(body) } : {}), timeout: 10_000,
     });
     const result = await response.json();
-    if (!response.ok) throw Object.assign(new Error("Browser control request unavailable"), { code: ["browser_extension_not_connected", "browser_extension_ambiguous", "browser_extension_connection_changed", "browser_extension_timeout", "browser_extension_update_required"].includes(result.status) ? result.status : "unavailable" });
+    if (!response.ok) throw Object.assign(new Error("Browser control request unavailable"), { code: ["browser_extension_not_connected", "browser_extension_ambiguous", "browser_extension_connection_changed", "browser_extension_timeout", "browser_extension_update_required", "context_expired", "capability_unsupported", "session_unresolved", "request_conflict", "request_unavailable", "capacity_exceeded", "desktop_control_busy"].includes(result.status) ? result.status : "unavailable" });
     if (command === "browsers") {
       if (!Array.isArray(result.browsers) || result.browsers.length > 100) throw new Error();
       return { browsers: result.browsers.map((entry) => {
@@ -103,7 +106,8 @@ async function main() {
     // Do not forward arbitrary server response fields to the model.
     if (result.requestId !== (body?.requestId || pathname.split("/").at(-1))
       || !["preparing", "pending", "starting", "active", "completed", "cancelled", "expired", "invalidated", "failed", "control_status_unknown", "not_found"].includes(result.status)) throw new Error("Invalid browser input status");
-    return { requestId: result.requestId, status: result.status, ...(result.inputStatusUnknown === true ? { inputStatusUnknown: true } : {}) };
+    return { requestId: result.requestId, status: result.status, ...(result.inputStatusUnknown === true ? { inputStatusUnknown: true } : {}),
+      ...(desktopFailures.includes(result.failureCode) ? { failureCode: result.failureCode } : {}) };
   };
   if (command === "browsers") { console.log(JSON.stringify(await request("/browser-control/browsers"))); return; }
   if (command === "discover") { console.log(JSON.stringify(await request(`/browser-control/targets?origin=${encodeURIComponent(options["--origin"])}${urlHash ? `&urlHash=${urlHash}` : ""}${options["--browser-id"] ? `&browserId=${encodeURIComponent(options["--browser-id"])}` : ""}${options["--profile-id"] ? `&profileId=${encodeURIComponent(options["--profile-id"])}` : ""}`))); return; }
@@ -115,13 +119,13 @@ async function main() {
   const id = randomUUID();
   console.log(JSON.stringify({ requestId: id, status: "requesting" }));
   const result = await request("/browser-control/requests", {
-    requestId: id, context: options["--context"], ...(command === "replace" ? { replace: true } : {}), target: {
+    requestId: id, context: options["--context"], ...(command === "replace" ? { replace: true } : {}), target: options["--desktop"] ? { kind: "desktop", label: options["--label"] } : {
       ...(options["--browser-id"] ? { browserId: options["--browser-id"], targetId: options["--target-id"] } : { cdpUrl: options["--cdp-url"] }), origin: options["--origin"], label: options["--label"],
     },
   });
   console.log(JSON.stringify(result));
 }
 main().catch((error) => {
-  const hints = { browser_profile_not_configured: "Unknown saved profile name. Use profiles to list names or set-profile --name <name> --profile-id <UUID> to configure one.", browser_profile_config_invalid: "Saved profile configuration must be an owner-only regular JSON file mapping names to fixed profile UUIDs.", browser_extension_update_required: "Update the Runner, rerun install-extension.mjs --apply and reload the extension before profile-selected or URL-filtered discovery; do not remove it for ordinary updates.", browser_extension_not_connected: "Install the Bitty extension in the intended Chrome profile and keep Chrome running.", browser_extension_ambiguous: "The profile selection is ambiguous; use the intended profile ID from its Bitty popup. Duplicate profile IDs must be resolved before selection.", browser_extension_connection_changed: "The selected connection changed; discover that same tab again with the fixed --profile-id. Old cards cannot use a new connection.", browser_extension_timeout: "The Bitty extension did not reply; check Chrome and its Native Messaging installation." };
+  const hints = { desktop_control_busy: "The Mac is already reserved by another control panel. Ask the user to close that panel; do not cancel another conversation or device.", capacity_exceeded: "A control panel is already reserved or the panel limit was reached. Close the previous panel or explicitly replace it in the same conversation.", context_expired: "This chat operation context expired. Ask the user to send a new request from the intended chat.", request_unavailable: "This request does not belong to the current conversation or device. Use a new request from the intended chat.", request_conflict: "This request ID was already used with different metadata. Use a new request ID.", capability_unsupported: "This chat context does not support a private control panel.", session_unresolved: "The current chat session is not ready. Ask the user to try again once the session starts.", browser_profile_not_configured: "Unknown saved profile name. Use profiles to list names or set-profile --name <name> --profile-id <UUID> to configure one.", browser_profile_config_invalid: "Saved profile configuration must be an owner-only regular JSON file mapping names to fixed profile UUIDs.", browser_extension_update_required: "Update the Runner, rerun install-extension.mjs --apply and reload the extension before profile-selected or URL-filtered discovery; do not remove it for ordinary updates.", browser_extension_not_connected: "Install the Bitty extension in the intended Chrome profile and keep Chrome running.", browser_extension_ambiguous: "The profile selection is ambiguous; use the intended profile ID from its Bitty popup. Duplicate profile IDs must be resolved before selection.", browser_extension_connection_changed: "The selected connection changed; discover that same tab again with the fixed --profile-id. Old cards cannot use a new connection.", browser_extension_timeout: "The Bitty extension did not reply; check Chrome and its Native Messaging installation." };
   console.error(Object.hasOwn(hints, error?.code) ? `${error.code}: ${hints[error.code]}` : "Browser control unavailable. Use --help for usage; recover an issued request with status --request UUID."); process.exitCode = 1;
 });

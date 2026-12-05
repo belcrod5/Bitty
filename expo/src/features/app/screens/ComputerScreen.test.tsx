@@ -1,10 +1,18 @@
 import React from "react";
 import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { ComputerScreen } from "./ComputerScreen";
+import { BrowserControlContext } from "../contexts/BrowserControlContext";
+import type { useBrowserControl, BrowserControlRequest } from "../hooks/useBrowserControl";
 
 let mockViewerProps: any;
 let mockEditorProps: any;
 let mockMediaProps: any;
+let mockRemoteCardProps: any;
+jest.mock("../components/BrowserControlCard", () => ({ BrowserControlCard: (props: any) => {
+  mockRemoteCardProps = props;
+  const { Text } = require("react-native");
+  return <Text>Remote viewer</Text>;
+} }));
 jest.mock("../components/RunnerMediaViewer", () => ({ RunnerMediaViewer: (props: any) => {
   const { View, Text, TouchableOpacity } = require("react-native");
   mockMediaProps = props;
@@ -23,14 +31,15 @@ jest.mock("../components/WorkspaceTextFileEditor", () => ({ WorkspaceTextFileEdi
 jest.mock("../utils/workspaceFiles", () => ({ writeWorkspaceTextFile: (...args: unknown[]) => mockWriteFile(...args) }));
 const mockWriteFile = jest.fn(async (..._args: unknown[]) => ({ ok: true, path: "/Users/me/note.md", version: "v2" }));
 
-jest.mock("@expo/vector-icons", () => ({ Ionicons: () => null }));
+jest.mock("@expo/vector-icons", () => ({ Ionicons: () => null, MaterialCommunityIcons: () => null }));
 const mockToast = jest.fn();
 jest.mock("../contexts/ConversationContext", () => ({ useConversation: () => ({ showChatBottomToast: mockToast }) }));
 const mockCopy = jest.fn(async (_path: string) => true);
 jest.mock("../clipboard", () => ({ setStringAsync: (path: string) => mockCopy(path) }));
 const mockOpenBoard = jest.fn();
 const mockOpenDrawer = jest.fn();
-jest.mock("../contexts/AppShellContext", () => ({ useAppShell: () => ({ openSkiaBoardScreen: mockOpenBoard, openDrawer: mockOpenDrawer }) }));
+let mockDrawerOpen = false;
+jest.mock("../contexts/AppShellContext", () => ({ useAppShell: () => ({ openSkiaBoardScreen: mockOpenBoard, openDrawer: mockOpenDrawer, drawerOpen: mockDrawerOpen }) }));
 const mockSettings = { runnerUrl: "https://runner.example", runnerToken: "token" };
 jest.mock("../contexts/AppSettingsContext", () => ({ useAppSettings: () => mockSettings }));
 
@@ -46,6 +55,7 @@ const response = (data: unknown, ok = true) => ({ ok, status: ok ? 200 : 403, js
 beforeEach(() => {
   jest.clearAllMocks();
   mockViewerProps = null; mockEditorProps = null; mockMediaProps = null;
+  mockRemoteCardProps = null; mockDrawerOpen = false;
   mockSettings.runnerUrl = "https://runner.example";
   mockSettings.runnerToken = "token";
   mockCopy.mockResolvedValue(true);
@@ -53,6 +63,55 @@ beforeEach(() => {
   global.fetch = mockFetch;
 });
 afterAll(() => { global.fetch = originalFetch; });
+
+function remoteController() {
+  const card: BrowserControlRequest = { requestId: "direct", target: { kind: "computer" }, scope: "desktop", origin: "Mac全体", label: "Macのリモート操作", createdAt: "2026-12-05T00:00:00Z", status: "pending" };
+  return { requests: [card], requestDesktop: jest.fn(async () => "direct"), typingRequestId: null,
+    command: jest.fn(async () => {}), input: jest.fn(), ack: jest.fn(), failDisplay: jest.fn(), watch: jest.fn() } as unknown as ReturnType<typeof useBrowserControl>;
+}
+
+test("Remote connects from Computer without waiting for file loading and only its gesture opens the viewer", async () => {
+  mockFetch.mockImplementation((_url, options) => new Promise((_resolve, reject) => {
+    options.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+  }));
+  const remote = remoteController();
+  const content = () => <BrowserControlContext.Provider value={remote}><ComputerScreen /></BrowserControlContext.Provider>;
+  const screen = await render(content());
+  expect(screen.queryByText("Remote viewer")).toBeNull();
+  expect(screen.getByRole("button", { name: "リモート接続" }).props.accessibilityState.disabled).toBe(false);
+  await fireEvent.press(screen.getByLabelText("リモート接続"));
+  expect(remote.requestDesktop).toHaveBeenCalledTimes(1);
+  expect(mockRemoteCardProps.request.target).toEqual({ kind: "computer" });
+  expect(mockRemoteCardProps.initiallyOpened).toBe(true);
+  await screen.unmount();
+  const reopened = await render(content());
+  expect(reopened.queryByText("Remote viewer")).toBeNull();
+  expect(remote.requestDesktop).toHaveBeenCalledTimes(1);
+  await reopened.unmount();
+});
+
+test("leaving Computer while a request is pending cancels the late reservation without showing its viewer", async () => {
+  const remote = remoteController();
+  let finish: (id: string) => void = () => {};
+  jest.mocked(remote.requestDesktop).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  const screen = await render(<BrowserControlContext.Provider value={remote}><ComputerScreen /></BrowserControlContext.Provider>);
+  await fireEvent.press(screen.getByLabelText("リモート接続"));
+  await screen.unmount();
+  await act(async () => finish("direct"));
+  expect(remote.command).toHaveBeenCalledWith("direct", "cancel");
+  expect(mockRemoteCardProps).toBeNull();
+});
+
+test.each([["desktop_control_busy", "別の接続で操作中です。現在の操作を終了してから接続してください。"], ["PRIVATE_RAW_ERROR", "リモート接続を開始できませんでした。もう一度お試しください。"]])("Remote shows a fixed instruction for %s", async (reason, message) => {
+  const remote = remoteController();
+  jest.mocked(remote.requestDesktop).mockRejectedValueOnce(new Error(reason));
+  const screen = await render(<BrowserControlContext.Provider value={remote}><ComputerScreen /></BrowserControlContext.Provider>);
+  await fireEvent.press(screen.getByLabelText("リモート接続"));
+  expect(screen.getByText(message)).toBeTruthy();
+  expect(screen.queryByText("PRIVATE_RAW_ERROR")).toBeNull();
+  expect(screen.queryByText("Remote viewer")).toBeNull();
+  await screen.unmount();
+});
 
 test("shows Finder columns and computer info, copies exact file/folder paths, and offers no writes", async () => {
   const screen = await render(<ComputerScreen />);
