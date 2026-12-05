@@ -256,9 +256,10 @@ export function BrowserControlCard({ request, initiallyOpened = false }: { reque
     const longPress = Gesture.LongPress().enabled(ready).minDuration(500).maxDistance(5).numberOfPointers(1)
       .runOnJS(true).withTestId(`browser-control-long-press-${request.requestId}`)
       .onStart((event) => {
-        const previous = gesture.current;
-        if (!current.current.point([event])?.inside || !previous || previous.moved || previous.twoFinger || previous.dragArmed || previous.dragging || current.current.status !== "active") return;
-        canTap.current = false; lastTap.current = null; gesture.current = null;
+        const previous = gesture.current, p = current.current.point([event]);
+        if (!p?.inside || !previous || previous.moved || previous.twoFinger || previous.dragArmed || previous.dragging || current.current.status !== "active") return;
+        canTap.current = false; lastTap.current = null;
+        gesture.current = { ...previous, ...p, moved: true };
         current.current.send({ type: "contextmenu", ...cursorRef.current });
       });
     return Gesture.Simultaneous(pan, tap, longPress);
