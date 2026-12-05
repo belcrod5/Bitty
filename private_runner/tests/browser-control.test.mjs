@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { createAppControlService } from "../src/app-control-service.mjs";
 import { createBrowserControlService, createBrowserControlHttp } from "../src/browser-control.mjs";
 import { RUNNER_AUTHENTICATION } from "../src/runner-login-http.mjs";
-const target = { cdpUrl: "ws://127.0.0.1:9222/devtools/page/TAB", origin: "https://example.com", label: "Login" };
+const target = { kind: "desktop", label: "Mac control" };
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 function fixture(t, options = {}) {
   const { initialSessionId = "chat", backendId = "claude", ...serviceOptions } = options;
@@ -26,7 +26,7 @@ function fixture(t, options = {}) {
   const control = appControl.acceptTurn(ws, origin, { subjectId: "owner", callerOperationId: "turn", target: session });
   const context = control.instruction.match(/ctx_[a-f0-9-]+/)[0];
   const prepare = async (_target, cb) => { prepared++; callbacks = cb; return { start: async () => { started++; }, pause: async () => { paused++; }, ack: async () => {}, input: async (value) => { inputs.push(value); }, close: () => { closed++; } }; };
-  const service = createBrowserControlService({ appControl, sendEnvelope, prepare, prepareDesktop: prepare, ...serviceOptions });
+  const service = createBrowserControlService({ appControl, sendEnvelope, prepareDesktop: prepare, ...serviceOptions });
   t.after(() => { service.close(); appControl.close(); });
   const body = { requestId: randomUUID(), context, target };
   const command = async (action, extra = {}, socket = ws, device = true) => {
@@ -91,9 +91,9 @@ test("cards for first sessions bind to their resolved original session", async (
   }
 });
 
-test("page reservation prevents competing cards, while status/replay expose only fixed metadata", async (t) => {
+test("Mac reservation prevents competing cards, while status/replay expose only fixed metadata", async (t) => {
   const f = fixture(t); await f.service.request("owner", f.body);
-  await assert.rejects(f.service.request("owner", { ...f.body, requestId: randomUUID() }), { code: "capacity_exceeded" });
+  await assert.rejects(f.service.request("owner", { ...f.body, requestId: randomUUID() }), { code: "desktop_control_busy" });
   assert.deepEqual(await f.service.request("owner", f.body), { requestId: f.body.requestId, status: "pending" });
   assert.equal(f.service.getResult("other", f.body.requestId).status, "not_found");
   assert.equal((await f.command("start", {}, {}, { ...f.auth, sessionId: "another-device" })).status, "request_unavailable");
@@ -134,7 +134,7 @@ test("agent cancellation and replacement require the original subject, device an
   ]) {
     const context = newContext(f, auth, conversation);
     assert.throws(() => f.service.cancel(auth.ownerSubjectId, { requestId: f.body.requestId, context }), { code: "request_unavailable" });
-    await assert.rejects(f.service.request(auth.ownerSubjectId, { ...f.body, requestId: randomUUID(), context, replace: true }), { code: "request_unavailable" });
+    await assert.rejects(f.service.request(auth.ownerSubjectId, { ...f.body, requestId: randomUUID(), context, replace: true }), { code: "desktop_control_busy" });
     assert.equal(f.service.getResult("owner", f.body.requestId).status, "pending");
   }
   const context = newContext(f);
@@ -149,31 +149,30 @@ test("replacement validates context, metadata and capacity before closing the ol
     await assert.rejects(f.service.request("owner", { ...f.body, requestId: randomUUID(), replace: true, ...change }));
     assert.equal(f.service.getResult("owner", f.body.requestId).status, "pending");
   }
+  let current = f.body;
   for (let n = 0; n < 127; n++) {
-    const body = { ...f.body, requestId: randomUUID(), target: { ...target, cdpUrl: `${target.cdpUrl}-${n}` } };
-    await f.service.request("owner", body); f.service.cancel("owner", { requestId: body.requestId, context: body.context });
+    current = { ...f.body, requestId: randomUUID(), replace: true };
+    await f.service.request("owner", current);
   }
   await assert.rejects(f.service.request("owner", { ...f.body, requestId: randomUUID(), replace: true }), { code: "capacity_exceeded" });
-  assert.equal(f.service.getResult("owner", f.body.requestId).status, "pending");
+  assert.equal(f.service.getResult("owner", current.requestId).status, "pending");
 });
 
-test("replacement at the active-card limit preserves uncertainty and never replays queued input or late callbacks", async (t) => {
+test("replacement preserves uncertainty and never replays queued input or late callbacks", async (t) => {
   let release; const inputs = []; let callbacks, closed = 0;
-  const f = fixture(t, { prepare: async (_target, cb) => { callbacks = cb; return { start: async () => {}, input: async (input) => {
+  const f = fixture(t, { prepareDesktop: async (_target, cb) => { callbacks = cb; return { start: async () => {}, input: async (input) => {
     inputs.push(input); await new Promise((resolve) => { release = resolve; });
   }, close: () => { closed++; } }; } });
   await f.service.request("owner", f.body); await f.command("start");
-  callbacks.onOrigin("https://approved-current.example");
-  for (let n = 0; n < 7; n++) await f.service.request("owner", { ...f.body, requestId: randomUUID(), target: { ...target, cdpUrl: `${target.cdpUrl}-${n}` } });
   const first = f.command("input", { sequence: 1, frameId: 1, input: { type: "text", text: "PRIVATE_FIRST" } }); await tick();
   const queued = f.command("input", { sequence: 2, frameId: 1, input: { type: "text", text: "PRIVATE_QUEUED" } }); await tick();
   const body = { ...f.body, requestId: randomUUID(), replace: true };
   assert.deepEqual(await f.service.request("owner", body), { requestId: body.requestId, status: "pending", inputStatusUnknown: true });
-  assert.equal(f.sent.find((m) => m.op === "browser.control.request" && m.payload.requestId === body.requestId).payload.origin, "https://approved-current.example");
+  assert.equal(f.sent.find((m) => m.op === "browser.control.request" && m.payload.requestId === body.requestId).payload.origin, "Mac全体");
   assert.equal(closed, 1); release(); await first; await queued;
   assert.deepEqual(inputs, [{ type: "text", text: "PRIVATE_FIRST" }]);
   const before = f.sent.length;
-  callbacks.onFrame({ frameId: 9, data: "PRIVATE_LATE", width: 10, height: 10 }); callbacks.onOrigin("https://late.example"); callbacks.onInvalidated();
+  callbacks.onFrame({ frameId: 9, data: "PRIVATE_LATE", width: 10, height: 10 }); callbacks.onInvalidated();
   assert.equal(f.sent.length, before);
   assert.equal(f.service.getResult("owner", body.requestId).status, "pending");
   assert.equal((await f.command("start")).status, "request_unavailable");
@@ -182,7 +181,7 @@ test("replacement at the active-card limit preserves uncertainty and never repla
 
 test("replacement during prepare cannot revive the old run, and expired contexts cannot cancel", async (t) => {
   let prepared; const calls = [];
-  const f = fixture(t, { prepare: () => new Promise((resolve) => { prepared = resolve; }) });
+  const f = fixture(t, { prepareDesktop: () => new Promise((resolve) => { prepared = resolve; }) });
   await f.service.request("owner", f.body); const opening = f.command("start"); await tick();
   const body = { ...f.body, requestId: randomUUID(), replace: true }; await f.service.request("owner", body);
   prepared({ start: async () => calls.push("start"), close: () => calls.push("close") }); await opening;
@@ -200,7 +199,7 @@ test("replacement during prepare cannot revive the old run, and expired contexts
 test("images/text are device-only and command/status replies cannot echo private browser content", async (t) => {
   const f = fixture(t); await f.service.request("owner", f.body); await f.command("start");
   f.callbacks().onFrame({ frameId: 1, data: "PRIVATE_FRAME", width: 100, height: 200 });
-  f.callbacks().onOrigin("https://login.example"); f.callbacks().onViewInvalidated();
+  f.callbacks().onViewInvalidated();
   assert.equal((await f.command("input", { sequence: 1, frameId: 1, input: { type: "text", text: "PRIVATE_TEXT" } })).status, "active");
   assert.deepEqual(f.inputs, [{ type: "text", text: "PRIVATE_TEXT" }]);
   const frames = f.sent.filter((m) => m.op === "browser.control.frame"); assert.equal(frames.length, 1); assert.equal(frames[0].ws, f.ws);
@@ -212,7 +211,7 @@ test("images/text are device-only and command/status replies cannot echo private
 });
 
 test("invalid input is rejected before execution and backend errors become fixed terminal status", async (t) => {
-  const f = fixture(t, { prepare: async () => ({ start: async () => {}, input: async () => { throw new Error("PRIVATE_ERROR"); }, close() {} }) });
+  const f = fixture(t, { prepareDesktop: async () => ({ start: async () => {}, input: async () => { throw new Error("PRIVATE_ERROR"); }, close() {} }) });
   await f.service.request("owner", f.body); await f.command("start");
   for (const input of [{ type: "text", text: "" }, { type: "key", key: "F12" }, { type: "down", x: 2, y: 0 }, { type: "text", text: "x", extra: true }]) {
     assert.equal((await f.command("input", { sequence: 1, frameId: 1, input })).status, "invalid_command");
@@ -222,7 +221,7 @@ test("invalid input is rejected before execution and backend errors become fixed
 });
 
 test("a provably stale command is not applied and does not terminate manual control", async (t) => {
-  const f = fixture(t, { prepare: async () => ({ start: async () => {}, input: async () => { throw Object.assign(new Error("fixed"), { code: "stale_frame" }); }, close() {} }) });
+  const f = fixture(t, { prepareDesktop: async () => ({ start: async () => {}, input: async () => { throw Object.assign(new Error("fixed"), { code: "stale_frame" }); }, close() {} }) });
   await f.service.request("owner", f.body); await f.command("start");
   assert.deepEqual(await f.command("input", { sequence: 1, frameId: 1, input: { type: "text", text: "PRIVATE_STALE" } }), { requestId: f.body.requestId, status: "active", inputStatus: "not_applied" });
   assert.deepEqual(f.service.getResult("owner", f.body.requestId), { requestId: f.body.requestId, status: "active" });
@@ -236,12 +235,12 @@ test("disconnect, invalidation and backpressure close bindings and do not resume
   const g = fixture(t); await g.service.request("owner", g.body); await g.command("start"); g.service.disconnect(g.ws);
   assert.equal(g.service.getResult("owner", g.body.requestId).status, "pending");
   const h = fixture(t); await h.service.request("owner", h.body); await h.command("start"); h.callbacks().onInvalidated();
-  assert.equal(h.service.getResult("owner", h.body.requestId).status, "pending");
+  assert.equal(h.service.getResult("owner", h.body.requestId).status, "control_status_unknown");
 });
 
 test("cancel/pause interrupt a queued input and late start cannot revive control", async (t) => {
   let resolveStart, callback; const calls = [];
-  const f = fixture(t, { prepare: async (_target, cb) => { callback = cb; return { start: () => new Promise((r) => { resolveStart = r; }), pause: async () => { calls.push("pause"); }, input: async () => calls.push("input"), close: () => calls.push("close") }; } });
+  const f = fixture(t, { prepareDesktop: async (_target, cb) => { callback = cb; return { start: () => new Promise((r) => { resolveStart = r; }), pause: async () => { calls.push("pause"); }, input: async () => calls.push("input"), close: () => calls.push("close") }; } });
   await f.service.request("owner", f.body); const starting = f.command("start"); await tick();
   assert.equal((await f.command("pause")).status, "pending"); resolveStart(); await starting;
   assert.equal(f.service.getResult("owner", f.body.requestId).status, "pending");
@@ -263,27 +262,18 @@ test("HTTP accepts local request/status/cancel only, never user action or frame 
   assert.equal(f.service.getResult("owner", f.body.requestId).status, "pending");
   await handler(req, {}, `/browser-control/requests/${f.body.requestId}/cancel`); assert.equal(replies.at(-1).payload.status, "cancelled");
 });
-test("diagnostics distinguish absent frames and rendered ACKs without images, values or raw errors", async (t) => {
+test("diagnostics contain fixed lifecycle stages without images, values or raw errors", async (t) => {
   const logs = []; const f = fixture(t, { log: (event) => logs.push(event) });
   await f.service.request("owner", f.body); await f.command("start");
-  f.callbacks().onDiagnostic("stream_started"); f.callbacks().onDiagnostic("PRIVATE_UNEXPECTED_PHASE");
   f.callbacks().onFrame({ frameId: 1, data: "PRIVATE_FRAME", width: 800, height: 600 });
-  f.callbacks().onFrame({ frameId: 2, data: "PRIVATE_FRAME", width: 800, height: 600 });
-  await f.command("ack", { frameId: 1 }); await f.command("ack", { frameId: 2 });
+  await f.command("ack", { frameId: 1 });
   await f.command("input", { sequence: 1, frameId: 1, input: { type: "text", text: "PRIVATE_TEXT" } });
   f.callbacks().onInvalidated("PRIVATE_RAW_ERROR");
-  assert.deepEqual(logs.map((event) => event.phase), ["prepared", "start", "stream_started", "frame_sent", "render_ack_received", "interrupted"]);
+  assert.deepEqual(logs.map((event) => event.phase), ["prepared", "start", "frame_sent", "render_ack_received", "interrupted", "control_status_unknown"]);
   assert.equal(JSON.stringify(logs).includes("PRIVATE"), false);
-  assert.deepEqual(Object.keys(logs.at(-1)).sort(), ["elapsedMs", "framesSent", "phase", "reason", "renderAckCommands", "requestId"]);
-  assert.equal(logs.at(-1).framesSent, 2); assert.equal(logs.at(-1).renderAckCommands, 2);
-  const g = fixture(t); await g.service.request("owner", g.body); await g.command("start"); g.callbacks().onInvalidated("frame_timeout");
-  assert.equal(g.service.getResult("owner", g.body.requestId).status, "pending");
-  const h = fixture(t); await h.service.request("owner", h.body); await h.command("start");
-  await h.command("input", { sequence: 1, frameId: 1, input: { type: "key", key: "Enter" } });
-  h.callbacks().onInvalidated("frame_timeout");
-  assert.equal(h.service.getResult("owner", h.body.requestId).status, "pending");
+  assert.deepEqual(Object.keys(logs.at(-1)).sort(), ["elapsedMs", "framesSent", "phase", "renderAckCommands", "requestId"]);
+  assert.equal(logs.at(-1).framesSent, 1); assert.equal(logs.at(-1).renderAckCommands, 1);
 });
-
 function reconnect(f, socket, auth = f.auth, conversation = f.session, foreground = true) {
   f.appControl.handleMessage(socket, { channel: "control", op: "app.control.register", payload: { version: 1, clientInstanceId: "new-app-instance" } }, auth);
   const connectionGeneration = f.sent.at(-1).payload.connectionGeneration;
@@ -318,7 +308,7 @@ test("explicit Open supersedes a half-open Wi-Fi connection without transferring
   assert.equal((await f.command("start", { controlId: newControlId }, restored)).status, "active");
   assert.equal(f.service.getResult("owner", f.body.requestId).inputStatusUnknown, true);
   const before = f.sent.length; oldCallbacks.onFrame({ frameId: 1, data: "PRIVATE_OLD", width: 10, height: 10 });
-  oldCallbacks.onOrigin("https://old.example"); oldCallbacks.onInvalidated("connection_closed"); assert.equal(f.sent.length, before);
+  oldCallbacks.onInvalidated("connection_closed"); assert.equal(f.sent.length, before);
   assert.equal((await f.command("input", { frameId: 1, sequence: 2, input: { type: "text", text: "MUST_NOT_REPLAY" } })).status, "request_unavailable");
   assert.equal((await f.command("input", { controlId: newControlId, frameId: 1, sequence: 1, input: { type: "key", key: "Enter" } }, restored)).status, "active");
   assert.deepEqual(f.inputs, [{ type: "text", text: "already-applied" }, { type: "key", key: "Enter" }]);
@@ -334,7 +324,7 @@ test("background and leaving the original canonical chat release active control"
 });
 test("disconnect discards queued input, preserves uncertainty and does not auto-start on recovery", async (t) => {
   let release; const inputs = [];
-  const f = fixture(t, { prepare: async () => ({ start: async () => {}, close() {}, input: async (input) => { inputs.push(input); await new Promise((resolve) => { release = resolve; }); } }) });
+  const f = fixture(t, { prepareDesktop: async () => ({ start: async () => {}, close() {}, input: async (input) => { inputs.push(input); await new Promise((resolve) => { release = resolve; }); } }) });
   await f.service.request("owner", f.body); await f.command("start");
   const first = f.command("input", { frameId: 1, sequence: 1, input: { type: "text", text: "first" } }); await tick();
   const second = f.command("input", { frameId: 1, sequence: 2, input: { type: "text", text: "unsent" } }); await tick();
@@ -343,7 +333,7 @@ test("disconnect discards queued input, preserves uncertainty and does not auto-
   assert.deepEqual(f.service.getResult("owner", f.body.requestId), { requestId: f.body.requestId, status: "pending", inputStatusUnknown: true });
   const restored = {}; reconnect(f, restored); assert.equal(sync(f, restored)[0].status, "pending"); assert.deepEqual(inputs, [{ type: "text", text: "first" }]);
 });
-test("expired and revoked cards cannot reserve pages or open even without an intervening sync", async (t) => {
+test("expired and revoked cards cannot reserve the Mac or open even without an intervening sync", async (t) => {
   let clock = Date.now(), active = true;
   const f = fixture(t, { now: () => clock, isSessionActive: () => active }); await f.service.request("owner", f.body);
   clock += 24 * 60 * 60_000;
@@ -356,15 +346,14 @@ test("revocation blocks active images immediately and unknown device identity gr
   f.callbacks().onFrame({ frameId: 1, data: "PRIVATE_REVOKED", width: 10, height: 10 });
   assert.equal(f.sent.some((message) => message.op === "browser.control.frame"), false); assert.equal(f.service.getResult("owner", f.body.requestId).status, "expired");
 });
-test("render ACK timeout before Wi-Fi close keeps the same card recoverable without replay", async (t) => {
+test("native render ACK timeout ends the card without replaying uncertain input", async (t) => {
   const f = fixture(t); await f.service.request("owner", f.body); await f.command("start");
   await f.command("input", { frameId: 1, sequence: 1, input: { type: "key", key: "Enter" } });
   f.callbacks().onInvalidated("render_ack_timeout");
-  assert.deepEqual(f.service.getResult("owner", f.body.requestId), { requestId: f.body.requestId, status: "pending", inputStatusUnknown: true });
-  assert.equal((await f.command("start", { controlId: randomUUID() })).status, "active");
+  assert.equal(f.service.getResult("owner", f.body.requestId).status, "control_status_unknown");
+  assert.equal((await f.command("start", { controlId: randomUUID() })).status, "request_unavailable");
   assert.deepEqual(f.inputs, [{ type: "key", key: "Enter" }]);
-});
-test("Open waits for the original chat snapshot and cancellation during prepare cannot revive it", async (t) => {
+});test("Open waits for the original chat snapshot and cancellation during prepare cannot revive it", async (t) => {
   const f = fixture(t); await f.service.request("owner", f.body); const socket = {};
   f.appControl.handleMessage(socket, { channel: "control", op: "app.control.register", payload: { version: 1, clientInstanceId: "phone-new" } }, f.auth);
   const connectionGeneration = f.sent.at(-1).payload.connectionGeneration;
@@ -372,44 +361,13 @@ test("Open waits for the original chat snapshot and cancellation during prepare 
   f.appControl.handleMessage(socket, { channel: "control", op: "app.control.update", payload: { connectionGeneration, foreground: true, surfaces: [], chats: [{ chatId: "new", generation: 1, target: f.session }] } }, f.auth);
   await new Promise((resolve) => setTimeout(resolve, 30)); assert.equal(f.service.getResult("owner", f.body.requestId).status, "active"); await opening;
   let prepared; const calls = [];
-  const g = fixture(t, { prepare: () => new Promise((resolve) => { prepared = resolve; }) }); await g.service.request("owner", g.body);
+  const g = fixture(t, { prepareDesktop: () => new Promise((resolve) => { prepared = resolve; }) }); await g.service.request("owner", g.body);
   const pending = g.command("start"); await tick(); await g.command("cancel");
   prepared({ start: async () => calls.push("start"), close: () => calls.push("close") }); await pending;
   assert.deepEqual(calls, ["close"]); assert.equal(g.service.getResult("owner", g.body.requestId).status, "cancelled");
 });
 
-test("extension cards remain metadata-only until Open, bind their owner and reserve the same CDP target", async (t) => {
-  const opens = [], extension = { open: (...args) => { opens.push(args); return {}; } };
-  const f = fixture(t, { extension, prepare: async (target, options) => { options.connectExtension(target); return { start: async () => {}, close() {} }; } });
-  f.body.target = { browserId: randomUUID(), targetId: "TAB", origin: target.origin, label: "Continue" };
-  assert.equal((await f.service.request("owner", f.body)).status, "pending"); assert.deepEqual(opens, []);
-  await assert.rejects(f.service.request("owner", { ...f.body, requestId: randomUUID(), target }), { code: "capacity_exceeded" });
-  assert.equal((await f.command("start")).status, "active");
-  assert.deepEqual(opens, [["owner", f.body.target]]);
-  const replacement = { ...f.body, requestId: randomUUID(), replace: true };
-  assert.equal((await f.service.request("owner", replacement)).status, "pending"); assert.equal(opens.length, 1);
-});
 
-test("extension discovery HTTP is local-only and returns fixed recovery codes instead of raw failures", async () => {
-  const replies = [], calls = [];
-  const handler = createBrowserControlHttp({ extension: { discover: async (...args) => { calls.push(args); throw Object.assign(new Error("PRIVATE"), { code: "browser_extension_not_connected" }); } },
-    json: (_res, status, body) => replies.push({ status, body }) });
-  const request = { method: "GET", url: "/browser-control/targets?origin=https%3A%2F%2Fexample.com" };
-  await handler(request, {}, "/browser-control/targets"); assert.equal(calls.length, 0); assert.equal(replies.at(-1).status, 403);
-  request[RUNNER_AUTHENTICATION] = { local: true, ownerSubjectId: "owner" };
-  await handler(request, {}, "/browser-control/targets");
-  assert.deepEqual(calls, [["owner", "https://example.com", null, null, null]]);
-  assert.deepEqual(replies.at(-1), { status: 400, body: { status: "browser_extension_not_connected" } });
-  request.url += "&urlHash=" + "a".repeat(64);
-  await handler(request, {}, "/browser-control/targets");
-  assert.deepEqual(calls.at(-1), ["owner", "https://example.com", "a".repeat(64), null, null]);
-  request.url += "&browserId=ca06417e-159e-4929-a97d-17ca1c189e01";
-  await handler(request, {}, "/browser-control/targets");
-  assert.equal(calls.at(-1)[3], "ca06417e-159e-4929-a97d-17ca1c189e01");
-  request.url = "/browser-control/targets?origin=https%3A%2F%2Fexample.com&profileId=97ed42b9-1a81-41b1-a05f-214e8d13200a";
-  await handler(request, {}, "/browser-control/targets");
-  assert.deepEqual(calls.at(-1), ["owner", "https://example.com", null, null, "97ed42b9-1a81-41b1-a05f-214e8d13200a"]);
-});
 
 test("an authenticated user can complete a paused recovery without opening or replaying its browser", async (t) => {
   const f = fixture(t); await f.service.request("owner", f.body);
@@ -421,14 +379,6 @@ test("an authenticated user can complete a paused recovery without opening or re
 });
 
 
-test("browser connection listing is local-only and scoped to the authenticated owner", async () => {
-  const calls = [], replies = [];
-  const handler = createBrowserControlHttp({ extension: { browsers: (owner) => { calls.push(owner); return { browsers: [] }; } }, json: (_res, status, body) => replies.push({ status, body }) });
-  const request = { method: "GET", url: "/browser-control/browsers" };
-  await handler(request, {}, request.url); assert.equal(replies.at(-1).status, 403); assert.deepEqual(calls, []);
-  request[RUNNER_AUTHENTICATION] = { local: true, ownerSubjectId: "owner" };
-  await handler(request, {}, request.url); assert.deepEqual(calls, ["owner"]); assert.deepEqual(replies.at(-1), { status: 200, body: { browsers: [] } });
-});
 
 
 test("desktop cards explicitly identify their broader scope and reserve the Mac before Open", async (t) => {
@@ -443,15 +393,6 @@ test("desktop cards explicitly identify their broader scope and reserve the Mac 
   assert.equal((await f.command("pause")).status, "pending"); assert.equal(f.counts().closed, 1);
 });
 
-test("page reservations also prevent desktop takeover and desktop replacement remains conversation-bound", async (t) => {
-  const f = fixture(t); await f.service.request("owner", f.body);
-  await assert.rejects(f.service.request("owner", { ...f.body, requestId: randomUUID(), target: { kind: "desktop", label: "Mac" }, replace: true }), { code: "desktop_control_busy" });
-  await f.command("cancel");
-  const body = { ...f.body, requestId: randomUUID(), target: { kind: "desktop", label: "Mac" } }; await f.service.request("owner", body);
-  const context = newContext(f, { ...f.auth, sessionId: "other-device" });
-  await assert.rejects(f.service.request("owner", { ...body, context, requestId: randomUUID(), replace: true }), { code: "desktop_control_busy" });
-  assert.equal(f.service.getResult("owner", body.requestId).status, "pending");
-});
 
 test("desktop setup and permission failures are fixed metadata without leaking native errors", async (t) => {
   for (const [code, expected] of [["desktop_app_not_installed", "desktop_app_not_installed"], ["desktop_app_update_required", "desktop_app_update_required"], ["desktop_display_unavailable", "desktop_display_unavailable"], ["desktop_permission_required", "desktop_permission_required"], ["PRIVATE_PATH_OR_VALUE", "desktop_control_unavailable"]]) {
@@ -476,18 +417,18 @@ test("native desktop stop, exit or failure ends the card without automatic resta
 });
 
 
-test("context-menu input is bounded and desktop-only without consuming rejected page sequences", async (t) => {
-  const page = fixture(t); await page.service.request("owner", page.body); await page.command("start");
-  assert.equal((await page.command("input", { frameId: 1, sequence: 1, input: { type: "contextmenu", x: 0.5, y: 0.5 } })).status, "invalid_command");
-  assert.equal(page.inputs.length, 0);
-  assert.equal((await page.command("input", { frameId: 1, sequence: 1, input: { type: "move", x: 0.5, y: 0.5 } })).status, "active");
-  const desktop = fixture(t); desktop.body.target = { kind: "desktop", label: "Mac" };
-  await desktop.service.request("owner", desktop.body); await desktop.command("start");
-  assert.equal((await desktop.command("input", { frameId: 1, sequence: 1, input: { type: "contextmenu", x: -1, y: 0.5 } })).status, "invalid_command");
-  assert.equal((await desktop.command("input", { frameId: 1, sequence: 1, input: { type: "contextmenu", x: 0.5, y: 0.5 } })).status, "active");
-  assert.deepEqual(desktop.inputs, [{ type: "contextmenu", x: 0.5, y: 0.5 }]);
+test("context-menu input is bounded and legacy page targets never expand into Mac access", async (t) => {
+  const f = fixture(t);
+  for (const legacy of [ { cdpUrl: "ws://127.0.0.1:9222/devtools/page/TAB", origin: "https://example.com", label: "Old page" },
+    { browserId: randomUUID(), targetId: "TAB", origin: "https://example.com", label: "Old extension" } ]) {
+    await assert.rejects(f.service.request("owner", { ...f.body, target: legacy }));
+    assert.equal(f.prepared(), 0);
+  }
+  await f.service.request("owner", f.body); await f.command("start");
+  assert.equal((await f.command("input", { sequence: 1, frameId: 1, input: { type: "contextmenu", x: 2, y: 0.5 } })).status, "invalid_command");
+  assert.equal((await f.command("input", { sequence: 1, frameId: 1, input: { type: "contextmenu", x: 0.5, y: 0.5 } })).status, "active");
+  assert.deepEqual(f.inputs, [{ type: "contextmenu", x: 0.5, y: 0.5 }]);
 });
-
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 async function computerRequest(f, requestId = randomUUID(), socket = f.ws, auth = f.auth) {
   const correlation = randomUUID();
@@ -541,7 +482,7 @@ test("Computer waits for confirmed stop; a newer Open shares the barrier and can
 
 test("Computer handoff waits for an aborted prepare's late handle and never starts that old capture", async (t) => {
   const preparing = deferred(), stop = deferred(); let calls = 0, oldStarts = 0;
-  const f = fixture(t, { prepare: async () => { calls++; return preparing.promise; }, prepareDesktop: async () => { calls++; return { start: async () => {}, close() {} }; } });
+  const f = fixture(t, { prepareDesktop: async () => { calls++; return calls === 1 ? preparing.promise : { start: async () => {}, close() {} }; } });
   await f.service.request("owner", f.body); await f.command("start");
   f.snapshot({ computerVisible: true }); const card = await computerRequest(f); await f.command("start", { requestId: card.requestId });
   assert.equal(calls, 1); preparing.resolve({ start: async () => { oldStarts++; }, close: () => stop.promise });
@@ -551,8 +492,8 @@ test("Computer handoff waits for an aborted prepare's late handle and never star
 
 test("failed stop and route loss during handoff cannot start a new capture", async (t) => {
   for (const fail of [true, false]) {
-    const stop = deferred(); let starts = 0;
-    const f = fixture(t, { prepare: async () => ({ start: async () => {}, close: () => stop.promise }), prepareDesktop: async () => { starts++; return { start: async () => {}, close() {} }; } });
+    const stop = deferred(); let starts = 0, prepares = 0;
+    const f = fixture(t, { prepareDesktop: async () => ++prepares === 1 ? { start: async () => {}, close: () => stop.promise } : { start: async () => { starts++; }, close() {} } });
     await f.service.request("owner", f.body); await f.command("start"); f.snapshot({ computerVisible: true });
     const card = await computerRequest(f); await f.command("start", { requestId: card.requestId });
     if (fail) stop.reject(new Error("private error")); else { f.snapshot({ computerVisible: false }); f.service.refreshConnection(f.ws); stop.resolve(); }
@@ -564,7 +505,7 @@ test("failed stop and route loss during handoff cannot start a new capture", asy
 test("revocation and foreground loss discard already queued input at execution time", async (t) => {
   for (const revoke of [true, false]) {
     let active = true; const input = deferred(), applied = [];
-    const f = fixture(t, { isSessionActive: () => active, prepare: async () => ({ start: async () => {}, close() {}, input: async (value) => { applied.push(value); if (applied.length === 1) await input.promise; } }) });
+    const f = fixture(t, { isSessionActive: () => active, prepareDesktop: async () => ({ start: async () => {}, close() {}, input: async (value) => { applied.push(value); if (applied.length === 1) await input.promise; } }) });
     await f.service.request("owner", f.body); await f.command("start");
     await f.command("input", { sequence: 1, frameId: 1, input: { type: "key", key: "Enter" } });
     await f.command("input", { sequence: 2, frameId: 1, input: { type: "key", key: "Tab" } });
@@ -574,16 +515,6 @@ test("revocation and foreground loss discard already queued input at execution t
   }
 });
 
-test("independent pages prepare concurrently and a normal page Open cannot steal Computer", async (t) => {
-  const gate = deferred(); let prepared = 0;
-  const f = fixture(t, { prepare: async () => { prepared++; await gate.promise; return { start: async () => {}, close() {} }; } });
-  await f.service.request("owner", f.body); const second = { ...f.body, requestId: randomUUID(), target: { ...target, cdpUrl: target.cdpUrl + "2" } }; await f.service.request("owner", second);
-  await f.command("start"); await f.command("start", { requestId: second.requestId }); assert.equal(prepared, 2);
-  gate.resolve(); for (let n = 0; n < 10; n++) await tick();
-  assert.equal(f.service.getResult("owner", f.body.requestId).status, "active"); assert.equal(f.service.getResult("owner", second.requestId).status, "active");
-  f.snapshot({ computerVisible: true }); const card = await computerRequest(f); await f.command("start", { requestId: card.requestId });
-  assert.equal((await f.command("start")).status, "request_unavailable"); assert.equal(f.service.getResult("owner", card.requestId).status, "active");
-});
 
 test("unused and disconnected Computer cards do not reserve capacity; repeated metadata stays bounded", async (t) => {
   const f = fixture(t); f.snapshot({ computerVisible: true });
@@ -606,7 +537,7 @@ test("foreign reservations appearing after metadata creation reject Open without
 test("handoff preserves uncertainty, discards the old queued key and does not warn for settled input", async (t) => {
   for (const inflight of [false, true]) {
     const pending = deferred(), applied = [];
-    const f = fixture(t, { prepare: async () => ({ start: async () => {}, close() {}, input: async (value) => { applied.push(value); if (inflight) await pending.promise; } }) });
+    const f = fixture(t, { prepareDesktop: async () => ({ start: async () => {}, close() {}, input: async (value) => { applied.push(value); if (inflight) await pending.promise; } }) });
     await f.service.request("owner", f.body); await f.command("start");
     await f.command("input", { sequence: 1, frameId: 1, input: { type: "key", key: "Enter" } });
     if (inflight) await f.command("input", { sequence: 2, frameId: 1, input: { type: "key", key: "Tab" } });
@@ -616,16 +547,17 @@ test("handoff preserves uncertainty, discards the old queued key and does not wa
   }
 });
 
-test("a failed stop blocks page recovery until a fresh explicit Computer authenticate succeeds", async (t) => {
+test("an unconfirmed stop rejects handoff, then fresh native authentication can recover", async (t) => {
   let prepares = 0;
-  const f = fixture(t, { prepare: async () => { prepares++; return { start: async () => {}, close: () => Promise.reject(new Error("stop failed")) }; } });
-  await f.service.request("owner", f.body); await f.command("start"); f.snapshot({ computerVisible: true });
-  const first = await computerRequest(f); assert.equal((await f.command("start", { requestId: first.requestId })).status, "failed");
-  const page = { ...f.body, requestId: randomUUID() }; await f.service.request("owner", page);
-  assert.equal((await f.command("start", { requestId: page.requestId })).status, "failed"); assert.equal(prepares, 1);
-  const second = await computerRequest(f); assert.equal((await f.command("start", { requestId: second.requestId })).status, "active");
+  const f = fixture(t, { prepareDesktop: async () => { prepares++; return { start: async () => {}, close: async () => { if (prepares === 1) throw new Error("unconfirmed"); } }; } });
+  await f.service.request("owner", f.body); await f.command("start");
+  f.snapshot({ computerVisible: true }); const first = await computerRequest(f);
+  assert.equal((await f.command("start", { requestId: first.requestId, controlId: randomUUID() })).status, "failed");
+  assert.equal(prepares, 1);
+  const recovery = await computerRequest(f);
+  assert.equal((await f.command("start", { requestId: recovery.requestId, controlId: randomUUID() })).status, "active");
+  assert.equal(prepares, 2);
 });
-
 test("an outdated native prepare failure does not latch the Runner after the Mac app is updated", async (t) => {
   let installed = false;
   const f = fixture(t, { prepareDesktop: async () => { if (!installed) throw Object.assign(new Error("update"), { code: "desktop_app_update_required", stopUnconfirmed: true }); return { start: async () => {}, close() {} }; } });
@@ -656,7 +588,7 @@ test("a fresh Computer request preserves disconnected pending uncertainty and ne
   input.resolve(); for (let n = 0; n < 10; n++) await tick(); assert.deepEqual(applied, [{ type: "key", key: "Enter" }]);
 });
 
-test("Computer pause can recover its viewer, but automatic recovery never takes over a newer page", async (t) => {
+test("Computer pause can recover its viewer, but automatic recovery never takes over a newer chat control", async (t) => {
   const f = fixture(t); f.snapshot({ computerVisible: true }); const card = await computerRequest(f);
   await f.command("start", { requestId: card.requestId });
   assert.equal((await f.command("pause", { requestId: card.requestId })).status, "pending");
@@ -670,8 +602,8 @@ test("Computer pause can recover its viewer, but automatic recovery never takes 
 });
 
 test("Computer takeover permission is consumed before its first prepare completes", async (t) => {
-  const preparing = deferred(); let starts = 0, closes = 0;
-  const f = fixture(t, { prepareDesktop: async () => preparing.promise }); f.snapshot({ computerVisible: true });
+  const preparing = deferred(); let starts = 0, closes = 0, prepares = 0;
+  const f = fixture(t, { prepareDesktop: async () => ++prepares === 1 ? preparing.promise : { start: async () => {}, close() {} } }); f.snapshot({ computerVisible: true });
   const card = await computerRequest(f); await f.command("start", { requestId: card.requestId }); f.service.disconnect(f.ws);
   await f.service.request("owner", f.body); await f.command("start");
   assert.equal((await f.command("start", { requestId: card.requestId, controlId: randomUUID() })).failureCode, "desktop_control_busy");
@@ -698,5 +630,15 @@ test("HTTP distinguishes expired contexts and capacity without forwarding raw fa
     const handler = createBrowserControlHttp({ service: { request: async () => { throw Object.assign(new Error("PRIVATE_CONTENT"), { code }); } }, readJsonBody: async () => ({}), json: (_res, status, payload) => replies.push({ status, payload }) });
     await handler({ method: "POST", [RUNNER_AUTHENTICATION]: { local: true, ownerSubjectId: "owner" } }, {}, "/browser-control/requests");
     assert.deepEqual(replies, [{ status: 400, payload: { status: expected } }]);
+  }
+});
+
+
+test("removed browser discovery endpoints cannot return connection metadata", async () => {
+  const replies = [];
+  const handler = createBrowserControlHttp({ service: {}, json: (_res, status, payload) => replies.push({ status, payload }) });
+  for (const pathname of ["/browser-control/browsers", "/browser-control/targets"]) {
+    await handler({ method: "GET", [RUNNER_AUTHENTICATION]: { local: true, ownerSubjectId: "owner" } }, {}, pathname);
+    assert.deepEqual(replies.at(-1), { status: 404, payload: { status: "not_found" } });
   }
 });

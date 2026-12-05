@@ -1,7 +1,7 @@
 import { browserControlTimeline } from "./browserControlTimeline";
 import type { BrowserControlRequest } from "../hooks/useBrowserControl";
 
-const card = (requestId: string, createdAt: string): BrowserControlRequest => ({ requestId, createdAt, label: "Password",
+const card = (requestId: string, createdAt: string): BrowserControlRequest => ({ scope: "desktop", requestId, createdAt, label: "Password",
   origin: "https://example.com", status: "pending",
   target: { kind: "session", sessionRef: { backendId: "codex", nativeSessionId: "native" }, cwd: "/repo" } });
 test("presentation rows place cards chronologically and keep ordinary messages and indexes untouched", () => {

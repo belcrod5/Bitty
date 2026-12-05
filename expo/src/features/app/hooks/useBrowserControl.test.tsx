@@ -15,7 +15,7 @@ const manager = { request, send, connect: jest.fn(async () => {}), getSnapshot: 
   subscribeSnapshot: (handler: () => void) => { listeners.add(handler); return () => listeners.delete(handler); },
 } as unknown as RunnerWebSocketManager;
 const original = AppState.currentState;
-const card = (id = "one", chat = "chat"): BrowserControlRequest => ({ requestId: id, origin: "https://example.com", label: "Control", createdAt: "2026-11-26T00:00:00Z", status: "pending", target: { kind: "session", sessionRef: { backendId: "codex", nativeSessionId: chat }, cwd: "/repo" } });
+const card = (id = "one", chat = "chat"): BrowserControlRequest => ({ scope: "desktop", requestId: id, origin: "https://example.com", label: "Control", createdAt: "2026-11-26T00:00:00Z", status: "pending", target: { kind: "session", sessionRef: { backendId: "codex", nativeSessionId: chat }, cwd: "/repo" } });
 const emit = (op: string, payload: unknown) => {
   if (["frame", "focus", "view_invalidated", "origin", "resolved"].includes(op) && payload && typeof payload === "object" && !("controlId" in payload)) {
     const controlId = request.mock.calls.filter(([message]) => message.payload.action === "start").at(-1)?.[0].payload.controlId;
@@ -534,4 +534,19 @@ test("a credential or Runner scope change immediately clears the retained viewer
   expect(frames).toHaveBeenLastCalledWith(null); expect(view.result.current.requests).toEqual([]);
   expect(request.mock.calls.filter(([m]) => m.payload.action === "start")).toHaveLength(1);
   await view.unmount(); jest.useRealTimers();
+});
+
+
+test("legacy page cards are ignored rather than presented as whole-Mac control", async () => {
+  const view = await renderHook(() => useBrowserControl(manager));
+  for (const scope of [undefined, "page", "PRIVATE"]) {
+    await act(async () => emit("request", { ...card("legacy"), scope }));
+    await act(async () => emit("sync.result", { requests: [{ ...card("legacy-computer"), scope, target: { kind: "computer" } }] }));
+  }
+  expect(view.result.current.requests).toEqual([]);
+  const stop = view.result.current.watch("legacy", jest.fn());
+  await act(async () => view.result.current.command("legacy", "start"));
+  expect(request.mock.calls.some(([message]) => message.payload.action === "start")).toBe(false);
+  stop?.();
+  await view.unmount();
 });

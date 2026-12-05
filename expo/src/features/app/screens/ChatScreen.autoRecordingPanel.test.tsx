@@ -634,7 +634,7 @@ describe("ChatScreen voice input", () => {
     mockPanelConversationMessages = [{ id: "before", role: "user", content: "before", at: "2026-11-26T00:00:00Z" },
       { id: "after", role: "assistant", content: "after", at: "2026-11-26T00:02:00Z" }];
     const original = JSON.stringify(mockPanelConversationMessages);
-    const card = (id: string, session: string): BrowserControlRequest => ({ requestId: id, status: "pending", label: "Private field",
+    const card = (id: string, session: string): BrowserControlRequest => ({ scope: "desktop", requestId: id, status: "pending", label: "Private field",
       createdAt: "2026-11-26T00:01:00Z", origin: "https://example.com",
       target: { kind: "session", sessionRef: { backendId: "codex", nativeSessionId: session }, cwd: "/workspace" } });
     const controller = { requests: [card("one", "session-1"), card("two", "session-2")], typingRequestId: null as string | null, requestDesktop: jest.fn(async () => "direct"), command: jest.fn(async () => {}), input: jest.fn(async () => {}), ack: jest.fn(), failDisplay: jest.fn(), watch: jest.fn(() => () => {}) };
@@ -642,7 +642,7 @@ describe("ChatScreen voice input", () => {
     const screen = await render(chat());
     expect(mockLegendListProps.current?.data.map((item: { id: string }) => item.id)).toEqual(["before", "browser-control:one", "after"]);
     const row = await render(<BrowserControlContext.Provider value={controller}>{mockLegendListProps.current?.renderItem({ item: mockLegendListProps.current.data[1], index: 1 })}</BrowserControlContext.Provider>);
-    await fireEvent.press(row.getByText("ブラウザを開く"));
+    await fireEvent.press(row.getByText("Macを開く"));
     expect(row.queryByText("操作を開始")).toBeNull();
     expect(controller.command).toHaveBeenCalledWith("one", "start");
     expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
@@ -657,7 +657,7 @@ describe("ChatScreen voice input", () => {
   });
 
   it.each(["main", "mini_board_popup"] as const)("hides the %s composer only for its browser typing and restores the same draft", async (mode) => {
-    const card = (id: string, session: string): BrowserControlRequest => ({ requestId: id, status: "active", label: "Browser",
+    const card = (id: string, session: string): BrowserControlRequest => ({ scope: "desktop", requestId: id, status: "active", label: "Browser",
       createdAt: "2026-11-26T00:01:00Z", origin: "https://example.com",
       target: { kind: "session", sessionRef: { backendId: mode === "main" ? "claude" : "codex", nativeSessionId: session }, cwd: "/workspace" } });
     const controller = { requests: [card("one", "session-1"), card("two", "session-2")], typingRequestId: null as string | null, requestDesktop: jest.fn(async () => "direct"),
@@ -681,7 +681,7 @@ describe("ChatScreen voice input", () => {
 
   it("keeps an opened browser card anchored through frame growth, keyboard layout and completion", async () => {
     jest.useFakeTimers();
-    const card: BrowserControlRequest = { requestId: "browser", status: "pending", label: "Browser",
+    const card: BrowserControlRequest = { scope: "desktop", requestId: "browser", status: "pending", label: "Browser",
       createdAt: "2026-11-26T00:01:00Z", origin: "https://example.com",
       target: { kind: "session", sessionRef: { backendId: "codex", nativeSessionId: "session-1" }, cwd: "/workspace" } };
     const controller = { requests: [card], typingRequestId: null as string | null, requestDesktop: jest.fn(async () => "direct"), command: jest.fn(async () => {}), input: jest.fn(async () => {}), ack: jest.fn(), failDisplay: jest.fn(), watch: jest.fn(() => () => {}) };

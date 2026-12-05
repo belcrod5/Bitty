@@ -9,8 +9,7 @@ function parseRequestUrl(req) {
   }
 }
 
-function routeFor(pathname, runnerWsPath, browserExtensionWsServer) {
-  if (browserExtensionWsServer && pathname === "/browser-extension") return "browser-extension";
+function routeFor(pathname, runnerWsPath) {
   if (pathname === runnerWsPath) return "runner-ws";
   if (pathname === "/stream-tts") return "stream-tts";
   if (pathname === "/stream-stt") return "stream-stt";
@@ -33,15 +32,13 @@ export function installRunnerWebSocketUpgradeHandler({
   runnerWsServer,
   streamTtsWsServer,
   streamSttWsServer,
-  browserExtensionWsServer,
-  authenticateBrowserExtension,
   appendDebug,
   logRequests = false,
 }) {
   server.on("upgrade", async (req, socket, head) => {
     const reqUrl = parseRequestUrl(req);
     const endpoint = reqUrl.pathname;
-    const route = routeFor(endpoint, runnerWsPath, browserExtensionWsServer);
+    const route = routeFor(endpoint, runnerWsPath);
     const remoteAddress = String(req?.socket?.remoteAddress || "unknown");
     const tokenDiag = {};
     if (logRequests) console.log(`[request] WS ${endpoint} from ${remoteAddress}`);
@@ -51,19 +48,14 @@ export function installRunnerWebSocketUpgradeHandler({
     }
     let context;
     try {
-      const authenticateConnection = route === "browser-extension" ? authenticateBrowserExtension : authenticate;
-      if (!authenticateConnection) throw new Error("authentication_required");
-      context = await authenticateConnection(req);
-      if (route === "browser-extension" && context?.local !== true) throw new Error("local_control_required");
+      context = await authenticate(req);
     } catch {
       rejectUpgrade({ req, socket, appendDebug, route, endpoint, reason: "authentication_required", status: "401 Unauthorized", tokenDiag });
       return;
     }
     if (socket.destroyed) return;
     void appendDebug("upgrade_accepted", { remoteAddress, endpoint, route });
-    const wsServer = route === "browser-extension"
-      ? browserExtensionWsServer
-      : route === "runner-ws"
+    const wsServer = route === "runner-ws"
       ? runnerWsServer
       : route === "stream-stt"
         ? streamSttWsServer
