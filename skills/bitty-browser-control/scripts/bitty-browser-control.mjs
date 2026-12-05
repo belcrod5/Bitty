@@ -6,7 +6,7 @@ import { requestControl, resolveControlSocket } from "../../bitty-session-orches
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const profileName = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]{0,63}$/u;
-const desktopFailures = ["desktop_app_not_installed", "desktop_app_invalid", "desktop_permission_required", "desktop_control_unavailable"];
+const desktopFailures = ["desktop_app_not_installed", "desktop_app_invalid", "desktop_app_update_required", "desktop_display_unavailable", "desktop_permission_required", "desktop_control_unavailable"];
 const usage = "bitty-browser-control.mjs profiles | set-profile --name <name> --profile-id <UUID> | browsers | discover --origin <origin> [--profile <name> | --profile-id <UUID> | --browser-id <UUID>] [--url <observed exact URL>] | request|replace --context <ctx> (--desktop | (--browser-id <UUID> --target-id <CDP page ID> | --cdp-url <local page ws URL>) --origin <origin>) --label <label> | cancel --context <ctx> --request <UUID> | status --request <UUID>";
 async function root() {
   if (process.env.BITTY_REPO_ROOT) return path.resolve(process.env.BITTY_REPO_ROOT);

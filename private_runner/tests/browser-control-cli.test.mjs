@@ -70,6 +70,10 @@ test("desktop failure statuses return only fixed setup codes", async (t) => {
   let failureCode = "desktop_permission_required";
   const run = await fixture(t, (_req, res) => res.end(JSON.stringify({ requestId: id, status: "failed", failureCode, message: "PRIVATE" })));
   assert.deepEqual(JSON.parse((await run("status", "--request", id)).stdout), { requestId: id, status: "failed", failureCode });
+  failureCode = "desktop_app_update_required";
+  assert.deepEqual(JSON.parse((await run("status", "--request", id)).stdout), { requestId: id, status: "failed", failureCode });
+  failureCode = "desktop_display_unavailable";
+  assert.deepEqual(JSON.parse((await run("status", "--request", id)).stdout), { requestId: id, status: "failed", failureCode });
   failureCode = "PRIVATE_ERROR";
   assert.deepEqual(JSON.parse((await run("status", "--request", id)).stdout), { requestId: id, status: "failed" });
 });

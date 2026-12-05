@@ -31,15 +31,16 @@ test("desktop scope and fixed setup failures survive commands and sync without a
   await act(async () => emit("request", { ...card(), scope: "desktop", origin: "Mac全体", private: "PRIVATE" }));
   expect(view.result.current.requests[0].scope).toBe("desktop");
   const stop = view.result.current.watch("one", jest.fn());
-  request.mockImplementationOnce(async () => ({ channel: "control", op: "browser.control.command.result", payload: { status: "failed", failureCode: "desktop_permission_required", private: "PRIVATE" } }));
+  request.mockImplementationOnce(async () => ({ channel: "control", op: "browser.control.command.result", payload: { status: "failed", failureCode: "desktop_app_update_required", private: "PRIVATE" } }));
   await act(async () => view.result.current.command("one", "start"));
-  expect(view.result.current.requests[0]).toMatchObject({ scope: "desktop", status: "failed", failureCode: "desktop_permission_required" });
+  expect(view.result.current.requests[0]).toMatchObject({ scope: "desktop", status: "failed", failureCode: "desktop_app_update_required" });
   await act(async () => {
     emit("sync.result", { requests: [{ ...card("two"), scope: "desktop", status: "failed", failureCode: "desktop_app_not_installed" },
-      { ...card("three"), scope: "desktop", status: "failed", failureCode: "PRIVATE" }, { ...card("invalid"), scope: "PRIVATE" }] });
+      { ...card("three"), scope: "desktop", status: "failed", failureCode: "PRIVATE" }, { ...card("four"), scope: "desktop", status: "failed", failureCode: "desktop_display_unavailable" }, { ...card("invalid"), scope: "PRIVATE" }] });
   });
   expect(view.result.current.requests.find((entry) => entry.requestId === "two")?.failureCode).toBe("desktop_app_not_installed");
   expect(view.result.current.requests.find((entry) => entry.requestId === "three")?.failureCode).toBeUndefined();
+  expect(view.result.current.requests.find((entry) => entry.requestId === "four")?.failureCode).toBe("desktop_display_unavailable");
   expect(view.result.current.requests.find((entry) => entry.requestId === "invalid")).toBeUndefined();
   expect(JSON.stringify(view.result.current.requests)).not.toContain("PRIVATE");
   await act(async () => stop?.()); await view.unmount();

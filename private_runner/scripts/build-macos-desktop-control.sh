@@ -53,10 +53,6 @@ if [ "$MODE" = apply ]; then
     echo "The selected stable signing identity was not found. Run: security find-identity -v -p codesigning" >&2
     exit 1
   fi
-  if pgrep -f '/Bitty Desktop Control[.]app/Contents/MacOS/BittyDesktopControl$' >/dev/null; then
-    echo "Quit Bitty Desktop Control before updating it; the active control session will not be interrupted automatically." >&2
-    exit 1
-  fi
 fi
 
 mkdir -p "$APP/Contents/MacOS" "$BUILD_DIR/module-cache"
@@ -65,13 +61,22 @@ ARCH="$(uname -m)"
 xcrun swiftc -swift-version 5 -module-cache-path "$BUILD_DIR/module-cache" \
   -target "$ARCH-apple-macos13.0" -parse-as-library \
   -framework AppKit -framework ScreenCaptureKit -framework ApplicationServices \
-  -framework CoreImage -framework Security \
+  -framework CoreImage -framework Security -framework IOKit \
   -o "$APP/Contents/MacOS/BittyDesktopControl" \
-  "$SOURCE_DIR/DesktopInput.swift" "$SOURCE_DIR/BittyDesktopControl.swift"
+  "$SOURCE_DIR/DesktopInput.swift" "$SOURCE_DIR/DesktopFrame.swift" "$SOURCE_DIR/DesktopFocus.swift" "$SOURCE_DIR/DesktopDiagnostic.swift" "$SOURCE_DIR/DesktopActivity.swift" "$SOURCE_DIR/BittyDesktopControl.swift"
 xcrun swiftc -swift-version 5 -module-cache-path "$BUILD_DIR/module-cache" \
-  -target "$ARCH-apple-macos13.0" -parse-as-library -framework CoreGraphics \
-  -o "$BUILD_DIR/input-tests" "$SOURCE_DIR/DesktopInput.swift" "$SOURCE_DIR/DesktopInputTests.swift"
+  -target "$ARCH-apple-macos13.0" -parse-as-library -framework CoreGraphics -framework AppKit -framework ApplicationServices -framework ScreenCaptureKit -framework IOKit \
+  -o "$BUILD_DIR/input-tests" "$SOURCE_DIR/DesktopInput.swift" "$SOURCE_DIR/DesktopFrame.swift" "$SOURCE_DIR/DesktopFocus.swift" "$SOURCE_DIR/DesktopFocusTests.swift" "$SOURCE_DIR/DesktopDiagnostic.swift" "$SOURCE_DIR/DesktopDiagnosticTests.swift" "$SOURCE_DIR/DesktopActivity.swift" "$SOURCE_DIR/DesktopActivityTests.swift" "$SOURCE_DIR/DesktopInputTests.swift"
 "$BUILD_DIR/input-tests"
+
+xcrun swiftc -swift-version 5 -module-cache-path "$BUILD_DIR/module-cache" \
+  -target "$ARCH-apple-macos13.0" -parse-as-library -framework AppKit \
+  -o "$BUILD_DIR/stop-for-update" "$SOURCE_DIR/DesktopControlInstaller.swift"
+xcrun swiftc -swift-version 5 -module-cache-path "$BUILD_DIR/module-cache" \
+  -target "$ARCH-apple-macos13.0" -parse-as-library -framework AppKit \
+  -D DESKTOP_CONTROL_INSTALLER_TESTS -o "$BUILD_DIR/installer-tests" \
+  "$SOURCE_DIR/DesktopControlInstaller.swift" "$SOURCE_DIR/DesktopControlInstallerTests.swift"
+"$BUILD_DIR/installer-tests"
 
 if [ "$MODE" = check ]; then
   echo "Native app compiled. No app was installed or launched; no permissions were requested."
@@ -94,12 +99,17 @@ cleanup() {
 trap cleanup EXIT
 ditto "$APP" "$STAGING/Bitty Desktop Control.app"
 codesign --verify --strict -R '=identifier "com.bitty.private-runner.desktop-control" and anchor apple generic' "$STAGING/Bitty Desktop Control.app"
-if [ -e "$DESTINATION" ]; then
+if [ -e "$DESTINATION" ] || [ -L "$DESTINATION" ]; then
   [ -d "$DESTINATION" ] && [ ! -L "$DESTINATION" ] || { echo "Installation destination is not an app directory" >&2; exit 1; }
   [ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$DESTINATION/Contents/Info.plist")" = com.bitty.private-runner.desktop-control ] || {
     echo "Installation destination belongs to another app" >&2; exit 1;
   }
+  codesign --verify --strict -R '=identifier "com.bitty.private-runner.desktop-control" and anchor apple generic' "$DESTINATION"
+fi
+# Stop only after the replacement is built, tested, signed and staged successfully.
+"$BUILD_DIR/stop-for-update" "$DESTINATION"
+if [ -e "$DESTINATION" ]; then
   mv "$DESTINATION" "$STAGING/previous.app"
 fi
 mv "$STAGING/Bitty Desktop Control.app" "$DESTINATION"
-echo "Installed Bitty Desktop Control. It will start when you open the control panel."
+echo "Updated Bitty Desktop Control. Request a new control card to connect."

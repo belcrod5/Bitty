@@ -18,6 +18,8 @@ const desktopStatusText = { ...statusText, starting: "Macに接続中…", compl
   control_status_unknown: "画面を確認できないため操作を停止しました。操作結果はMacで確認してください。" };
 const desktopFailureText = {
   desktop_app_not_installed: "MacにBitty Desktop Controlをインストールしてください。",
+  desktop_display_unavailable: "Macの画面を利用できません。ロックを解除し、画面を点灯してから、もう一度操作を依頼してください。",
+  desktop_app_update_required: "MacのBitty Desktop Controlを更新してください。",
   desktop_app_invalid: "MacのBitty Desktop Controlの署名を確認して、再インストールしてください。",
   desktop_permission_required: "Macのシステム設定でBitty Desktop Controlの画面収録とアクセシビリティを許可してください。",
   desktop_control_unavailable: "Macに接続できませんでした。Bitty Desktop Controlを確認してください。",
@@ -114,7 +116,7 @@ export function BrowserControlCard({ request }: { request: BrowserControlRequest
   const send = (input: BrowserControlInput) => {
     const drawn = displayed.current;
     if (request.status !== "active" || request.viewState || !displayedId || !drawn || !controller) return;
-    if (desktop && input.type === "down") closeDesktopKeyboard();
+    if (desktop && (input.type === "down" || input.type === "contextmenu")) closeDesktopKeyboard();
     return controller.input(request.requestId, input, drawn.frameId);
   };
   const aspectRatio = frame ? frame.width / frame.height : 4 / 3;
@@ -252,8 +254,16 @@ export function BrowserControlCard({ request }: { request: BrowserControlRequest
         lastTap.current = { time: Date.now(), x: p.localX, y: p.localY };
         current.current.send({ type: "down", ...cursorRef.current }); current.current.send({ type: "up", ...cursorRef.current });
       }).onFinalize((_event, success) => { canTap.current = false; if (!success) lastTap.current = null; });
-    return Gesture.Simultaneous(pan, tap);
-  }, [ready, request.requestId]);
+    const longPress = Gesture.LongPress().enabled(ready && desktop).minDuration(500).maxDistance(5).numberOfPointers(1)
+      .runOnJS(true).withTestId(`browser-control-long-press-${request.requestId}`)
+      .onStart((event) => {
+        const previous = gesture.current;
+        if (!desktop || !current.current.point([event])?.inside || !previous || previous.moved || previous.twoFinger || previous.dragArmed || previous.dragging || current.current.status !== "active") return;
+        canTap.current = false; lastTap.current = null; gesture.current = null;
+        current.current.send({ type: "contextmenu", ...cursorRef.current });
+      });
+    return Gesture.Simultaneous(pan, tap, longPress);
+  }, [ready, desktop, request.requestId]);
   if (!controller) return null;
   const text = { color: theme.colors.textPrimary };
   const button = (label: string, onPress: () => void, disabled = false) => <TouchableOpacity key={label} accessibilityRole="button" accessibilityLabel={label}

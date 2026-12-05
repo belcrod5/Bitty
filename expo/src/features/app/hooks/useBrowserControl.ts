@@ -5,12 +5,12 @@ import type { VoiceTarget } from "../../appControl/voiceControl";
 import type { RunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketManager";
 
 export type BrowserControlStatus = "pending" | "starting" | "active" | "completed" | "cancelled" | "expired" | "invalidated" | "failed" | "control_status_unknown";
-const desktopFailures = ["desktop_app_not_installed", "desktop_app_invalid", "desktop_permission_required", "desktop_control_unavailable"] as const;
+const desktopFailures = ["desktop_app_not_installed", "desktop_app_invalid", "desktop_app_update_required", "desktop_display_unavailable", "desktop_permission_required", "desktop_control_unavailable"] as const;
 export type BrowserControlRequest = { requestId: string; target: VoiceTarget; scope?: "desktop"; origin: string; label: string; createdAt: string; status: BrowserControlStatus; failureCode?: typeof desktopFailures[number]; inputNotApplied?: boolean; inputStatusUnknown?: boolean; viewState?: "loading" | "reconnecting" | "retry" };
 export type BrowserControlFrame = { frameId: number; data: string; width: number; height: number };
 export type BrowserControlFocus = { editable: boolean; multiline: boolean; kind: "text" | "password" | "email" | "number" | "tel" | "url" | "search"; focusRevision: string };
 export type BrowserControlInput = { type: "text"; text: string; focusRevision?: string } | { type: "key"; key: string; focusRevision?: string }
-  | { type: "down" | "move" | "up"; x: number; y: number } | { type: "scroll"; x: number; y: number; deltaX: number; deltaY: number };
+  | { type: "down" | "move" | "up" | "contextmenu"; x: number; y: number } | { type: "scroll"; x: number; y: number; deltaX: number; deltaY: number };
 const terminal = new Set<BrowserControlStatus>(["completed", "cancelled", "expired", "invalidated", "failed", "control_status_unknown"]);
 
 function parseCard(value: unknown): BrowserControlRequest | null {

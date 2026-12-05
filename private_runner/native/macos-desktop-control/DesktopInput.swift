@@ -6,6 +6,7 @@ enum ControlFailure: String, Error {
     case staleFrame = "stale_frame"
     case staleFocus = "stale_focus"
     case unavailable = "desktop_control_unavailable"
+    case displayUnavailable = "desktop_display_unavailable"
     case busy = "desktop_control_busy"
     case permissionRequired = "desktop_permission_required"
 }
@@ -50,7 +51,7 @@ struct DesktopInput {
             guard keys == ["type", "text"], !text.isEmpty, text.utf16.count <= 4096 else { throw ControlFailure.invalidCommand }
         case "key":
             guard keys == ["type", "key"], Self.keyCodes[key] != nil else { throw ControlFailure.invalidCommand }
-        case "down", "move", "up", "scroll":
+        case "down", "move", "up", "scroll", "contextmenu":
             let allowed: Set<String> = type == "scroll" ? ["type", "x", "y", "deltaX", "deltaY"] : ["type", "x", "y"]
             guard focusRevision == nil, keys == allowed, x.isFinite, y.isFinite, (0...1).contains(x), (0...1).contains(y),
                   CFGetTypeID(value["x"] as CFTypeRef) != CFBooleanGetTypeID(),
@@ -67,6 +68,18 @@ struct DesktopInput {
     func point(in bounds: CGRect) -> CGPoint {
         CGPoint(x: bounds.minX + min(x * bounds.width, bounds.width - 0.5),
                 y: bounds.minY + min(y * bounds.height, bounds.height - 0.5))
+    }
+
+    func contextMenuEvents(in bounds: CGRect, dragging: Bool) throws -> (down: CGEvent, up: CGEvent) {
+        guard type == "contextmenu", !dragging else { throw ControlFailure.invalidCommand }
+        let position = point(in: bounds)
+        guard let down = CGEvent(mouseEventSource: nil, mouseType: .rightMouseDown, mouseCursorPosition: position, mouseButton: .right),
+              let up = CGEvent(mouseEventSource: nil, mouseType: .rightMouseUp, mouseCursorPosition: position, mouseButton: .right) else { throw ControlFailure.unavailable }
+        down.flags = []
+        up.flags = []
+        down.setIntegerValueField(.mouseEventClickState, value: 1)
+        up.setIntegerValueField(.mouseEventClickState, value: 1)
+        return (down, up)
     }
 
     // Quartz text events are limited in practice; keep each grapheme intact and bounded.

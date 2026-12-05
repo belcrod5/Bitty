@@ -38,6 +38,7 @@ test("no stream until explicit start; rendered-frame CSS coordinates ignore imag
   await browser.input({ type: "down", x: 0.25, y: 0.5 }, frames[0].frameId);
   await browser.input({ type: "up", x: 0.25, y: 0.5 }, frames[0].frameId);
   await browser.input({ type: "text", text: "ダミー" }, frames[0].frameId);
+  await assert.rejects(browser.input({ type: "contextmenu", x: 0.5, y: 0.5 }, frames[0].frameId));
   assert.deepEqual(f.messages.find((m) => m.method === "Input.dispatchMouseEvent").params, { type: "mousePressed", x: 200, y: 300, button: "left", buttons: 1, clickCount: 1 });
   assert.equal(f.messages.at(-1).method, "Input.insertText");
   assert.equal(f.messages.some((m) => /Runtime|DOM|Network|Console|captureScreenshot/.test(m.method)), false);

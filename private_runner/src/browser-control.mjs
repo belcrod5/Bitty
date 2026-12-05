@@ -164,6 +164,7 @@ export function createBrowserControlService({ appControl, sendEnvelope, extensio
     }
     if (action === "input") {
       if (keys !== "action,controlId,frameId,input,requestId,sequence" || !Number.isSafeInteger(payload.frameId) || payload.frameId < 1 || !validBrowserControlInput(payload.input)
+        || payload.input.type === "contextmenu" && entry.target.kind !== "desktop"
         || !Number.isSafeInteger(payload.sequence) || payload.sequence !== run.sequence + 1) return Promise.resolve({ status: "invalid_command" });
     } else if (action !== "finish" || keys !== "action,controlId,requestId") return Promise.resolve({ status: "invalid_command" });
     if (run.queued >= 32) { detach(entry, true); return Promise.resolve(result(entry)); }

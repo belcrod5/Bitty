@@ -454,7 +454,7 @@ test("page reservations also prevent desktop takeover and desktop replacement re
 });
 
 test("desktop setup and permission failures are fixed metadata without leaking native errors", async (t) => {
-  for (const [code, expected] of [["desktop_app_not_installed", "desktop_app_not_installed"], ["desktop_permission_required", "desktop_permission_required"], ["PRIVATE_PATH_OR_VALUE", "desktop_control_unavailable"]]) {
+  for (const [code, expected] of [["desktop_app_not_installed", "desktop_app_not_installed"], ["desktop_app_update_required", "desktop_app_update_required"], ["desktop_display_unavailable", "desktop_display_unavailable"], ["desktop_permission_required", "desktop_permission_required"], ["PRIVATE_PATH_OR_VALUE", "desktop_control_unavailable"]]) {
     const f = fixture(t, { prepareDesktop: async () => { throw Object.assign(new Error(code), { code }); } });
     f.body.target = { kind: "desktop", label: "Mac" }; await f.service.request("owner", f.body);
     const result = await f.command("start"); assert.equal(result.status, "failed"); assert.equal(result.failureCode, expected);
@@ -473,4 +473,17 @@ test("native desktop stop, exit or failure ends the card without automatic resta
   assert.equal(f.prepared(), 1); assert.equal(f.counts().closed, 1);
   const next = { ...f.body, requestId: randomUUID() };
   assert.equal((await f.service.request("owner", next)).status, "pending");
+});
+
+
+test("context-menu input is bounded and desktop-only without consuming rejected page sequences", async (t) => {
+  const page = fixture(t); await page.service.request("owner", page.body); await page.command("start");
+  assert.equal((await page.command("input", { frameId: 1, sequence: 1, input: { type: "contextmenu", x: 0.5, y: 0.5 } })).status, "invalid_command");
+  assert.equal(page.inputs.length, 0);
+  assert.equal((await page.command("input", { frameId: 1, sequence: 1, input: { type: "move", x: 0.5, y: 0.5 } })).status, "active");
+  const desktop = fixture(t); desktop.body.target = { kind: "desktop", label: "Mac" };
+  await desktop.service.request("owner", desktop.body); await desktop.command("start");
+  assert.equal((await desktop.command("input", { frameId: 1, sequence: 1, input: { type: "contextmenu", x: -1, y: 0.5 } })).status, "invalid_command");
+  assert.equal((await desktop.command("input", { frameId: 1, sequence: 1, input: { type: "contextmenu", x: 0.5, y: 0.5 } })).status, "active");
+  assert.deepEqual(desktop.inputs, [{ type: "contextmenu", x: 0.5, y: 0.5 }]);
 });

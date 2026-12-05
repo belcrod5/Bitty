@@ -33,7 +33,10 @@ final class LocalConnection: @unchecked Sendable {
                 while offset < bytes.count {
                     let count = Darwin.write(outputDescriptor, bytes.baseAddress!.advanced(by: offset), bytes.count - offset)
                     if count < 0 && errno == EINTR { continue }
-                    if count <= 0 { return false }
+                    if count <= 0 {
+                        DesktopDiagnostic.record(.ipcWrite, error: POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO))
+                        return false
+                    }
                     offset += count
                 }
                 return true
@@ -59,7 +62,10 @@ final class LocalConnection: @unchecked Sendable {
             while true {
                 let count = Darwin.read(descriptor, &buffer, buffer.count)
                 if count < 0 && errno == EINTR { continue }
-                guard count > 0 else { return }
+                guard count > 0 else {
+                    if count < 0 { DesktopDiagnostic.record(.ipcRead, error: POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)) }
+                    return
+                }
                 pending.append(contentsOf: buffer.prefix(count))
                 guard pending.count <= 64 * 1024 else { return }
                 while let newline = pending.firstIndex(of: 10) {
@@ -82,8 +88,11 @@ private struct DisplayGeometry: Equatable {
     init() {
         id = CGMainDisplayID()
         bounds = CGDisplayBounds(id)
-        pixelWidth = CGDisplayPixelsWide(id)
-        pixelHeight = CGDisplayPixelsHigh(id)
+        let mode = CGDisplayCopyDisplayMode(id)
+        // SCDisplay dimensions are points; a Retina display mode exposes its backing pixels separately.
+        let backingScale = mode.map { $0.width > 0 ? Double($0.pixelWidth) / Double($0.width) : 1 } ?? 1
+        pixelWidth = max(1, Int(bounds.width * backingScale))
+        pixelHeight = max(1, Int(bounds.height * backingScale))
     }
 }
 
@@ -98,6 +107,7 @@ private final class ControlSession {
     let id: String
     let connection: LocalConnection
     let geometry = DisplayGeometry()
+    let activity = DesktopActivity()
     var active = true
     var stream: SCStream?
     var frameID = 0
@@ -129,6 +139,7 @@ private final class ControlSession {
 
     func stop() {
         active = false
+        activity.close()
         focusRevision = UUID().uuidString
         event("focus", ["focus": ["editable": false, "multiline": false, "kind": "text", "focusRevision": focusRevision]])
         pendingFrame = nil
@@ -150,6 +161,7 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
     private var watchdog: Timer?
     private var token = ""
     private var statusItem: NSStatusItem?
+    private var focusReader: DesktopFocus?
     private let imageContext = CIContext(options: [.cacheIntermediates: false])
     private let directory = "/private/tmp/bitty-desktop-\(getuid())"
 
@@ -165,7 +177,11 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
         quit.target = self
         menu.addItem(quit)
         statusItem?.menu = menu
-        do { try listen() } catch { NSApp.terminate(nil) }
+        do { focusReader = try DesktopFocus() }
+        catch { DesktopDiagnostic.record(.startupFocus, error: error); NSApp.terminate(nil); return }
+        do { try listen() }
+        catch { DesktopDiagnostic.record(.startupSocket, error: error); NSApp.terminate(nil); return }
+        DesktopDiagnostic.record(.ready)
         watchdog = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkSession() }
         }
@@ -334,8 +350,18 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
                 default: throw ControlFailure.invalidCommand
                 }
             }
-            response["result"] = [:] as [String: String]
+            response["result"] = method == "authenticate" ? ["protocolVersion": 2] : [:]
         } catch {
+            let stage: DesktopDiagnostic.Stage
+            switch method {
+            case "authenticate": stage = .authenticate
+            case "start": stage = .start
+            case "ack": stage = .ack
+            case "input": stage = .input
+            case "stop": stage = .stop
+            default: stage = .command
+            }
+            DesktopDiagnostic.record(stage, error: error)
             response["error"] = ["code": (error as? ControlFailure)?.rawValue ?? ControlFailure.unavailable.rawValue]
             if method == "start", session?.connection === connection, session?.id == message["sessionId"] as? String {
                 session?.stop()
@@ -363,13 +389,32 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
             }
             throw ControlFailure.permissionRequired
         }
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        do {
+            try await current.activity.prepareDisplay(current.geometry.id, isCurrent: {
+                self.session === current && current.active && self.owner === connection
+            })
+        } catch {
+            DesktopDiagnostic.record(.displayWake, error: error)
+            throw error
+        }
         guard session === current, current.active, owner === connection else { throw ControlFailure.unavailable }
-        guard let display = content.displays.first(where: { $0.displayID == current.geometry.id }) else { throw ControlFailure.unavailable }
+        let content: SCShareableContent
+        do { content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) }
+        catch { DesktopDiagnostic.record(.captureContent, error: error); throw error }
+        guard session === current, current.active, owner === connection else {
+            DesktopDiagnostic.record(.captureReservationLost, error: ControlFailure.unavailable)
+            throw ControlFailure.unavailable
+        }
+        guard let display = content.displays.first(where: { $0.displayID == current.geometry.id }) else {
+            let stage: DesktopDiagnostic.Stage = current.geometry != DisplayGeometry() ? .captureGeometryChanged
+                : content.displays.isEmpty ? .captureNoDisplays : .captureMainDisplayMissing
+            DesktopDiagnostic.record(stage, error: ControlFailure.displayUnavailable)
+            throw ControlFailure.displayUnavailable
+        }
         let configuration = SCStreamConfiguration()
-        let scale = min(1, min(1280 / Double(display.width), 960 / Double(display.height)))
-        configuration.width = max(1, Int(Double(display.width) * scale))
-        configuration.height = max(1, Int(Double(display.height) * scale))
+        let size = DesktopFrame.captureSize(pixelWidth: current.geometry.pixelWidth, pixelHeight: current.geometry.pixelHeight)
+        configuration.width = size.width
+        configuration.height = size.height
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 15)
         configuration.queueDepth = 3
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
@@ -381,24 +426,29 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
         current.stream = stream
         do { try await stream.startCapture() }
         catch {
+            DesktopDiagnostic.record(.captureStart, error: error)
             try? await stream.stopCapture()
             throw error
         }
         guard session === current, current.active, owner === connection else {
+            DesktopDiagnostic.record(.captureStartedReservationLost, error: ControlFailure.unavailable)
             try? await stream.stopCapture()
             current.stop()
             throw ControlFailure.unavailable
         }
+        DesktopDiagnostic.record(.captureStarted)
     }
 
     private func checkSession() {
         guard let current = session, current.active else { return }
         if current.geometry != DisplayGeometry() {
+            DesktopDiagnostic.record(.displayChanged, error: ControlFailure.staleFrame)
             current.event("invalidated")
             current.event("error", ["code": "display_changed"])
             current.stop()
             session = nil
         } else if ProcessInfo.processInfo.systemUptime > current.deadline {
+            DesktopDiagnostic.record(.frameTimeout, error: ControlFailure.unavailable)
             current.event("error", ["code": "frame_timeout"])
             current.stop()
             session = nil
@@ -415,6 +465,7 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
     nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
         Task { @MainActor in
             guard let current = session, current.stream === stream else { return }
+            DesktopDiagnostic.record(.captureStream, error: error)
             current.event("error", ["code": "desktop_control_unavailable"])
             current.stop()
             session = nil
@@ -428,21 +479,29 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
               let status = attachments.first?[.status] as? Int, status == SCFrameStatus.complete.rawValue,
               let buffer = CMSampleBufferGetImageBuffer(sample) else { return }
         let image = CIImage(cvPixelBuffer: buffer)
-        guard let cgImage = imageContext.createCGImage(image, from: image.extent),
-              let jpeg = NSBitmapImageRep(cgImage: cgImage).representation(using: .jpeg, properties: [.compressionFactor: 0.65]),
-              jpeg.count < 2 * 1024 * 1024 else { return }
+        let encoded: DesktopFrame
+        do {
+            guard let cgImage = imageContext.createCGImage(image, from: image.extent) else { throw ControlFailure.unavailable }
+            encoded = try DesktopFrame(cgImage)
+        } catch {
+            DesktopDiagnostic.record(.frameEncode, error: error)
+            current.event("error", ["code": "desktop_control_unavailable"])
+            current.stop()
+            session = nil
+            return
+        }
         current.frameID += 1
         let focus = updateFocus(current)
         current.pendingFrame = (current.frameID, DisplayedFrame(geometry: current.geometry, focus: focus, focusRevision: current.focusRevision))
         current.deadline = ProcessInfo.processInfo.systemUptime + 10
-        current.event("frame", ["frameId": current.frameID, "data": jpeg.base64EncodedString(), "width": cgImage.width, "height": cgImage.height])
+        current.event("frame", ["frameId": current.frameID, "data": encoded.jpeg.base64EncodedString(), "width": encoded.width, "height": encoded.height])
     }
 
     private func updateFocus(_ current: ControlSession) -> AXUIElement? {
-        let focus = focusedElement()
-        var subrole: CFTypeRef?
-        if let focus { _ = AXUIElementCopyAttributeValue(focus, kAXSubroleAttribute as CFString, &subrole) }
-        let kind = subrole as? String == kAXSecureTextFieldSubrole ? "password" : "text"
+        let observed = focusReader?.element()
+        let observedKind = observed.flatMap { focusReader?.kind(of: $0) }
+        let focus = observedKind == nil ? nil : observed
+        let kind = observedKind ?? "text"
         let sameFocus = current.focus != nil && focus != nil && CFEqual(current.focus, focus)
         if !current.sentFocus || current.focusKind != kind || (!sameFocus && (current.focus != nil || focus != nil)) {
             current.focus = focus
@@ -454,20 +513,13 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
         return focus
     }
 
-    private func focusedElement() -> AXUIElement? {
-        var focused: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as CFString, &focused) == .success,
-              let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
-        return (focused as! AXUIElement)
-    }
-
     private func input(_ input: DesktopInput, _ frameID: Int, _ current: ControlSession) async throws {
         guard !current.injecting else { throw ControlFailure.busy }
         current.injecting = true
         defer { current.injecting = false }
         guard let displayed = current.displayed[frameID], displayed.geometry == DisplayGeometry() else { throw ControlFailure.staleFrame }
         if input.type == "text" || input.type == "key" {
-            guard let previous = displayed.focus, let focused = focusedElement(), CFEqual(previous, focused),
+            guard let previous = displayed.focus, let focused = focusReader?.element(), CFEqual(previous, focused),
                   displayed.focusRevision == current.focusRevision,
                   input.focusRevision == nil || input.focusRevision == displayed.focusRevision else { throw ControlFailure.staleFocus }
             if input.type == "text" {
@@ -476,7 +528,7 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
                 for stroke in strokes {
                     guard session === current, current.active, current.geometry == DisplayGeometry(),
                           displayed.focusRevision == current.focusRevision,
-                          let focused = focusedElement(), CFEqual(previous, focused) else {
+                          let focused = focusReader?.element(), CFEqual(previous, focused) else {
                         // A partial text event must never be reported as safely not applied.
                         throw applied ? ControlFailure.unavailable : ControlFailure.staleFocus
                     }
@@ -489,28 +541,40 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
                     }
                     down.flags = []
                     up.flags = []
+                    if !applied { current.activity.declare() }
                     down.post(tap: .cghidEventTap)
                     up.post(tap: .cghidEventTap)
                     applied = true
                     await Task.yield()
                 }
             } else if let code = DesktopInput.keyCodes[input.key] {
-                let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)
-                let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)
-                down?.flags = []
-                up?.flags = []
-                down?.post(tap: .cghidEventTap)
-                up?.post(tap: .cghidEventTap)
+                guard let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true),
+                      let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) else { throw ControlFailure.unavailable }
+                down.flags = []
+                up.flags = []
+                current.activity.declare()
+                down.post(tap: .cghidEventTap)
+                up.post(tap: .cghidEventTap)
             }
             return
         }
         let point = input.point(in: current.geometry.bounds)
+        if input.type == "contextmenu" {
+            let events = try input.contextMenuEvents(in: current.geometry.bounds, dragging: current.mouseDown)
+            current.pointer = point
+            // Both events are ready before posting, with no suspension between them.
+            current.activity.declare()
+            events.down.post(tap: .cghidEventTap)
+            events.up.post(tap: .cghidEventTap)
+            return
+        }
         if input.type == "scroll" {
             // App input follows viewport scrolling: positive deltas scroll down/right.
-            let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
-                                wheel1: Int32(-input.deltaY), wheel2: Int32(-input.deltaX), wheel3: 0)
-            event?.location = point
-            event?.post(tap: .cghidEventTap)
+            guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                      wheel1: Int32(-input.deltaY), wheel2: Int32(-input.deltaX), wheel3: 0) else { throw ControlFailure.unavailable }
+            event.location = point
+            current.activity.declare()
+            event.post(tap: .cghidEventTap)
             return
         }
         if input.type == "down" && current.mouseDown || input.type == "up" && !current.mouseDown { throw ControlFailure.invalidCommand }
@@ -521,9 +585,10 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
         default: eventType = current.mouseDown ? .leftMouseDragged : .mouseMoved
         }
         current.pointer = point
-        let event = CGEvent(mouseEventSource: nil, mouseType: eventType, mouseCursorPosition: point, mouseButton: .left)
-        if input.type == "down" || input.type == "up" { event?.setIntegerValueField(.mouseEventClickState, value: 1) }
-        event?.post(tap: .cghidEventTap)
+        guard let event = CGEvent(mouseEventSource: nil, mouseType: eventType, mouseCursorPosition: point, mouseButton: .left) else { throw ControlFailure.unavailable }
+        if input.type == "down" || input.type == "up" { event.setIntegerValueField(.mouseEventClickState, value: 1) }
+        current.activity.declare()
+        event.post(tap: .cghidEventTap)
     }
 }
 

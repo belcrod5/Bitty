@@ -18,7 +18,7 @@ function connection(respond = () => ({})) {
     queueMicrotask(() => {
       if (socket.destroyed) return;
       const result = respond(request);
-      if (result !== false) socket.emit("data", Buffer.from(JSON.stringify({ id: request.id, ...(request.sessionId ? { sessionId: request.sessionId } : {}), ...result }) + "\n"));
+      if (result !== false) socket.emit("data", Buffer.from(JSON.stringify({ id: request.id, result: request.method === "authenticate" ? { protocolVersion: 2 } : {}, ...(request.sessionId ? { sessionId: request.sessionId } : {}), ...result }) + "\n"));
       done?.();
     });
   };
@@ -43,6 +43,8 @@ test("private native connection authenticates before start and requires a render
   assert.deepEqual(frames, [{ frameId: 1, width: 1280, height: 720, data: "aW1hZ2U=" }]);
   await assert.rejects(desktop.input({ type: "down", x: 0.5, y: 0.5 }, 1), { code: "stale_frame" });
   await desktop.ack(1);
+  await desktop.input({ type: "contextmenu", x: 0.2, y: 0.3 }, 1);
+  assert.deepEqual(f.messages.at(-1).input, { type: "contextmenu", x: 0.2, y: 0.3 });
   await desktop.input({ type: "text", text: "日本語", focusRevision: focuses[0].focusRevision }, 1);
   assert.equal(f.messages.at(-1).input.text, "日本語");
   assert.equal(focuses[0].kind, "password");
@@ -101,4 +103,24 @@ test("endpoint credentials require owner-only directory, socket and regular toke
   await fs.chmod(socketPath, 0o666); await assert.rejects(readDesktopControlEndpoint(directory)); await fs.chmod(socketPath, 0o600);
   await fs.chmod(directory, 0o777); await assert.rejects(readDesktopControlEndpoint(directory)); await fs.chmod(directory, 0o700);
   const actual = path.join(directory, "actual-token"); await fs.rename(tokenPath, actual); await fs.symlink(actual, tokenPath); await assert.rejects(readDesktopControlEndpoint(directory));
+});
+
+
+test("legacy and incompatible native protocols are rejected before capture or input and close safely", async () => {
+  for (const result of [undefined, null, {}, { protocolVersion: 1 }, { protocolVersion: 3 }, { protocolVersion: "2" }]) {
+    const f = connection(() => ({ result })), frames = []; let losses = 0;
+    await assert.rejects(prepareDesktopControl(target, { connect: f.connect, onFrame: (frame) => frames.push(frame), onInvalidated: () => losses++ }),
+      { code: "desktop_app_update_required", message: "desktop_app_update_required" });
+    assert.deepEqual(f.messages.map((message) => message.method), ["authenticate", "stop"]);
+    assert.equal(f.socket.destroyed, true); assert.equal(frames.length, 0); assert.equal(losses, 0);
+  }
+});
+
+test("a native display-unavailable start keeps its actionable error without starting input or reconnecting", async () => {
+  const f = connection((message) => message.method === "start" ? { error: { code: "desktop_display_unavailable" } } : {});
+  let frames = 0, reconnects = 0;
+  const desktop = await prepareDesktopControl(target, { connect: f.connect, onFrame: () => frames++, onInvalidated: () => reconnects++ });
+  await assert.rejects(desktop.start(), { code: "desktop_display_unavailable" });
+  assert.deepEqual(f.messages.map((message) => message.method), ["authenticate", "start", "stop"]);
+  assert.equal(f.socket.destroyed, true); assert.equal(frames, 0); assert.equal(reconnects, 0);
 });

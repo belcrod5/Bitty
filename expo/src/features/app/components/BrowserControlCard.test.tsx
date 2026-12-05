@@ -1,4 +1,4 @@
-import { State, PointerType, type TouchData } from "react-native-gesture-handler";
+import { State, PointerType, type TouchData, type LongPressGesture } from "react-native-gesture-handler";
 const { getByGestureTestId }: typeof import("react-native-gesture-handler/lib/typescript/jestUtils") = require("react-native-gesture-handler/lib/commonjs/jestUtils");
 const { onGestureHandlerEvent }: typeof import("react-native-gesture-handler/lib/typescript/handlers/gestures/eventReceiver") = require("react-native-gesture-handler/lib/commonjs/handlers/gestures/eventReceiver");
 const { TouchEventType }: typeof import("react-native-gesture-handler/lib/typescript/TouchEventType") = require("react-native-gesture-handler/lib/commonjs/TouchEventType");
@@ -73,6 +73,8 @@ test("desktop scope is explicit and manual typing follows native focus generatio
 
 test.each([
   ["desktop_app_not_installed", "MacにBitty Desktop Controlをインストールしてください。"],
+  ["desktop_app_update_required", "MacのBitty Desktop Controlを更新してください。"],
+  ["desktop_display_unavailable", "Macの画面を利用できません。ロックを解除し、画面を点灯してから、もう一度操作を依頼してください。"],
   ["desktop_permission_required", "Macのシステム設定でBitty Desktop Controlの画面収録とアクセシビリティを許可してください。"],
 ] as const)("desktop setup failure %s shows a fixed instruction", async (failureCode, text) => {
   const f = fixture();
@@ -174,13 +176,14 @@ async function touchFixture(request = card) {
   const view = await render(content("pending")); await fireEvent.press(view.getByText(request.scope === "desktop" ? "Macを開く" : "ブラウザを開く")); await view.rerender(content("active"));
   const pan = () => getByGestureTestId("browser-control-pan-one");
   const tap = () => getByGestureTestId("browser-control-tap-one");
+  const longPress = () => getByGestureTestId("browser-control-long-press-one") as LongPressGesture;
   expect(pan().config.enabled).toBe(false);
   await act(async () => f.emit(frame)); await fireEvent(view.getByLabelText(request.scope === "desktop" ? "Macのメイン画面" : "ブラウザの画面"), "load");
   await fireEvent(view.getByTestId("browser-control-screen"), "layout", { nativeEvent: { layout: { width: 200 } } });
   expect(pan().config).toMatchObject({ enabled: true, minDist: 0, runOnJS: true, needsPointerData: true });
   expect(tap().config).toMatchObject({ enabled: true, maxDist: 5, runOnJS: true });
-  const state = async (kind: "pan" | "tap", state: number, oldState: number, x = 50, y = 75) => {
-    await act(async () => onGestureHandlerEvent({ handlerTag: (kind === "pan" ? pan() : tap()).handlerTag,
+  const state = async (kind: "pan" | "tap" | "longPress", state: number, oldState: number, x = 50, y = 75) => {
+    await act(async () => onGestureHandlerEvent({ handlerTag: (kind === "pan" ? pan() : kind === "tap" ? tap() : longPress()).handlerTag,
       state, oldState, numberOfPointers: 1, pointerType: PointerType.TOUCH, x, y } as Parameters<typeof onGestureHandlerEvent>[0]));
   };
   const touch = async (eventType: typeof TouchEventType[keyof typeof TouchEventType], allTouches: TouchData[], changedTouches = allTouches, numberOfTouches = allTouches.length) => {
@@ -193,7 +196,7 @@ async function touchFixture(request = card) {
     await state("tap", State.ACTIVE, State.BEGAN, x, y); await state("tap", State.END, State.ACTIVE, x, y);
     if (!panFirst) await state("pan", State.FAILED, State.BEGAN);
   };
-  return { ...f, view, pan, tap, state, touch, click };
+  return { ...f, view, pan, tap, longPress, state, touch, click };
 }
 const finger = (id: number, x: number, y: number): TouchData => ({ id, x, y, absoluteX: x + 100, absoluteY: y + 200 });
 test("a desktop click discards the open keyboard draft before changing the OS focus", async () => {
@@ -662,4 +665,52 @@ test.each([false, true])("navigation during a pending decode restores its source
   if (!earlyLoad) await fireEvent(view.getByLabelText("ブラウザの画面"), "load");
   expect(f.controller.ack).toHaveBeenLastCalledWith("one", 3);
   await view.unmount();
+});
+
+
+test("a stationary desktop long press right-clicks the cursor once without a trailing left click", async () => {
+  const f = await touchFixture({ ...card, scope: "desktop" });
+  expect(f.longPress().config).toMatchObject({ enabled: true, minDurationMs: 500, maxDist: 5, numberOfPointers: 1, runOnJS: true });
+  await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 30, 50)]);
+  await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 50, 65)]);
+  await f.touch(TouchEventType.TOUCHES_UP, [finger(0, 50, 65)], undefined, 0);
+  await f.state("pan", State.END, State.ACTIVE); f.controller.input.mockClear();
+  await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 150, 100)]);
+  // Tap may time out before the long-press native recognizer activates.
+  await f.state("tap", State.FAILED, State.BEGAN);
+  await f.state("longPress", State.ACTIVE, State.BEGAN, 150, 100);
+  await f.touch(TouchEventType.TOUCHES_UP, [finger(0, 150, 100)], undefined, 0);
+  await f.state("longPress", State.END, State.ACTIVE, 150, 100); await f.click(true, 150, 100);
+  expect(f.controller.input.mock.calls).toEqual([["one", { type: "contextmenu", x: 0.6, y: 0.6 }, 1]]);
+  await f.view.unmount();
+});
+
+test.each(["move", "multitouch", "drag", "cancel", "release", "outside", "invalidate", "background", "fullscreen", "close"])("a desktop long press is suppressed after %s", async (reason) => {
+  const f = await touchFixture({ ...card, scope: "desktop" });
+  const oldStart = f.longPress().handlers.onStart!;
+  if (reason === "drag") await armDrag(f); else await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75)]);
+  if (reason === "move") await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 60, 75)]);
+  if (reason === "multitouch") {
+    await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75), finger(1, 100, 75)], [finger(1, 100, 75)]);
+    await f.touch(TouchEventType.TOUCHES_UP, [finger(0, 50, 75), finger(1, 100, 75)], [finger(1, 100, 75)], 1);
+  }
+  if (reason === "cancel") await f.state("pan", State.CANCELLED, State.ACTIVE);
+  if (reason === "release") await f.touch(TouchEventType.TOUCHES_UP, [finger(0, 50, 75)], undefined, 0);
+  if (reason === "invalidate") await act(async () => f.invalidate());
+  if (reason === "background") await act(async () => f.emit(null));
+  if (reason === "fullscreen") await fireEvent.press(f.view.getByText("全画面"));
+  if (reason === "close") await fireEvent.press(f.view.getByText("閉じる"));
+  // Exercise a delayed native callback as well as recognizer cancellation.
+  if (["fullscreen", "close"].includes(reason)) {
+    await act(async () => oldStart({ x: 50, y: 75 } as Parameters<typeof oldStart>[0]));
+  } else await f.state("longPress", State.ACTIVE, State.BEGAN, reason === "outside" ? 300 : 50, 75);
+  expect(f.controller.input.mock.calls.filter(([, input]) => input.type === "contextmenu")).toEqual([]);
+  await f.view.unmount();
+});
+
+test("long press never enables desktop-only right click for a page card", async () => {
+  const f = await touchFixture(); expect(f.longPress().config.enabled).toBe(false);
+  await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75)]);
+  await f.state("longPress", State.ACTIVE, State.BEGAN);
+  expect(f.controller.input).not.toHaveBeenCalled(); await f.view.unmount();
 });

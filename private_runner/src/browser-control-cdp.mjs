@@ -325,7 +325,7 @@ export async function prepareBrowserControl(target, { signal, timeoutMs = 5000, 
       },
       async input(input, frameId) {
         const drawnViewport = displayedFrames.get(frameId);
-        if (!active || !validBrowserControlInput(input)) throw fail();
+        if (!active || !validBrowserControlInput(input) || input.type === "contextmenu") throw fail();
         if (navigating || !drawnViewport) throw Object.assign(fail(), { code: "stale_frame" });
         if (input.focusRevision !== undefined && (!keyboardFocus?.editable || keyboardFocus.focusRevision !== input.focusRevision)) throw Object.assign(fail(), { code: "stale_frame" });
         if (input.type === "text") { await call("Input.insertText", { text: input.text }); return; }

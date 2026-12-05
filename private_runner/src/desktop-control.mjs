@@ -10,7 +10,7 @@ import { validBrowserControlInput } from "./remote-control-input.mjs";
 
 const execFileAsync = promisify(execFile);
 const failure = (code = "desktop_control_unavailable") => Object.assign(new Error(code), { code });
-export const desktopFailures = new Set(["desktop_app_not_installed", "desktop_app_invalid", "desktop_permission_required", "desktop_control_unavailable"]);
+export const desktopFailures = new Set(["desktop_app_not_installed", "desktop_app_invalid", "desktop_app_update_required", "desktop_display_unavailable", "desktop_permission_required", "desktop_control_unavailable"]);
 const nativeErrors = new Set([...desktopFailures, "stale_frame", "stale_focus"]);
 
 export function validateDesktopControlTarget(value) {
@@ -132,7 +132,8 @@ export async function prepareDesktopControl(target, { signal, onFrame, onViewInv
   signal?.addEventListener("abort", abort, { once: true });
   try {
     if (signal?.aborted) { close(); throw failure(); }
-    await call("authenticate", { token });
+    const authenticated = await call("authenticate", { token });
+    if (authenticated.protocolVersion !== 2) throw failure("desktop_app_update_required");
     return {
       close,
       async start() { active = true; try { await call("start"); } catch (error) { close(); throw error; } },
