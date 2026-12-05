@@ -16,8 +16,8 @@ function fixture(t, options = {}) {
   appControl.handleMessage(ws, { channel: "control", op: "app.control.register", payload: { version: 1, clientInstanceId: "phone" } }, auth);
   const connectionGeneration = sent.at(-1).payload.connectionGeneration;
   const session = { kind: "session", sessionRef: { backendId, nativeSessionId: initialSessionId }, cwd: "/repo" };
-  const snapshot = ({ surfaceId = "panel", chatTarget = session } = {}) => appControl.handleMessage(ws, {
-    channel: "control", op: "app.control.update", payload: { connectionGeneration, foreground: true,
+  const snapshot = ({ surfaceId = "panel", chatTarget = session, computerVisible, foreground = true } = {}) => appControl.handleMessage(ws, {
+    channel: "control", op: "app.control.update", payload: { connectionGeneration, foreground, ...(computerVisible === undefined ? {} : { computerVisible }),
       surfaces: surfaceId ? [{ surfaceId, generation: 1, target: session, desired: "stopped", observed: "stopped" }] : [],
       chats: [{ chatId: "conversation", generation: 1, target: chatTarget }],
   } });
@@ -436,8 +436,8 @@ test("desktop cards explicitly identify their broader scope and reserve the Mac 
   await f.service.request("owner", f.body);
   const card = f.sent.find((m) => m.op === "browser.control.request").payload;
   assert.equal(card.scope, "desktop"); assert.equal(card.origin, "Mac全体"); assert.equal(f.prepared(), 0);
-  await assert.rejects(f.service.request("owner", { ...f.body, requestId: randomUUID(), target }), { code: "capacity_exceeded" });
-  await assert.rejects(f.service.request("owner", { ...f.body, requestId: randomUUID() }), { code: "capacity_exceeded" });
+  await assert.rejects(f.service.request("owner", { ...f.body, requestId: randomUUID(), target }), { code: "desktop_control_busy" });
+  await assert.rejects(f.service.request("owner", { ...f.body, requestId: randomUUID() }), { code: "desktop_control_busy" });
   assert.equal((await f.command("start")).status, "active");
   assert.equal((await f.command("start", {}, {}, { ...f.auth, sessionId: "other-phone" })).status, "request_unavailable");
   assert.equal((await f.command("pause")).status, "pending"); assert.equal(f.counts().closed, 1);
@@ -445,11 +445,11 @@ test("desktop cards explicitly identify their broader scope and reserve the Mac 
 
 test("page reservations also prevent desktop takeover and desktop replacement remains conversation-bound", async (t) => {
   const f = fixture(t); await f.service.request("owner", f.body);
-  await assert.rejects(f.service.request("owner", { ...f.body, requestId: randomUUID(), target: { kind: "desktop", label: "Mac" }, replace: true }), { code: "capacity_exceeded" });
+  await assert.rejects(f.service.request("owner", { ...f.body, requestId: randomUUID(), target: { kind: "desktop", label: "Mac" }, replace: true }), { code: "desktop_control_busy" });
   await f.command("cancel");
   const body = { ...f.body, requestId: randomUUID(), target: { kind: "desktop", label: "Mac" } }; await f.service.request("owner", body);
   const context = newContext(f, { ...f.auth, sessionId: "other-device" });
-  await assert.rejects(f.service.request("owner", { ...body, context, requestId: randomUUID(), replace: true }), { code: "request_unavailable" });
+  await assert.rejects(f.service.request("owner", { ...body, context, requestId: randomUUID(), replace: true }), { code: "desktop_control_busy" });
   assert.equal(f.service.getResult("owner", body.requestId).status, "pending");
 });
 
@@ -486,4 +486,217 @@ test("context-menu input is bounded and desktop-only without consuming rejected 
   assert.equal((await desktop.command("input", { frameId: 1, sequence: 1, input: { type: "contextmenu", x: -1, y: 0.5 } })).status, "invalid_command");
   assert.equal((await desktop.command("input", { frameId: 1, sequence: 1, input: { type: "contextmenu", x: 0.5, y: 0.5 } })).status, "active");
   assert.deepEqual(desktop.inputs, [{ type: "contextmenu", x: 0.5, y: 0.5 }]);
+});
+
+const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
+async function computerRequest(f, requestId = randomUUID(), socket = f.ws, auth = f.auth) {
+  const correlation = randomUUID();
+  f.service.handleMessage(socket, { channel: "control", op: "browser.control.desktop.request", requestId: correlation, payload: { requestId } }, auth);
+  for (let n = 0; n < 30; n++) { await tick(); const reply = f.sent.find((m) => m.requestId === correlation); if (reply) return reply.payload; }
+  return null;
+}
+
+test("Computer requests need only an authenticated visible Computer screen, never an AI context", async (t) => {
+  const f = fixture(t); f.snapshot({ computerVisible: true, surfaceId: "" }); f.control.finish();
+  const card = await computerRequest(f);
+  assert.deepEqual(card.target, { kind: "computer" }); assert.equal(card.scope, "desktop"); assert.equal(f.prepared(), 0);
+  assert.equal((await f.command("start", { requestId: card.requestId })).status, "active");
+  assert.equal((await f.command("pause", { requestId: card.requestId })).status, "pending");
+  assert.equal((await f.command("cancel", { requestId: card.requestId })).status, "cancelled");
+  assert.throws(() => f.service.cancel("owner", { requestId: card.requestId, context: f.body.context }));
+});
+
+test("Computer metadata never takes over a live card; explicit Open stops owned cards and rejects old control IDs", async (t) => {
+  const f = fixture(t); await f.service.request("owner", f.body); await f.command("start");
+  f.snapshot({ computerVisible: true }); const card = await computerRequest(f);
+  assert.equal(f.service.getResult("owner", f.body.requestId).status, "active"); assert.equal(f.counts().closed, 0);
+  assert.equal((await f.command("start", { requestId: card.requestId })).status, "active");
+  assert.equal(f.service.getResult("owner", f.body.requestId).status, "cancelled"); assert.equal(f.counts().closed, 1);
+  assert.equal((await f.command("input", { sequence: 1, frameId: 1, input: { type: "key", key: "Tab" } })).status, "request_unavailable");
+  f.snapshot({ computerVisible: false }); f.service.refreshConnection(f.ws);
+  assert.equal(f.service.getResult("owner", card.requestId).status, "cancelled");
+});
+
+test("foreign device reservations reject Computer metadata without touching the live owner", async (t) => {
+  const f = fixture(t); await f.service.request("owner", f.body); await f.command("start");
+  const foreign = {}, auth = { ...f.auth, sessionId: "other-phone" };
+  f.appControl.handleMessage(foreign, { channel: "control", op: "app.control.register", payload: { version: 1, clientInstanceId: "other-phone" } }, auth);
+  const generation = f.sent.at(-1).payload.connectionGeneration;
+  f.appControl.handleMessage(foreign, { channel: "control", op: "app.control.update", payload: { connectionGeneration: generation, foreground: true, computerVisible: true, surfaces: [], chats: [] } }, auth);
+  assert.equal((await computerRequest(f, randomUUID(), foreign, auth)).failureCode, "desktop_control_busy");
+  assert.equal(f.service.getResult("owner", f.body.requestId).status, "active"); assert.equal(f.counts().closed, 0);
+});
+
+test("Computer waits for confirmed stop; a newer Open shares the barrier and cancels the waiting intent", async (t) => {
+  const stop = deferred(); let prepared = 0, closed = 0;
+  const prepare = async () => { const index = ++prepared; return { start: async () => {}, close: () => { closed++; return index === 1 ? stop.promise : undefined; } }; };
+  const f = fixture(t, { prepare, prepareDesktop: prepare }); await f.service.request("owner", f.body); await f.command("start");
+  f.snapshot({ computerVisible: true }); const first = await computerRequest(f);
+  await f.command("start", { requestId: first.requestId }); assert.equal(prepared, 1);
+  const second = await computerRequest(f); await f.command("start", { requestId: second.requestId }); assert.equal(prepared, 1);
+  stop.resolve(); for (let n = 0; n < 10; n++) await tick();
+  assert.equal(prepared, 2); assert.equal(closed, 1);
+  assert.equal(f.service.getResult("owner", first.requestId).status, "cancelled"); assert.equal(f.service.getResult("owner", second.requestId).status, "active");
+});
+
+test("Computer handoff waits for an aborted prepare's late handle and never starts that old capture", async (t) => {
+  const preparing = deferred(), stop = deferred(); let calls = 0, oldStarts = 0;
+  const f = fixture(t, { prepare: async () => { calls++; return preparing.promise; }, prepareDesktop: async () => { calls++; return { start: async () => {}, close() {} }; } });
+  await f.service.request("owner", f.body); await f.command("start");
+  f.snapshot({ computerVisible: true }); const card = await computerRequest(f); await f.command("start", { requestId: card.requestId });
+  assert.equal(calls, 1); preparing.resolve({ start: async () => { oldStarts++; }, close: () => stop.promise });
+  await tick(); assert.equal(calls, 1); stop.resolve(); for (let n = 0; n < 10; n++) await tick();
+  assert.equal(calls, 2); assert.equal(oldStarts, 0); assert.equal(f.service.getResult("owner", card.requestId).status, "active");
+});
+
+test("failed stop and route loss during handoff cannot start a new capture", async (t) => {
+  for (const fail of [true, false]) {
+    const stop = deferred(); let starts = 0;
+    const f = fixture(t, { prepare: async () => ({ start: async () => {}, close: () => stop.promise }), prepareDesktop: async () => { starts++; return { start: async () => {}, close() {} }; } });
+    await f.service.request("owner", f.body); await f.command("start"); f.snapshot({ computerVisible: true });
+    const card = await computerRequest(f); await f.command("start", { requestId: card.requestId });
+    if (fail) stop.reject(new Error("private error")); else { f.snapshot({ computerVisible: false }); f.service.refreshConnection(f.ws); stop.resolve(); }
+    for (let n = 0; n < 10; n++) await tick();
+    assert.equal(starts, 0); assert.equal(f.service.getResult("owner", card.requestId).status, fail ? "failed" : "cancelled");
+  }
+});
+
+test("revocation and foreground loss discard already queued input at execution time", async (t) => {
+  for (const revoke of [true, false]) {
+    let active = true; const input = deferred(), applied = [];
+    const f = fixture(t, { isSessionActive: () => active, prepare: async () => ({ start: async () => {}, close() {}, input: async (value) => { applied.push(value); if (applied.length === 1) await input.promise; } }) });
+    await f.service.request("owner", f.body); await f.command("start");
+    await f.command("input", { sequence: 1, frameId: 1, input: { type: "key", key: "Enter" } });
+    await f.command("input", { sequence: 2, frameId: 1, input: { type: "key", key: "Tab" } });
+    if (revoke) active = false; else f.snapshot({ foreground: false });
+    input.resolve(); for (let n = 0; n < 10; n++) await tick();
+    assert.equal(applied.length, 1); assert.equal(f.service.getResult("owner", f.body.requestId).status, revoke ? "expired" : "pending");
+  }
+});
+
+test("independent pages prepare concurrently and a normal page Open cannot steal Computer", async (t) => {
+  const gate = deferred(); let prepared = 0;
+  const f = fixture(t, { prepare: async () => { prepared++; await gate.promise; return { start: async () => {}, close() {} }; } });
+  await f.service.request("owner", f.body); const second = { ...f.body, requestId: randomUUID(), target: { ...target, cdpUrl: target.cdpUrl + "2" } }; await f.service.request("owner", second);
+  await f.command("start"); await f.command("start", { requestId: second.requestId }); assert.equal(prepared, 2);
+  gate.resolve(); for (let n = 0; n < 10; n++) await tick();
+  assert.equal(f.service.getResult("owner", f.body.requestId).status, "active"); assert.equal(f.service.getResult("owner", second.requestId).status, "active");
+  f.snapshot({ computerVisible: true }); const card = await computerRequest(f); await f.command("start", { requestId: card.requestId });
+  assert.equal((await f.command("start")).status, "request_unavailable"); assert.equal(f.service.getResult("owner", card.requestId).status, "active");
+});
+
+test("unused and disconnected Computer cards do not reserve capacity; repeated metadata stays bounded", async (t) => {
+  const f = fixture(t); f.snapshot({ computerVisible: true });
+  for (let n = 0; n < 140; n++) assert.equal((await computerRequest(f)).status, "pending");
+  assert.equal((await f.service.request("owner", f.body)).status, "pending");
+  const card = await computerRequest(f); await f.command("start", { requestId: card.requestId }); f.service.disconnect(f.ws);
+  assert.equal(f.service.getResult("owner", card.requestId).status, "pending");
+  assert.equal((await f.service.request("owner", { ...f.body, requestId: randomUUID() })).status, "pending");
+});
+
+test("foreign reservations appearing after metadata creation reject Open without cancelling them", async (t) => {
+  const f = fixture(t); f.snapshot({ computerVisible: true }); const card = await computerRequest(f);
+  const foreign = newContext(f, { ...f.auth, sessionId: "other-phone" });
+  const request = { ...f.body, requestId: randomUUID(), context: foreign };
+  await f.service.request("owner", request);
+  const result = await f.command("start", { requestId: card.requestId });
+  assert.equal(result.failureCode, "desktop_control_busy"); assert.equal(f.service.getResult("owner", request.requestId).status, "pending"); assert.equal(f.prepared(), 0);
+});
+
+test("handoff preserves uncertainty, discards the old queued key and does not warn for settled input", async (t) => {
+  for (const inflight of [false, true]) {
+    const pending = deferred(), applied = [];
+    const f = fixture(t, { prepare: async () => ({ start: async () => {}, close() {}, input: async (value) => { applied.push(value); if (inflight) await pending.promise; } }) });
+    await f.service.request("owner", f.body); await f.command("start");
+    await f.command("input", { sequence: 1, frameId: 1, input: { type: "key", key: "Enter" } });
+    if (inflight) await f.command("input", { sequence: 2, frameId: 1, input: { type: "key", key: "Tab" } });
+    f.snapshot({ computerVisible: true }); const card = await computerRequest(f); const result = await f.command("start", { requestId: card.requestId });
+    assert.equal(result.inputStatusUnknown === true, inflight);
+    pending.resolve(); for (let n = 0; n < 10; n++) await tick(); assert.equal(applied.length, 1);
+  }
+});
+
+test("a failed stop blocks page recovery until a fresh explicit Computer authenticate succeeds", async (t) => {
+  let prepares = 0;
+  const f = fixture(t, { prepare: async () => { prepares++; return { start: async () => {}, close: () => Promise.reject(new Error("stop failed")) }; } });
+  await f.service.request("owner", f.body); await f.command("start"); f.snapshot({ computerVisible: true });
+  const first = await computerRequest(f); assert.equal((await f.command("start", { requestId: first.requestId })).status, "failed");
+  const page = { ...f.body, requestId: randomUUID() }; await f.service.request("owner", page);
+  assert.equal((await f.command("start", { requestId: page.requestId })).status, "failed"); assert.equal(prepares, 1);
+  const second = await computerRequest(f); assert.equal((await f.command("start", { requestId: second.requestId })).status, "active");
+});
+
+test("an outdated native prepare failure does not latch the Runner after the Mac app is updated", async (t) => {
+  let installed = false;
+  const f = fixture(t, { prepareDesktop: async () => { if (!installed) throw Object.assign(new Error("update"), { code: "desktop_app_update_required", stopUnconfirmed: true }); return { start: async () => {}, close() {} }; } });
+  f.snapshot({ computerVisible: true }); const first = await computerRequest(f);
+  assert.equal((await f.command("start", { requestId: first.requestId })).failureCode, "desktop_app_update_required");
+  installed = true; const second = await computerRequest(f); assert.equal((await f.command("start", { requestId: second.requestId })).status, "active");
+});
+
+test("an older Computer Open waiting for presence cannot supersede a newer Open of the same card", async (t) => {
+  const ready = new Set(), appControl = { browserConnectionReady: (ws) => ready.has(ws) };
+  const f = fixture(t, { appControl }); ready.add(f.ws); const card = await computerRequest(f); ready.delete(f.ws);
+  await f.command("start", { requestId: card.requestId }); const newer = {}; ready.add(newer);
+  assert.equal((await f.command("start", { requestId: card.requestId, controlId: randomUUID() }, newer)).status, "active");
+  ready.add(f.ws); await new Promise((resolve) => setTimeout(resolve, 35));
+  assert.equal(f.prepared(), 1); assert.equal(f.counts().closed, 0);
+});
+
+test("a fresh Computer request preserves disconnected pending uncertainty and never replays the old queue", async (t) => {
+  const input = deferred(), applied = [];
+  const f = fixture(t, { prepareDesktop: async () => ({ start: async () => {}, close() {}, input: async (value) => { applied.push(value); await input.promise; } }) });
+  f.snapshot({ computerVisible: true }); const first = await computerRequest(f); await f.command("start", { requestId: first.requestId });
+  await f.command("input", { requestId: first.requestId, sequence: 1, frameId: 1, input: { type: "key", key: "Enter" } });
+  await f.command("input", { requestId: first.requestId, sequence: 2, frameId: 1, input: { type: "key", key: "Tab" } });
+  f.service.disconnect(f.ws);
+  assert.equal(f.service.getResult("owner", first.requestId).inputStatusUnknown, true);
+  const second = await computerRequest(f); assert.equal(second.inputStatusUnknown, true);
+  assert.equal((await f.command("start", { requestId: second.requestId, controlId: randomUUID() })).inputStatusUnknown, true);
+  input.resolve(); for (let n = 0; n < 10; n++) await tick(); assert.deepEqual(applied, [{ type: "key", key: "Enter" }]);
+});
+
+test("Computer pause can recover its viewer, but automatic recovery never takes over a newer page", async (t) => {
+  const f = fixture(t); f.snapshot({ computerVisible: true }); const card = await computerRequest(f);
+  await f.command("start", { requestId: card.requestId });
+  assert.equal((await f.command("pause", { requestId: card.requestId })).status, "pending");
+  assert.equal((await f.command("start", { requestId: card.requestId, controlId: randomUUID() })).status, "active");
+  f.service.disconnect(f.ws);
+  await f.service.request("owner", f.body); assert.equal((await f.command("start")).status, "active");
+  const recovery = await f.command("start", { requestId: card.requestId, controlId: randomUUID() });
+  assert.equal(recovery.failureCode, "desktop_control_busy"); assert.equal(f.service.getResult("owner", f.body.requestId).status, "active");
+  const fresh = await computerRequest(f); assert.equal((await f.command("start", { requestId: fresh.requestId })).status, "active");
+  assert.equal(f.service.getResult("owner", f.body.requestId).status, "cancelled");
+});
+
+test("Computer takeover permission is consumed before its first prepare completes", async (t) => {
+  const preparing = deferred(); let starts = 0, closes = 0;
+  const f = fixture(t, { prepareDesktop: async () => preparing.promise }); f.snapshot({ computerVisible: true });
+  const card = await computerRequest(f); await f.command("start", { requestId: card.requestId }); f.service.disconnect(f.ws);
+  await f.service.request("owner", f.body); await f.command("start");
+  assert.equal((await f.command("start", { requestId: card.requestId, controlId: randomUUID() })).failureCode, "desktop_control_busy");
+  preparing.resolve({ start: async () => { starts++; }, close() { closes++; } }); for (let n = 0; n < 10; n++) await tick();
+  assert.equal(starts, 0); assert.equal(closes, 1); assert.equal(f.service.getResult("owner", f.body.requestId).status, "active");
+});
+
+
+test("HTTP reports an active Computer reservation without exposing its owner or closing it", async (t) => {
+  const f = fixture(t); f.snapshot({ computerVisible: true });
+  const card = await computerRequest(f); await f.command("start", { requestId: card.requestId });
+  const replies = [];
+  const handler = createBrowserControlHttp({ service: f.service, readJsonBody: async () => ({ ...f.body, target: { kind: "desktop", label: "Mac" } }), json: (_res, status, payload) => replies.push({ status, payload }) });
+  await handler({ method: "POST", [RUNNER_AUTHENTICATION]: { local: true, ownerSubjectId: "owner" } }, {}, "/browser-control/requests");
+  assert.deepEqual(replies, [{ status: 400, payload: { status: "desktop_control_busy" } }]);
+  assert.equal(f.service.getResult("owner", card.requestId).status, "active");
+  assert.equal(f.service.getResult("owner", f.body.requestId).status, "not_found");
+  assert.equal(f.counts().closed, 0);
+});
+
+test("HTTP distinguishes expired contexts and capacity without forwarding raw failures", async () => {
+  for (const [code, expected] of [["context_expired", "context_expired"], ["capacity_exceeded", "capacity_exceeded"], ["PRIVATE_ERROR", "browser_control_unavailable"]]) {
+    const replies = [];
+    const handler = createBrowserControlHttp({ service: { request: async () => { throw Object.assign(new Error("PRIVATE_CONTENT"), { code }); } }, readJsonBody: async () => ({}), json: (_res, status, payload) => replies.push({ status, payload }) });
+    await handler({ method: "POST", [RUNNER_AUTHENTICATION]: { local: true, ownerSubjectId: "owner" } }, {}, "/browser-control/requests");
+    assert.deepEqual(replies, [{ status: 400, payload: { status: expected } }]);
+  }
 });

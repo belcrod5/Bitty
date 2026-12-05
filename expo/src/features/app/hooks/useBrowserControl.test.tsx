@@ -26,6 +26,122 @@ const emit = (op: string, payload: unknown) => {
 beforeEach(() => { AppState.currentState = "active"; connected = true; generation = 1; optionsGeneration = 1; handlers.clear(); listeners.clear(); send.mockClear(); request.mockClear(); jest.spyOn(AppState, "addEventListener").mockImplementation(() => ({ remove: jest.fn() })); });
 afterEach(() => { AppState.currentState = original; jest.restoreAllMocks(); });
 
+test("Computer creates desktop metadata without chat context or starting capture, and departure cancels its viewer", async () => {
+  const view = await renderHook(() => useBrowserControl(manager));
+  request.mockImplementationOnce(async (message) => ({ channel: "control", op: "browser.control.desktop.request.result", payload: {
+    ...card(message.payload.requestId), target: { kind: "computer" }, scope: "desktop", origin: "Mac全体",
+  } }));
+  let id = "";
+  await act(async () => { id = await view.result.current.requestDesktop(); });
+  expect(request).toHaveBeenCalledWith({ channel: "control", op: "browser.control.desktop.request", payload: { requestId: id } }, { timeoutMs: 10_000 });
+  expect(request.mock.calls.some(([message]) => message.payload.action === "start")).toBe(false);
+  expect(view.result.current.requests[0]).toMatchObject({ target: { kind: "computer" }, scope: "desktop", status: "pending" });
+  const frames = jest.fn();
+  const stop = view.result.current.watch(id, frames);
+  await act(async () => view.result.current.command(id, "start"));
+  await act(async () => emit("frame", { requestId: id, frameId: 1, data: "private pixels", width: 800, height: 600 }));
+  expect(frames).toHaveBeenCalledWith(expect.objectContaining({ data: "private pixels" }));
+  await act(async () => stop?.());
+  expect(view.result.current.requests[0].status).toBe("cancelled");
+  expect(send).toHaveBeenCalledWith({ channel: "control", op: "browser.control.command", payload: { requestId: id, action: "cancel" } });
+  expect(frames).toHaveBeenLastCalledWith(null);
+  await act(async () => emit("sync.result", { requests: [{ ...card(id), target: { kind: "computer" }, scope: "desktop" }] }));
+  expect(view.result.current.requests[0].status).toBe("cancelled");
+  expect(JSON.stringify(view.result.current.requests)).not.toContain("private");
+  await view.unmount();
+});
+
+test("Computer backgrounding cancels and clears typing without automatically reopening on foreground", async () => {
+  const view = await renderHook(() => useBrowserControl(manager));
+  await act(async () => emit("request", { ...card(), target: { kind: "computer" }, scope: "desktop" }));
+  const frames = jest.fn(), focus = jest.fn();
+  view.result.current.watch("one", frames, focus);
+  await act(async () => view.result.current.command("one", "start"));
+  const change = jest.mocked(AppState.addEventListener).mock.calls.at(-1)![1];
+  await act(async () => { AppState.currentState = "background"; change("background"); });
+  expect(view.result.current.requests[0].status).toBe("cancelled");
+  expect(frames).toHaveBeenLastCalledWith(null); expect(focus).toHaveBeenLastCalledWith(null);
+  request.mockClear();
+  await act(async () => { AppState.currentState = "active"; change("active"); });
+  expect(request).not.toHaveBeenCalled();
+  await view.unmount();
+});
+
+test("a rejected Computer reservation stays metadata-only and never opens another card", async () => {
+  const view = await renderHook(() => useBrowserControl(manager));
+  request.mockImplementationOnce(async (message) => ({ channel: "control", op: "browser.control.desktop.request.result", payload: { requestId: message.payload.requestId, status: "capacity_exceeded" } }));
+  await act(async () => { await expect(view.result.current.requestDesktop()).rejects.toThrow("desktop_request_unavailable"); });
+  expect(view.result.current.requests).toEqual([]);
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls.at(-1)?.[0].payload.action).toBe("cancel");
+  await view.unmount();
+});
+
+test.each([["desktop_control_busy", "desktop_control_busy"], ["PRIVATE_RAW_ERROR", "desktop_request_unavailable"]])("Computer metadata rejection preserves only the fixed %s code", async (failureCode, expected) => {
+  const view = await renderHook(() => useBrowserControl(manager));
+  request.mockImplementationOnce(async (message) => ({ channel: "control", op: "browser.control.desktop.request.result", payload: {
+    requestId: message.payload.requestId, status: "request_unavailable", failureCode, private: "PRIVATE_RAW_ERROR",
+  } }));
+  await act(async () => { await expect(view.result.current.requestDesktop()).rejects.toThrow(expected); });
+  expect(view.result.current.requests).toEqual([]);
+  expect(request.mock.calls.some(([message]) => message.payload.action === "start")).toBe(false);
+  await view.unmount();
+});
+
+test("a direct Open keeps its fixed busy failure without exposing server fields", async () => {
+  const view = await renderHook(() => useBrowserControl(manager));
+  await act(async () => emit("request", { ...card(), target: { kind: "computer" }, scope: "desktop" }));
+  view.result.current.watch("one", jest.fn());
+  request.mockImplementationOnce(async () => ({ channel: "control", op: "browser.control.command.result", payload: { status: "failed", failureCode: "desktop_control_busy", private: "PRIVATE_RAW_ERROR" } }));
+  await act(async () => view.result.current.command("one", "start"));
+  expect(view.result.current.requests[0]).toMatchObject({ status: "failed", failureCode: "desktop_control_busy" });
+  expect(JSON.stringify(view.result.current.requests)).not.toContain("PRIVATE");
+  await view.unmount();
+});
+
+test("a Computer reply after background and foreground cannot reuse the old Open intent", async () => {
+  const view = await renderHook(() => useBrowserControl(manager));
+  let reply: () => void = () => {};
+  request.mockImplementationOnce(async (message) => {
+    await new Promise<void>((resolve) => { reply = resolve; });
+    return { channel: "control", op: "browser.control.desktop.request.result", payload: {
+      ...card(message.payload.requestId), target: { kind: "computer" }, scope: "desktop", origin: "Mac全体",
+    } };
+  });
+  let pending: Promise<string>;
+  await act(async () => { pending = view.result.current.requestDesktop(); await Promise.resolve(); });
+  const change = jest.mocked(AppState.addEventListener).mock.calls.at(-1)![1];
+  await act(async () => { AppState.currentState = "background"; change("background"); AppState.currentState = "active"; change("active"); });
+  await act(async () => { reply(); await expect(pending!).rejects.toThrow("desktop_request_unavailable"); });
+  expect(view.result.current.requests).toEqual([]);
+  expect(request.mock.calls.some(([message]) => message.payload.action === "start")).toBe(false);
+  expect(send.mock.calls.at(-1)?.[0].payload.action).toBe("cancel");
+  await view.unmount();
+});
+
+test.each(["credentials", "newer"])("a late Computer reply cannot cross a %s intent", async (change) => {
+  const view = await renderHook(() => useBrowserControl(manager));
+  let reply: () => void = () => {};
+  const direct = (id: string) => ({ ...card(id), target: { kind: "computer" as const }, scope: "desktop" as const });
+  request.mockImplementationOnce(async (message) => {
+    await new Promise<void>((resolve) => { reply = resolve; });
+    return { channel: "control", op: "browser.control.desktop.request.result", payload: direct(message.payload.requestId) };
+  });
+  let old: Promise<string>;
+  await act(async () => { old = view.result.current.requestDesktop(); await Promise.resolve(); });
+  let latest: string | undefined;
+  if (change === "credentials") {
+    await act(async () => { optionsGeneration++; listeners.forEach((listener) => listener()); });
+  } else {
+    request.mockImplementationOnce(async (message) => ({ channel: "control", op: "browser.control.desktop.request.result", payload: direct(message.payload.requestId) }));
+    await act(async () => { latest = await view.result.current.requestDesktop(); });
+  }
+  await act(async () => { reply(); await expect(old!).rejects.toThrow("desktop_request_unavailable"); });
+  expect(view.result.current.requests.map((entry) => entry.requestId)).toEqual(latest ? [latest] : []);
+  expect(request.mock.calls.some(([message]) => message.payload.action === "start")).toBe(false);
+  await view.unmount();
+});
+
 test("desktop scope and fixed setup failures survive commands and sync without accepting arbitrary fields", async () => {
   const view = await renderHook(() => useBrowserControl(manager));
   await act(async () => emit("request", { ...card(), scope: "desktop", origin: "Mac全体", private: "PRIVATE" }));

@@ -57,6 +57,7 @@ export class VoiceControl {
   private connection = "";
   private socketGeneration = -1;
   private foreground = true;
+  private computerVisible = false;
   private intent = 0;
   private generation = 0;
   private releaseBarrier: Promise<void> = Promise.resolve();
@@ -86,6 +87,11 @@ export class VoiceControl {
     return pending;
   }
   configure(navigation: Navigation) { this.navigation = navigation; }
+  setComputerVisible(visible: boolean) {
+    if (this.computerVisible === visible) return;
+    this.computerVisible = visible;
+    this.publish(true);
+  }
   start() {
     if (this.stopSubscriptions.length) return () => undefined;
     const changed = () => {
@@ -253,7 +259,7 @@ export class VoiceControl {
     if (!this.connection) return;
     for (const e of this.entries.values()) this.refresh(e);
     for (const chat of this.chats.values()) this.refreshChat(chat);
-    const payload = { connectionGeneration: this.connection, foreground: this.foreground,
+    const payload = { connectionGeneration: this.connection, foreground: this.foreground, computerVisible: this.computerVisible,
       chats: Array.from(this.chats.values()).filter((chat) => chat.target).map((chat) => ({
         chatId: chat.surface.id, generation: chat.generation, target: chat.target,
       })),

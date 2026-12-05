@@ -55,6 +55,17 @@ const settle = async (ms = 0) => { await jest.advanceTimersByTimeAsync(ms); };
 beforeEach(() => { jest.useFakeTimers(); });
 afterEach(() => { jest.clearAllTimers(); jest.useRealTimers(); });
 
+test("Computer visibility publishes independently of chat and microphone targets", async () => {
+  const f = fixture();
+  await Promise.resolve();
+  f.source.unregister();
+  f.control.setComputerVisible(true);
+  expect(f.sent.filter((message) => message.op === "app.control.update").at(-1)?.payload).toMatchObject({ computerVisible: true, chats: [], surfaces: [] });
+  f.control.setComputerVisible(false);
+  expect(f.sent.filter((message) => message.op === "app.control.update").at(-1)?.payload).toMatchObject({ computerVisible: false });
+  f.stop();
+});
+
 test("typed chats need no microphone and first session materialization preserves the chat lease", async () => {
   const f = fixture(); await Promise.resolve();
   f.source.unregister();

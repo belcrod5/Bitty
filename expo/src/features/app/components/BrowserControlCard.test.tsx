@@ -17,7 +17,7 @@ jest.mock("expo-modules-core", () => ({
   requireNativeViewManager: () => { const React = require("react"); const { View } = require("react-native"); return (props: unknown) => React.createElement(View, props); },
 }));
 jest.mock("./MarkdownText", () => ({ MarkdownText: ({ content }: { content: string }) => { const { Text } = require("react-native"); return <Text>{content}</Text>; } }));
-jest.mock("@expo/vector-icons", () => ({ Ionicons: () => null }));
+jest.mock("@expo/vector-icons", () => ({ Ionicons: () => null, MaterialCommunityIcons: (props: unknown) => { const { Text } = require("react-native"); return <Text testID="toolbar-icon" {...props as { name: string; size: number }} />; } }));
 jest.mock("./AnswerLearningDetails", () => ({ AnswerLearningDetails: () => null }));
 jest.mock("./VoiceTurnTrace", () => ({ VoiceTurnTrace: () => null }));
 const card: BrowserControlRequest = { requestId: "one", origin: "https://example.com", label: "Control", createdAt: "2026-11-26T00:01:00Z", status: "pending", target: { kind: "orchestrator", orchestratorId: "main" } };
@@ -26,10 +26,26 @@ function fixture() {
   let listener: ((frame: BrowserControlFrame | null) => void) | undefined;
   let invalidate: (() => void) | undefined;
   let keyboard: ((focus: BrowserControlFocus | null) => void) | undefined;
-  const controller = { requests: [card], typingRequestId: null as string | null, command: jest.fn(async (_requestId: string, _action: string) => {}), input: jest.fn(async (_requestId: string, _input: BrowserControlInput, _frameId: number) => {}), ack: jest.fn(), failDisplay: jest.fn(), watch: jest.fn((_id: string, handler: (frame: BrowserControlFrame | null) => void, onFocus?: (focus: BrowserControlFocus | null) => void, onInvalidate?: () => void) => { listener = handler; keyboard = onFocus; invalidate = onInvalidate; return () => { handler(null); keyboard?.(null); }; }) };
+  const controller = { requests: [card], typingRequestId: null as string | null, requestDesktop: jest.fn(async () => "direct"), command: jest.fn(async (_requestId: string, _action: string) => {}), input: jest.fn(async (_requestId: string, _input: BrowserControlInput, _frameId: number) => {}), ack: jest.fn(), failDisplay: jest.fn(), watch: jest.fn((_id: string, handler: (frame: BrowserControlFrame | null) => void, onFocus?: (focus: BrowserControlFocus | null) => void, onInvalidate?: () => void) => { listener = handler; keyboard = onFocus; invalidate = onInvalidate; return () => { handler(null); keyboard?.(null); }; }) };
   return { controller, invalidate: () => invalidate?.(), emit: (next: BrowserControlFrame | null) => listener?.(next), emitFocus: (next: BrowserControlFocus | null) => keyboard?.(next) };
 }
 afterEach(() => jest.restoreAllMocks());
+test("Computer gesture can open its new viewer and active toolbar uses accessible icon targets", async () => {
+  const f = fixture();
+  const entry: BrowserControlRequest = { ...card, target: { kind: "computer" }, scope: "desktop", origin: "Mac全体" };
+  const view = await render(<BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={entry} initiallyOpened /></BrowserControlContext.Provider>);
+  expect(f.controller.command).toHaveBeenCalledWith("one", "start");
+  for (const label of ["文字入力", "全画面", "閉じる", "操作を完了"]) {
+    const button = view.getByRole("button", { name: label });
+    expect(StyleSheet.flatten(button.props.style)).toMatchObject({ width: 44, height: 44 });
+    expect(view.queryByText(label)).toBeNull();
+  }
+  const icons = view.getAllByTestId("toolbar-icon");
+  expect(icons.map((icon) => icon.props.name)).toEqual(["keyboard-outline", "fullscreen", "close", "check"]);
+  expect(icons.every((icon) => icon.props.size === 24)).toBe(true);
+  await view.unmount();
+});
+
 test("desktop scope is explicit and manual typing follows native focus generations", async () => {
   const f = fixture();
   const desktopCard: BrowserControlRequest = { ...card, scope: "desktop", origin: "Mac全体" };
@@ -46,7 +62,7 @@ test("desktop scope is explicit and manual typing follows native focus generatio
   expect(view.getByRole("button", { name: "文字入力" }).props.accessibilityState.disabled).toBe(true);
   await act(async () => f.emitFocus({ editable: true, multiline: false, kind: "text", focusRevision: "os-1" }));
   expect(view.queryByText("文字入力には、Mac上の入力欄を選んでください。")).toBeNull();
-  await fireEvent.press(view.getByText("文字入力"));
+  await fireEvent.press(view.getByLabelText("文字入力"));
   const keyboard = view.getByTestId("browser-control-keyboard"), localRevision = keyboard.props.focusRevision;
   expect(localRevision).toMatch(/^desktop:/);
   const oldInput = keyboard.props.onInput;
@@ -56,7 +72,7 @@ test("desktop scope is explicit and manual typing follows native focus generatio
   expect(view.getByTestId("browser-control-keyboard").props.focusRevision).toBeNull();
   await act(async () => oldInput({ nativeEvent: { text: "late private draft", focusRevision: localRevision } }));
   expect(f.controller.input).toHaveBeenCalledTimes(1);
-  await fireEvent.press(view.getByText("文字入力"));
+  await fireEvent.press(view.getByLabelText("文字入力"));
   const nextRevision = view.getByTestId("browser-control-keyboard").props.focusRevision;
   expect(nextRevision).not.toBe(localRevision);
   await fireEvent(view.getByTestId("browser-control-keyboard"), "input", { nativeEvent: { key: "Enter", focusRevision: nextRevision } });
@@ -66,7 +82,7 @@ test("desktop scope is explicit and manual typing follows native focus generatio
   await act(async () => oldInput({ nativeEvent: { text: "late private draft", focusRevision: nextRevision } }));
   expect(f.controller.input).toHaveBeenCalledTimes(2);
   expect(JSON.stringify(view.toJSON())).not.toContain("private");
-  await fireEvent.press(view.getByText("閉じる"));
+  await fireEvent.press(view.getByLabelText("閉じる"));
   expect(view.queryByLabelText("Macのメイン画面")).toBeNull();
   await view.unmount();
 });
@@ -76,6 +92,7 @@ test.each([
   ["desktop_app_update_required", "MacのBitty Desktop Controlを更新してください。"],
   ["desktop_display_unavailable", "Macの画面を利用できません。ロックを解除し、画面を点灯してから、もう一度操作を依頼してください。"],
   ["desktop_permission_required", "Macのシステム設定でBitty Desktop Controlの画面収録とアクセシビリティを許可してください。"],
+  ["desktop_control_busy", "別の接続で操作中です。現在の操作を終了してから接続してください。"],
 ] as const)("desktop setup failure %s shows a fixed instruction", async (failureCode, text) => {
   const f = fixture();
   const view = await render(<BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...card, scope: "desktop", status: "failed", failureCode }} /></BrowserControlContext.Provider>);
@@ -103,7 +120,7 @@ test("already displayed identical frames acknowledge new IDs without another nat
   await act(async () => { f.emit(null); f.emit({ ...frame, frameId: 4, width: 1600, height: 1200 }); });
   await act(async () => priorLoad()); expect(f.controller.ack).toHaveBeenCalledTimes(3);
   await fireEvent(view.getByLabelText("ブラウザの画面"), "load"); expect(f.controller.ack).toHaveBeenLastCalledWith("one", 4);
-  await fireEvent.press(view.getByText("閉じる")); await act(async () => priorLoad()); expect(f.controller.ack).toHaveBeenCalledTimes(4);
+  await fireEvent.press(view.getByLabelText("閉じる")); await act(async () => priorLoad()); expect(f.controller.ack).toHaveBeenCalledTimes(4);
   await view.unmount();
 });
 test("identical frames before the first native load are not acknowledged early", async () => {
@@ -126,7 +143,7 @@ test("opening is explicit and the native keyboard forwards committed input witho
   const keyboard = view.getByTestId("browser-control-keyboard"); expect(keyboard.props.focusRevision).toBe("focus-1");
   expect(keyboard.parent?.props.testID).toBe("browser-control-actions");
   expect(keyboard.props.accessibilityState).toEqual({ disabled: false });
-  expect(StyleSheet.flatten(keyboard.props.style)).toMatchObject({ width: 68, height: 34, paddingVertical: 8, paddingHorizontal: 6 });
+  expect(StyleSheet.flatten(keyboard.props.style)).toMatchObject({ width: 44, height: 44 });
   await act(async () => f.emitFocus({ editable: false, multiline: false, kind: "text", focusRevision: "blurred" }));
   expect(view.getByTestId("browser-control-keyboard").props.accessibilityState).toEqual({ disabled: true });
   expect(view.getByTestId("browser-control-keyboard").props.focusRevision).toBeNull();
@@ -202,7 +219,7 @@ const finger = (id: number, x: number, y: number): TouchData => ({ id, x, y, abs
 test("a desktop click discards the open keyboard draft before changing the OS focus", async () => {
   const f = await touchFixture({ ...card, scope: "desktop", origin: "Mac全体" });
   await act(async () => f.emitFocus({ editable: true, multiline: false, kind: "text", focusRevision: "os-1" }));
-  await fireEvent.press(f.view.getByText("文字入力"));
+  await fireEvent.press(f.view.getByLabelText("文字入力"));
   const keyboard = f.view.getByTestId("browser-control-keyboard");
   const oldInput = keyboard.props.onInput, revision = keyboard.props.focusRevision;
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75)]); await f.click();
@@ -486,7 +503,7 @@ test("fullscreen retains one controller, fences the old display, and maps the fi
   const oldLoad = f.view.getByLabelText("ブラウザの画面").props.onLoad;
   const oldError = f.view.getByLabelText("ブラウザの画面").props.onError;
   const oldInput = f.view.getByTestId("browser-control-keyboard").props.onInput;
-  await fireEvent.press(f.view.getByText("全画面"));
+  await fireEvent.press(f.view.getByLabelText("全画面"));
   expect(f.view.getByTestId("browser-control-fullscreen").props.presentationStyle).toBe("fullScreen");
   expect(f.view.getAllByLabelText("ブラウザの画面")).toHaveLength(1); expect(f.view.getAllByTestId("browser-control-keyboard")).toHaveLength(1);
   expect(f.controller.watch).toHaveBeenCalledTimes(1); expect(f.controller.command).toHaveBeenCalledTimes(1);
@@ -500,7 +517,7 @@ test("fullscreen retains one controller, fences the old display, and maps the fi
   expect(f.controller.input).not.toHaveBeenCalled();
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 100, 300)]); await f.click(true, 100, 300);
   expect(f.controller.input.mock.calls).toEqual([["one", { type: "down", x: 0.5, y: 0.5 }, 1], ["one", { type: "up", x: 0.5, y: 0.5 }, 1]]);
-  await fireEvent.press(f.view.getByText("インラインに戻す"));
+  await fireEvent.press(f.view.getByLabelText("インラインに戻す"));
   expect(f.view.queryByTestId("browser-control-fullscreen")).toBeNull(); expect(f.view.getAllByLabelText("ブラウザの画面")).toHaveLength(1);
   expect(f.controller.watch).toHaveBeenCalledTimes(1); expect(f.controller.command).toHaveBeenCalledTimes(1);
   expect(JSON.stringify(f.view.toJSON())).not.toContain("old private commit");
@@ -510,7 +527,7 @@ test("fullscreen retains one controller, fences the old display, and maps the fi
 test("fullscreen switch releases a held drag and suppresses stale input until its new image loads", async () => {
   const f = await touchFixture();
   await armDrag(f); await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 75, 75)]);
-  await fireEvent.press(f.view.getByText("全画面"));
+  await fireEvent.press(f.view.getByLabelText("全画面"));
   expect(f.controller.input.mock.calls.map((call) => call[1].type)).toEqual(["down", "move", "up"]);
   await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 100, 75)]); await f.click();
   expect(f.controller.input).toHaveBeenCalledTimes(3); await f.view.unmount();
@@ -551,7 +568,7 @@ test("focus changes and clearing discard delayed native input while keys use the
 test("finishing retains the view until queued input and the finish command settle", async () => {
   const f = await touchFixture(); let finish: (() => void) | undefined;
   f.controller.command.mockImplementation(async (_id: string, action: string) => { if (action === "finish") await new Promise<void>((resolve) => { finish = resolve; }); });
-  await fireEvent.press(f.view.getByText("操作を完了"));
+  await fireEvent.press(f.view.getByLabelText("操作を完了"));
   expect(f.view.getByLabelText("ブラウザの画面")).toBeTruthy();
   expect(f.controller.watch).toHaveBeenCalledTimes(1);
   await act(async () => finish?.());
@@ -592,7 +609,7 @@ test("the real hook drains private typing and finishes before the card releases 
   await fireEvent(view.getByLabelText("ブラウザの画面"), "load");
   await act(async () => emit("focus", { requestId: "one", controlId, editable: true, multiline: false, kind: "text", focusRevision: "field-1" }));
   await fireEvent(view.getByTestId("browser-control-keyboard"), "input", { nativeEvent: { text: "private queued text", focusRevision: "field-1" } });
-  await fireEvent.press(view.getByText("操作を完了"));
+  await fireEvent.press(view.getByLabelText("操作を完了"));
   expect(request.mock.calls.map(([message]) => message.payload.action)).toEqual(["start", "input"]);
   expect(view.getByLabelText("ブラウザの画面")).toBeTruthy();
   await act(async () => finishInput?.());
@@ -612,8 +629,8 @@ test("an old finish result cannot close a newly reopened browser view", async ()
   await act(async () => f.emit(frame)); await fireEvent(view.getByLabelText("ブラウザの画面"), "load");
   let finish: (() => void) | undefined;
   f.controller.command.mockImplementation(async (_id: string, action: string) => { if (action === "finish") await new Promise<void>((resolve) => { finish = resolve; }); });
-  await fireEvent.press(view.getByText("操作を完了"));
-  await fireEvent.press(view.getByText("閉じる")); await view.rerender(content("pending"));
+  await fireEvent.press(view.getByLabelText("操作を完了"));
+  await fireEvent.press(view.getByLabelText("閉じる")); await view.rerender(content("pending"));
   await fireEvent.press(view.getByText("ブラウザを開く")); await view.rerender(content("active"));
   await act(async () => f.emit({ ...frame, frameId: 2 })); await fireEvent(view.getByLabelText("ブラウザの画面"), "load");
   await act(async () => finish?.());
@@ -638,7 +655,7 @@ test("loading retains the last image without stale ACK/input; identical recovery
   await act(async () => oldLoad()); expect(f.controller.ack).toHaveBeenCalledTimes(2);
   await view.rerender(content({ ...card, status: "active" })); expect(view.queryByTestId("browser-control-loading")).toBeNull();
   expect(view.getByTestId("browser-control-cursor")).toBeTruthy();
-  await fireEvent.press(view.getByText("閉じる")); expect(view.queryByLabelText("ブラウザの画面")).toBeNull(); await view.unmount();
+  await fireEvent.press(view.getByLabelText("閉じる")); expect(view.queryByLabelText("ブラウザの画面")).toBeNull(); await view.unmount();
 });
 
 test("backgrounding during a pending recovery returns to an explicit Open instead of a stuck viewer", async () => {
@@ -698,8 +715,8 @@ test.each(["move", "multitouch", "drag", "cancel", "release", "outside", "invali
   if (reason === "release") await f.touch(TouchEventType.TOUCHES_UP, [finger(0, 50, 75)], undefined, 0);
   if (reason === "invalidate") await act(async () => f.invalidate());
   if (reason === "background") await act(async () => f.emit(null));
-  if (reason === "fullscreen") await fireEvent.press(f.view.getByText("全画面"));
-  if (reason === "close") await fireEvent.press(f.view.getByText("閉じる"));
+  if (reason === "fullscreen") await fireEvent.press(f.view.getByLabelText("全画面"));
+  if (reason === "close") await fireEvent.press(f.view.getByLabelText("閉じる"));
   // Exercise a delayed native callback as well as recognizer cancellation.
   if (["fullscreen", "close"].includes(reason)) {
     await act(async () => oldStart({ x: 50, y: 75 } as Parameters<typeof oldStart>[0]));

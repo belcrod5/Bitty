@@ -1,4 +1,5 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { MaterialCommunityIcons } from "@expo/vector-icons";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { ActivityIndicator, Image, Platform, SafeAreaView, StyleSheet, Text, TouchableOpacity, View, type ViewProps } from "react-native";
 import { requireNativeViewManager, requireOptionalNativeModule } from "expo-modules-core";
 import { Gesture, GestureDetector, GestureHandlerRootView, type TouchData } from "react-native-gesture-handler";
@@ -23,6 +24,7 @@ const desktopFailureText = {
   desktop_app_invalid: "MacのBitty Desktop Controlの署名を確認して、再インストールしてください。",
   desktop_permission_required: "Macのシステム設定でBitty Desktop Controlの画面収録とアクセシビリティを許可してください。",
   desktop_control_unavailable: "Macに接続できませんでした。Bitty Desktop Controlを確認してください。",
+  desktop_control_busy: "別の接続で操作中です。現在の操作を終了してから接続してください。",
 };
 
 type KeyboardInput = { focusRevision: string; text?: string; key?: "Backspace" | "Enter" };
@@ -45,11 +47,11 @@ function clampViewZoom(g: ReturnType<typeof browserViewGeometry>, scale: number,
 const NativeKeyboard = Platform.OS === "ios" && requireOptionalNativeModule("BittyBrowserKeyboard")
   ? requireNativeViewManager<ViewProps & { focusRevision: string | null; kind: string; foregroundColor: string; onInput: (event: { nativeEvent: KeyboardInput }) => void }>("BittyBrowserKeyboard") : null;
 
-export function BrowserControlCard({ request }: { request: BrowserControlRequest }) {
+export function BrowserControlCard({ request, initiallyOpened = false }: { request: BrowserControlRequest; initiallyOpened?: boolean }) {
   const controller = useContext(BrowserControlContext);
   const { theme } = useVisualTheme();
   const desktop = request.scope === "desktop";
-  const [opened, setOpened] = useState(false);
+  const [opened, setOpened] = useState(initiallyOpened);
   const [fullscreen, setFullscreen] = useState(false);
   const [frame, setFrame] = useState<BrowserControlFrame | null>(null);
   const [displayedId, setDisplayedId] = useState(0);
@@ -266,8 +268,9 @@ export function BrowserControlCard({ request }: { request: BrowserControlRequest
   }, [ready, desktop, request.requestId]);
   if (!controller) return null;
   const text = { color: theme.colors.textPrimary };
-  const button = (label: string, onPress: () => void, disabled = false) => <TouchableOpacity key={label} accessibilityRole="button" accessibilityLabel={label}
-    accessibilityState={{ disabled }} disabled={disabled} onPress={onPress} style={styles.button}><Text style={{ color: theme.colors.controlAccent, opacity: disabled ? 0.4 : 1 }}>{label}</Text></TouchableOpacity>;
+  const button = (label: string, onPress: () => void, disabled = false, icon?: ComponentProps<typeof MaterialCommunityIcons>["name"]) => <TouchableOpacity key={label} accessibilityRole="button" accessibilityLabel={label}
+    accessibilityState={{ disabled }} disabled={disabled} onPress={onPress} style={[styles.button, icon && styles.iconButton, disabled && { opacity: 0.4 }]}>
+    {icon ? <MaterialCommunityIcons name={icon} size={24} color={theme.colors.controlAccent} /> : <Text style={{ color: theme.colors.controlAccent }}>{label}</Text>}</TouchableOpacity>;
   const renderEpoch = imageEpoch.current;
   const imageLeft = fittedX + zoom.x, imageTop = fittedY + zoom.y;
   const body = <>
@@ -302,7 +305,7 @@ export function BrowserControlCard({ request }: { request: BrowserControlRequest
       {request.viewState && request.viewState !== "retry" && <View testID="browser-control-loading" pointerEvents="none" style={styles.loading}>
         <ActivityIndicator size="small" color={theme.colors.controlAccent} /><Text style={[text, { fontSize: 12 }]}>{request.viewState === "reconnecting" ? "再接続中…" : "読み込み中…"}</Text>
       </View>}
-      {request.viewState === "retry" && <View style={styles.loading}>{button("再接続", () => { void controller.command(request.requestId, "start"); })}</View>}
+      {request.viewState === "retry" && <View style={styles.loading}>{button("再接続", () => { void controller.command(request.requestId, "start"); }, false, "refresh")}</View>}
       {ready && <View testID="browser-control-cursor" pointerEvents="none" accessible={false}
         style={{ position: "absolute", left: imageLeft + cursor.x * fittedWidth * zoom.scale, top: imageTop + cursor.y * fittedHeight * zoom.scale }}>
         <Svg width={20} height={26} viewBox="0 0 20 26"><Path d="M1 1 L1 20 L6 16 L10 24 L14 22 L10 14 L17 14 Z" fill="white" stroke="black" strokeWidth={1.5} strokeLinejoin="round" /></Svg>
@@ -313,7 +316,7 @@ export function BrowserControlCard({ request }: { request: BrowserControlRequest
     <View testID="browser-control-actions" style={styles.actions}>
       {desktop && button(desktopKeyboardOpen ? "文字入力を閉じる" : "文字入力", () => {
         if (desktopKeyboardOpen) closeDesktopKeyboard(); else { keyboardGeneration.current++; setDesktopKeyboardOpen(true); }
-      }, !ready || !NativeKeyboard || !focus?.editable)}
+      }, !ready || !NativeKeyboard || !focus?.editable, "keyboard-outline")}
       {NativeKeyboard ? <NativeKeyboard testID="browser-control-keyboard" accessibilityLabel="ペースト" accessibilityRole="button"
         accessibilityState={{ disabled: !keyboardRevision }} foregroundColor={theme.colors.controlAccent}
         focusRevision={keyboardRevision} kind={focus?.kind || "text"}
@@ -324,12 +327,12 @@ export function BrowserControlCard({ request }: { request: BrowserControlRequest
             : !currentFocus.editable || input.focusRevision !== currentFocus.focusRevision)) return;
           if (typeof input.text === "string" && input.text.length > 0 && input.text.length <= 4096) send({ type: "text", text: input.text, focusRevision: currentFocus.focusRevision });
           else if (input.key === "Backspace" || input.key === "Enter") send({ type: "key", key: input.key, focusRevision: currentFocus.focusRevision });
-        }} style={[styles.button, styles.pasteButton]} /> : button("ペースト", () => {}, true)}
-      {button(fullscreen ? "インラインに戻す" : "全画面", () => switchFullscreen(!fullscreen))}
-      {button("閉じる", () => { cancelGesture(); clear(); setOpened(false); setFullscreen(false); })}
+        }} style={styles.iconButton} /> : button("ペースト", () => {}, true, "clipboard-outline")}
+      {button(fullscreen ? "インラインに戻す" : "全画面", () => switchFullscreen(!fullscreen), false, fullscreen ? "fullscreen-exit" : "fullscreen")}
+      {button("閉じる", () => { cancelGesture(); clear(); setOpened(false); setFullscreen(false); }, false, "close")}
       {button("操作を完了", () => { const epoch = imageEpoch.current; void controller.command(request.requestId, "finish").then(() => {
         if (imageEpoch.current === epoch) { clear(); setOpened(false); setFullscreen(false); }
-      }); })}
+      }); }, false, "check")}
     </View>
   </>;
   return <View testID={`browser-control-${request.requestId}`} style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.borderStrong }]}>
@@ -358,7 +361,7 @@ export function BrowserControlCard({ request }: { request: BrowserControlRequest
   </View>;
 }
 const styles = StyleSheet.create({ card: { padding: 16, gap: 12, borderRadius: 12, borderWidth: 1, marginVertical: 8 },
-  title: { fontSize: 15, fontWeight: "700" }, pasteButton: { width: 68, height: 34 },
+  title: { fontSize: 15, fontWeight: "700" }, iconButton: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   screen: { width: "100%", borderWidth: 1, justifyContent: "center", alignItems: "center", overflow: "hidden" },
   fullscreenRoot: { flex: 1 }, fullscreenBody: { flex: 1, padding: 12, gap: 12 }, fullscreenViewport: { flex: 1, minHeight: 0 },
   loading: { position: "absolute", right: 8, top: 8, flexDirection: "row", alignItems: "center", gap: 6, borderRadius: 8, padding: 6, backgroundColor: "rgba(128,128,128,0.85)" },

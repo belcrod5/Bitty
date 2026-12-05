@@ -18,7 +18,7 @@ function connection(respond = () => ({})) {
     queueMicrotask(() => {
       if (socket.destroyed) return;
       const result = respond(request);
-      if (result !== false) socket.emit("data", Buffer.from(JSON.stringify({ id: request.id, result: request.method === "authenticate" ? { protocolVersion: 2 } : {}, ...(request.sessionId ? { sessionId: request.sessionId } : {}), ...result }) + "\n"));
+      if (result !== false) socket.emit("data", Buffer.from(JSON.stringify({ id: request.id, result: request.method === "authenticate" ? { protocolVersion: 3 } : request.method === "stop" ? { stopped: true } : {}, ...(request.sessionId ? { sessionId: request.sessionId } : {}), ...result }) + "\n"));
       done?.();
     });
   };
@@ -49,7 +49,7 @@ test("private native connection authenticates before start and requires a render
   assert.equal(f.messages.at(-1).input.text, "日本語");
   assert.equal(focuses[0].kind, "password");
   assert.ok(f.messages.filter((m) => m.method !== "authenticate").every((m) => m.sessionId === f.messages[1].sessionId));
-  desktop.close();
+  await desktop.close();
   assert.equal(f.messages.at(-1).method, "stop");
   await assert.rejects(desktop.input({ type: "text", text: "must not replay" }, 1));
 });
@@ -107,8 +107,8 @@ test("endpoint credentials require owner-only directory, socket and regular toke
 
 
 test("legacy and incompatible native protocols are rejected before capture or input and close safely", async () => {
-  for (const result of [undefined, null, {}, { protocolVersion: 1 }, { protocolVersion: 3 }, { protocolVersion: "2" }]) {
-    const f = connection(() => ({ result })), frames = []; let losses = 0;
+  for (const result of [undefined, null, {}, { protocolVersion: 1 }, { protocolVersion: 2 }, { protocolVersion: 4 }, { protocolVersion: "3" }]) {
+    const f = connection((request) => request.method === "authenticate" ? { result } : {}), frames = []; let losses = 0;
     await assert.rejects(prepareDesktopControl(target, { connect: f.connect, onFrame: (frame) => frames.push(frame), onInvalidated: () => losses++ }),
       { code: "desktop_app_update_required", message: "desktop_app_update_required" });
     assert.deepEqual(f.messages.map((message) => message.method), ["authenticate", "stop"]);
@@ -123,4 +123,29 @@ test("a native display-unavailable start keeps its actionable error without star
   await assert.rejects(desktop.start(), { code: "desktop_display_unavailable" });
   assert.deepEqual(f.messages.map((message) => message.method), ["authenticate", "start", "stop"]);
   assert.equal(f.socket.destroyed, true); assert.equal(frames, 0); assert.equal(reconnects, 0);
+});
+
+test("close waits for the native ownership-release ACK, suppresses late frames and never replays input", async () => {
+  const f = connection((m) => m.method === "stop" ? false : {}), frames = [];
+  const desktop = await prepareDesktopControl(target, { connect: f.connect, onFrame: (frame) => frames.push(frame) }); await desktop.start();
+  let finished = false; const closing = desktop.close().then(() => { finished = true; });
+  await tick(); assert.equal(finished, false); assert.equal(f.socket.destroyed, false);
+  f.emit({ type: "frame", frameId: 1, width: 10, height: 10, data: "aW1hZ2U=" });
+  assert.equal(frames.length, 0); await assert.rejects(desktop.input({ type: "key", key: "Tab" }, 1));
+  const stop = f.messages.at(-1); f.emit({ id: stop.id, sessionId: stop.sessionId, result: { stopped: true } });
+  await closing; assert.equal(f.socket.destroyed, true); assert.equal(f.messages.filter((m) => m.method === "stop").length, 1);
+});
+
+test("missing, wrong-session and unconfirmed stop ACK fail closed instead of claiming handoff succeeded", async () => {
+  for (const response of [false, { result: {} }, { sessionId: "old-session", result: { stopped: true } }]) {
+    const f = connection((m) => m.method === "stop" ? response : {});
+    const desktop = await prepareDesktopControl(target, { connect: f.connect, timeoutMs: 5 });
+    await assert.rejects(desktop.close(), { stopUnconfirmed: true }); assert.equal(f.socket.destroyed, true);
+  }
+});
+
+test("cancellation during authenticate waits for cleanup and never starts the late authenticated lease", async () => {
+  const controller = new AbortController(), f = connection((m) => m.method === "authenticate" ? false : {});
+  const opening = prepareDesktopControl(target, { connect: f.connect, signal: controller.signal }); await tick(); controller.abort();
+  await assert.rejects(opening); assert.deepEqual(f.messages.map((m) => m.method), ["authenticate", "stop"]); assert.equal(f.socket.destroyed, true);
 });

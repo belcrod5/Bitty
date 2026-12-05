@@ -11,17 +11,21 @@
 
 最初のコマンドは説明だけを表示します。`--apply`だけがビルド・署名・`~/Applications/Bitty Desktop Control.app`へのインストールを行います。Developer ID Applicationの有効な署名IDが一つだけある場合に限り自動選択します。それ以外は `--identity 'Apple Development: ...'` などで明示します。署名ID一覧は `security find-identity -v -p codesigning` で確認できます。ad hoc署名への代替はありません。秘密鍵や証明書をリポジトリに保存する必要はありません。
 
-インストールが成功しなければ、後続のRunner再起動やiOSビルドへ進まないでください。`--apply`は候補のビルド・署名・検証後に、固定配置の専用アプリだけを終了して更新します。通常終了しない場合は強制終了を試し、終了を確認できなければ更新せず元のアプリを残します。更新中はリモート操作が切断されるため、更新後に新しいカードを依頼してください。今回の版は1.1（build 6）です。配置済みアプリのbuildは次で確認できます。
+インストールが成功しなければ、後続のRunner再起動やiOSビルドへ進まないでください。`--apply`は候補のビルド・署名・検証後に、固定配置の専用アプリだけを終了して更新します。通常終了しない場合は強制終了を試し、終了を確認できなければ更新せず元のアプリを残します。更新中はリモート操作が切断されるため、更新後に新しいカードを依頼してください。今回の版は1.2（build 8）です。配置済みアプリのbuildは次で確認できます。
 
 ```sh
 /usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$HOME/Applications/Bitty Desktop Control.app/Contents/Info.plist"
 ```
 
-接続開始時にRunnerが固定のprotocolVersion 2を確認します。旧版や不一致なら画面取得・入力を開始せず、「MacのBitty Desktop Controlを更新してください」と表示します。
+接続開始時にRunnerが固定のprotocolVersion 3を確認します。旧版や不一致なら画面取得・入力を開始せず、「MacのBitty Desktop Controlを更新してください」と表示します。
 
 初めて端末の操作パネルを開いた際に、このアプリへ画面収録・アクセシビリティを許可してください。設定は「システム設定 → プライバシーとセキュリティ」にあります。許可後に再起動を求められた場合は、メニューバーの「Bitty操作 → 終了」を選び、新しい操作カードを依頼して開きます。更新時に事前の終了操作は不要です。
 
 アプリはRunnerがLaunch Services経由で起動します。実行ファイルをNodeの子プロセスとして直接起動しません。固定の配置先・Bundle ID・署名を維持して、worktreeの切り替えや更新による許可の取り直しを減らします。macOSによる再確認や署名の変更で再許可が必要になる場合はあります。
+
+## Computerからの接続
+
+左ナビのComputer画面から、会話やAIの依頼なしに接続できます。認証済みの同じ端末で明示的に接続を押した場合だけ、以前の会話・ブラウザ操作を終了してMacの操作を切り替えます。別端末の操作中は切り替えず、使用中と案内します。カードの同期や画面表示だけでは取得を開始しません。Computer画面を閉じる・背景へ移ると終了します。通信切断時は未送信入力を捨て、同じ操作画面が前景にある場合だけ接続を復旧します。画面離脱・背景化・閉じる後は、再び明示的に接続する必要があります。AI用HTTPからこの接続を作成・操作・取得することはできません。
 
 ## 動作とローカル通信
 
@@ -33,7 +37,7 @@ Unix socket `/private/tmp/bitty-desktop-<uid>/control.sock` と、起動ごと�
 
 同じMacログインユーザーはローカル資格ファイルを読めるため、任意の同ユーザーshellによる観察・操作を技術的に防ぐものではありません。
 
-NDJSON要求は `{id, method, ...}`。最初は `authenticate` とtoken、その後はすべてsessionIdを付けて `start`、`ack`（frameId）、`input`（frameId・input）、`stop` を送ります。認証成功の応答は `{id, result:{protocolVersion:2}}`。その他の応答は `{id, sessionId?, result:{}}` または `{id, sessionId?, error:{code}}`。イベントはsessionIdを伴う `frame`（frameId・JPEG base64・width・height）、`focus`（focus情報）、`invalidated`、`error`（code）です。画面や入力内容をログ・ファイル・AIへの応答へ保存しません。
+NDJSON要求は `{id, method, ...}`。最初は `authenticate` とtoken、その後はすべてsessionIdを付けて `start`、`ack`（frameId）、`input`（frameId・input）、`stop` を送ります。認証成功の応答は `{id, result:{protocolVersion:3}}`。stopの成功応答は `{id, sessionId, result:{stopped:true}}` で、取得・入力の無効化と認証済み接続の所有権解放を保証します。Runnerはこの応答と開始途中の旧接続の停止を待ってから、新しい接続を開始します。その他の応答は `{id, sessionId?, result:{}}` または `{id, sessionId?, error:{code}}`。イベントはsessionIdを伴う `frame`（frameId・JPEG base64・width・height）、`focus`（focus情報）、`invalidated`、`error`（code）です。画面や入力内容をログ・ファイル・AIへの応答へ保存しません。
 
 入力は端末が表示完了をACKしたフレームの座標に対応させます。ディスプレイ構成変更時には停止します。文字・キーは、フレームのAXフォーカス参照と現在の参照・世代が一致するときだけ受け付けます。AXから参照を取得できないアプリでは文字入力に対応しません。入力欄の値は読み取りません。AX通信の待ち時間はプロセス全体で0.1秒に制限します。入力先の確認がタイムアウトした場合は文字入力を無効にし、映像・マウス操作を続けます。上限を設定できなければ操作を開始しません。OSがsecure text fieldとして公開する欄は端末にもpassword種別を通知します。クリップボードは使わず、文字をUnicodeキーボードイベントとして送ります。アプリ側の入力処理による違いは実機検証が必要です。
 
@@ -53,3 +57,5 @@ macOS 13以降向けにネイティブアプリをコンパイルし、入力値
 
 
 診断にはmacOS標準のOSLogを使います。subsystemは `com.bitty.private-runner.desktop-control`、categoryは `lifecycle` です。初期化完了の `ready`、認証・取得開始・ストリーム異常などの固定stage、許可済み分類domain、数値codeだけを記録します。BittyControlのcodeは1:不正コマンド、2:古い画面、3:古い入力先、4:利用不可、5:使用中、6:権限不足、7:画面利用不可です。AX設定・ScreenCaptureKit等はOSの数値エラーを保持します。エラー説明、userInfo、任意domain、ファイルパス、資格情報、画面、入力、AXの値は記録しません。
+
+ブラウザの入力欄がAXツリーをまだ公開していない場合に備え、フォーカス中のアプリが変わったときだけ`AXEnhancedUserInterface`を要求し、システム全体の`AXFocusedUIElement`を読みます。Chromiumの有効化は非同期なので、その間は映像を継続してキーボードを無効に保ち、後続フレームでフォーカスを取得します。AXの待機上限、表示済みフレームとフォーカス世代の照合は維持します。非対応アプリへの要求は無視し、他の支援機能を無効にする操作はしません。実装根拠は[ChromiumのmacOSアプリ実装](https://github.com/chromium/chromium/blob/main/chrome/browser/chrome_browser_application_mac.mm)です。

@@ -240,3 +240,15 @@ test("profile settings reject unsafe or malformed files without overwriting them
   await assert.rejects(run("set-profile", "--name", "Work", "--profile-id", id), (error) => error.stderr.includes("browser_profile_config_invalid"));
   assert.equal(await fs.readFile(target, "utf8"), "{}");
 });
+
+
+test("request errors preserve only fixed actionable codes even before a card exists", async (t) => {
+  let status = "desktop_control_busy";
+  const run = await fixture(t, (_req, res) => { res.statusCode = 400; res.end(JSON.stringify({ status, message: "PRIVATE_ERROR", owner: "PRIVATE_OWNER" })); });
+  for (const code of ["desktop_control_busy", "capacity_exceeded", "context_expired", "request_unavailable", "session_unresolved"]) {
+    status = code;
+    await assert.rejects(run("request", "--desktop", "--context", "ctx_current", "--label", "Mac"), (error) => error.stderr.startsWith(code + ":") && !error.stderr.includes("PRIVATE"));
+  }
+  status = "PRIVATE_UNKNOWN_ERROR";
+  await assert.rejects(run("request", "--desktop", "--context", "ctx_current", "--label", "Mac"), (error) => error.stderr.startsWith("Browser control unavailable.") && !error.stderr.includes("PRIVATE"));
+});

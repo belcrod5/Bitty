@@ -1,5 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Alert, FlatList, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { setStringAsync } from "../clipboard";
 import { useAppSettings } from "../contexts/AppSettingsContext";
@@ -9,6 +9,8 @@ import { useComputerBrowser, type ComputerFileEntry } from "../hooks/useComputer
 import { RunnerMediaViewer } from "../components/RunnerMediaViewer";
 import { RunnerFileViewer } from "../components/RunnerFileViewer";
 import { WorkspaceTextFileEditor } from "../components/WorkspaceTextFileEditor";
+import { BrowserControlCard } from "../components/BrowserControlCard";
+import { BrowserControlContext } from "../contexts/BrowserControlContext";
 import {
   buildRunnerMediaItem, getRunnerFileOpenKind, openRunnerFile,
   type RunnerMediaFile, type RunnerFileViewerTarget, type RunnerFileTarget,
@@ -37,7 +39,8 @@ type OpenFile = {
 
 export function ComputerScreen() {
   const { runnerUrl, runnerToken } = useAppSettings();
-  const { openSkiaBoardScreen, openDrawer } = useAppShell();
+  const { openSkiaBoardScreen, openDrawer, drawerOpen } = useAppShell();
+  const remote = useContext(BrowserControlContext);
   const { showChatBottomToast } = useConversation();
   const { theme } = useVisualTheme();
   const styles = stylesByTheme[theme.id];
@@ -49,14 +52,46 @@ export function ComputerScreen() {
   const activeFile = openFile?.connection === connection ? openFile : null;
   const [showInfo, setShowInfo] = useState(false);
   const copySequence = useRef(0);
+  const remoteSequence = useRef(0);
+  const [remoteId, setRemoteId] = useState<string | null>(null);
+  const [remoteConnecting, setRemoteConnecting] = useState(false);
+  const [remoteError, setRemoteError] = useState("");
+  const remoteRequest = remote?.requests.find((entry) => entry.requestId === remoteId && entry.target.kind === "computer");
+  const remoteBusy = remoteConnecting || !!remoteRequest && ["pending", "starting", "active"].includes(remoteRequest.status);
   useEffect(() => {
     connectionRef.current = connection;
     setOpenFile(null);
+    setRemoteId(null); setRemoteConnecting(false); setRemoteError("");
     return () => {
       ++copySequence.current;
+      ++remoteSequence.current;
       if (connectionRef.current === connection) connectionRef.current = "";
     };
   }, [connection]);
+  useEffect(() => {
+    if (!drawerOpen) return;
+    ++remoteSequence.current; setRemoteId(null); setRemoteConnecting(false);
+  }, [drawerOpen]);
+
+  const connectRemote = async () => {
+    if (!remote || remoteBusy || drawerOpen) return;
+    const sequence = ++remoteSequence.current;
+    setRemoteConnecting(true); setRemoteError("");
+    try {
+      const requestId = await remote.requestDesktop();
+      if (sequence !== remoteSequence.current || connectionRef.current !== connection) {
+        void remote.command(requestId, "cancel"); return;
+      }
+      // Only this explicit gesture opens its new viewer; synchronized cards never auto-open.
+      setRemoteId(requestId);
+    } catch (error) {
+      if (sequence === remoteSequence.current) setRemoteError(error instanceof Error && error.message === "desktop_control_busy"
+        ? "別の接続で操作中です。現在の操作を終了してから接続してください。"
+        : "リモート接続を開始できませんでした。もう一度お試しください。");
+    } finally {
+      if (sequence === remoteSequence.current) setRemoteConnecting(false);
+    }
+  };
 
   const copyPath = async (path: string) => {
     const sequence = ++copySequence.current;
@@ -70,6 +105,7 @@ export function ComputerScreen() {
 
   const openEntry = (entry: ComputerFileEntry) => {
     if (!getRunnerFileOpenKind(entry.resolvedPath || entry.path)) { void copyPath(entry.path); return; }
+    ++remoteSequence.current; setRemoteId(null); setRemoteConnecting(false);
     const session = { connection, runnerUrl, runnerToken, rootDirectory: directory?.rootPath || "/" };
     openRunnerFile({
       filePathRaw: entry.resolvedPath || entry.path,
@@ -146,6 +182,16 @@ export function ComputerScreen() {
           <Text style={styles.subtitle} numberOfLines={1}>{computer?.hostname || "接続先のファイル"}</Text>
         </View>
       </View>
+      <View style={styles.remoteEntry}>
+        <TouchableOpacity style={styles.button} accessibilityRole="button" accessibilityLabel="リモート接続"
+          accessibilityState={{ disabled: remoteBusy || !remote || !!drawerOpen }} disabled={remoteBusy || !remote || !!drawerOpen}
+          onPress={() => void connectRemote()}>
+          <Ionicons name="desktop-outline" size={22} color={theme.colors.controlAccent} />
+          <Text style={styles.actionText}>{remoteConnecting ? "接続中…" : "リモート接続"}</Text>
+        </TouchableOpacity>
+        {remoteError ? <Text style={styles.error}>{remoteError}</Text> : null}
+      </View>
+      {remoteRequest && !activeFile && !drawerOpen ? <BrowserControlCard key={remoteRequest.requestId} request={remoteRequest} initiallyOpened /> : null}
       {showInfo && computer ? (
         <View style={styles.info}>
           <Text style={styles.infoText}>{computer.operatingSystem} · {computer.architecture}</Text>
@@ -239,6 +285,7 @@ const stylesByTheme = createStylesByTheme((theme: VisualTheme) => StyleSheet.cre
   title: { fontSize: 24, fontWeight: "700", color: theme.colors.textPrimary },
   subtitle: { fontSize: 12, color: theme.colors.textMuted },
   info: { marginHorizontal: 18, marginBottom: 12, padding: 12, gap: 5, backgroundColor: theme.colors.surfaceMuted, borderRadius: 10 },
+  remoteEntry: { paddingHorizontal: 18 },
   infoText: { fontSize: 14, color: theme.colors.textPrimary },
   toolbar: { flexDirection: "row", alignItems: "center", paddingHorizontal: 6, borderTopWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border, backgroundColor: theme.colors.surfaceMuted },
   toolbarTitle: { flex: 1, textAlign: "center", fontSize: 14, fontWeight: "600", color: theme.colors.textPrimary },

@@ -17,6 +17,8 @@ final class LocalConnection: @unchecked Sendable {
 
     init(_ descriptor: Int32) {
         self.descriptor = descriptor
+        var noSignal: Int32 = 1
+        _ = setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
         outputDescriptor = dup(descriptor)
     }
 
@@ -273,8 +275,6 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
             Darwin.close(descriptor)
             return
         }
-        var noSignal: Int32 = 1
-        _ = setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
         var sendTimeout = timeval(tv_sec: 2, tv_usec: 0)
         _ = setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, &sendTimeout, socklen_t(MemoryLayout<timeval>.size))
         let connection = LocalConnection(descriptor)
@@ -310,13 +310,25 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
         if let sessionID = message["sessionId"] as? String { response["sessionId"] = sessionID }
         do {
             if method == "authenticate" {
-                guard !connection.authenticated, Set(message.keys) == ["id", "method", "token"],
+                guard !connection.authenticated, connection.sessionID == nil, Set(message.keys) == ["id", "method", "token"],
                       let provided = message["token"] as? String, provided.utf8.count == token.utf8.count else { throw ControlFailure.invalidCommand }
                 let difference = zip(provided.utf8, token.utf8).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) }
                 guard difference == 0 else { throw ControlFailure.unavailable }
                 guard owner == nil else { throw ControlFailure.busy }
                 owner = connection
                 connection.authenticated = true
+            } else if method == "stop" {
+                guard Set(message.keys) == ["id", "method", "sessionId"],
+                      let sessionID = message["sessionId"] as? String, UUID(uuidString: sessionID) != nil,
+                      connection.sessionID == nil || connection.sessionID == sessionID else { throw ControlFailure.invalidCommand }
+                if owner === connection {
+                    session?.stop()
+                    session = nil
+                    owner = nil
+                }
+                // A stopped connection cannot authenticate or start later, including an aborted prepare.
+                connection.sessionID = sessionID
+                connection.authenticated = false
             } else {
                 guard connection.authenticated, owner === connection,
                       let sessionID = message["sessionId"] as? String, UUID(uuidString: sessionID) != nil else { throw ControlFailure.invalidCommand }
@@ -325,10 +337,6 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
                     guard Set(message.keys) == ["id", "method", "sessionId"], connection.sessionID == nil else { throw ControlFailure.invalidCommand }
                     connection.sessionID = sessionID
                     try await start(sessionID, connection)
-                case "stop":
-                    guard Set(message.keys) == ["id", "method", "sessionId"], connection.sessionID == sessionID else { throw ControlFailure.invalidCommand }
-                    session?.stop()
-                    session = nil
                 case "ack", "input":
                     guard let current = session, current.active, current.id == sessionID, connection.sessionID == sessionID,
                           let frameID = message["frameId"] as? Int, frameID > 0,
@@ -350,7 +358,7 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
                 default: throw ControlFailure.invalidCommand
                 }
             }
-            response["result"] = method == "authenticate" ? ["protocolVersion": 2] : [:]
+            response["result"] = method == "authenticate" ? ["protocolVersion": 3] : method == "stop" ? ["stopped": true] : [:]
         } catch {
             let stage: DesktopDiagnostic.Stage
             switch method {
@@ -592,6 +600,66 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
     }
 }
 
+#if DESKTOP_CONTROL_PROTOCOL_TESTS
+extension DesktopApp {
+    @MainActor static func checkProtocol() async {
+        let app = DesktopApp()
+        app.token = "TEST_ONLY"
+        var peers = [Int32](), connections = [LocalConnection]()
+        func connection() -> LocalConnection {
+            var pair: [Int32] = [0, 0]
+            precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+            peers.append(pair[1])
+            let connection = LocalConnection(pair[0])
+            connections.append(connection)
+            return connection
+        }
+        defer {
+            for connection in connections { connection.close(); Darwin.close(connection.descriptor) }
+            for peer in peers { Darwin.close(peer) }
+        }
+        var sequence = 0
+        func command(_ method: String, _ connection: LocalConnection, session: String? = nil) async {
+            sequence += 1
+            var message: [String: Any] = ["id": sequence, "method": method]
+            if method == "authenticate" { message["token"] = "TEST_ONLY" }
+            if let session { message["sessionId"] = session }
+            await app.command(message, connection)
+            connection.writes.sync {}
+        }
+        let first = connection(), second = connection(), session = UUID().uuidString
+        await command("authenticate", first)
+        precondition(app.owner === first && first.authenticated)
+        // Aborted authentication/prepare has no start/session yet, but stop must still release its lease.
+        await command("stop", first, session: session)
+        precondition(app.owner == nil && !first.authenticated && first.sessionID == session)
+        await command("authenticate", second)
+        precondition(app.owner === second)
+        await command("stop", first, session: session)
+        precondition(app.owner === second)
+        await command("authenticate", first)
+        precondition(app.owner === second && !first.authenticated)
+        second.sessionID = session
+        await command("stop", second, session: UUID().uuidString)
+        precondition(app.owner === second && second.authenticated)
+        await command("stop", second, session: session)
+        precondition(app.owner == nil && !second.authenticated)
+        let cancelled = connection()
+        await command("stop", cancelled, session: session)
+        await command("authenticate", cancelled)
+        precondition(app.owner == nil && !cancelled.authenticated)
+        let disconnected = connection()
+        Darwin.shutdown(peers.last!, SHUT_RDWR)
+        disconnected.send(["type": "test"])
+        disconnected.writes.sync {}
+        print("Desktop protocol: 9 checks passed (no app launch, capture or input)")
+    }
+}
+@main
+struct DesktopProtocolTests {
+    @MainActor static func main() async { await DesktopApp.checkProtocol() }
+}
+#else
 @main
 struct BittyDesktopControl {
     @MainActor static func main() {
@@ -602,3 +670,5 @@ struct BittyDesktopControl {
         withExtendedLifetime(delegate) {}
     }
 }
+
+#endif

@@ -6088,6 +6088,10 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     },
   });
   useEffect(() => voiceControl.start(), [voiceControl]);
+  useEffect(() => {
+    voiceControl.setComputerVisible(activeScreen === "computer" && !drawerOpen && !drawerSessionPopupVisible);
+    return () => voiceControl.setComputerVisible(false);
+  }, [voiceControl, activeScreen, drawerOpen, drawerSessionPopupVisible]);
   usePendingPushSessionNavigationController({
     settingsLoaded,
     normalizedLlmDirectoryForRequest,

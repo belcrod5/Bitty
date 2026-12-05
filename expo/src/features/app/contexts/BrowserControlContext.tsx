@@ -5,7 +5,7 @@ import type { BrowserControlRequest, useBrowserControl } from "../hooks/useBrows
 export const BrowserControlContext = createContext<ReturnType<typeof useBrowserControl> | null>(null);
 export function useBrowserControlRequests(target: VoiceTarget | null) {
   const controller = useContext(BrowserControlContext);
-  return controller?.requests.filter((request) => target && sameVoiceTarget(request.target, target)) || [];
+  return controller?.requests.filter((request) => target && request.target.kind !== "computer" && sameVoiceTarget(request.target, target)) || [];
 }
 
 export function useBrowserControlTyping(requests: readonly BrowserControlRequest[]) {

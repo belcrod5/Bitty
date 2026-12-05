@@ -10,7 +10,7 @@ import { validBrowserControlInput } from "./remote-control-input.mjs";
 
 const execFileAsync = promisify(execFile);
 const failure = (code = "desktop_control_unavailable") => Object.assign(new Error(code), { code });
-export const desktopFailures = new Set(["desktop_app_not_installed", "desktop_app_invalid", "desktop_app_update_required", "desktop_display_unavailable", "desktop_permission_required", "desktop_control_unavailable"]);
+export const desktopFailures = new Set(["desktop_app_not_installed", "desktop_app_invalid", "desktop_app_update_required", "desktop_display_unavailable", "desktop_control_busy", "desktop_permission_required", "desktop_control_unavailable"]);
 const nativeErrors = new Set([...desktopFailures, "stale_frame", "stale_focus"]);
 
 export function validateDesktopControlTarget(value) {
@@ -77,20 +77,33 @@ export async function prepareDesktopControl(target, { signal, onFrame, onViewInv
   const { socket, token } = await connect(signal);
   let stopped = false, active = false, sequence = 0, buffer = "", lastFrame = 0;
   const sessionId = randomUUID(), pending = new Map(), displayed = new Set();
+  let closing, stopId, stopTimer, finishClose;
   function close(unexpected = false) {
-    if (stopped) return;
+    if (closing) return closing;
     stopped = true; active = false; displayed.clear();
     signal?.removeEventListener("abort", abort);
+    closing = new Promise((resolve, reject) => {
+      finishClose = (confirmed) => {
+        clearTimeout(stopTimer); finishClose = null;
+        socket.destroy();
+        if (confirmed) resolve();
+        else reject(Object.assign(failure(), { stopUnconfirmed: true }));
+      };
+    });
+    // Callers may close from event callbacks; handoff still awaits the original rejecting promise.
+    void closing.catch(() => {});
     for (const { reject, timer } of pending.values()) { clearTimeout(timer); reject(failure()); }
     pending.clear();
-    // Disconnect itself stops capture and releases held input, even if stop cannot be delivered.
-    if (!socket.destroyed) {
-      socket.end(JSON.stringify({ id: ++sequence, method: "stop", sessionId }) + "\n");
-      const timer = setTimeout(() => socket.destroy(), 100); timer.unref?.();
+    if (socket.destroyed) finishClose(false);
+    else {
+      stopId = ++sequence;
+      stopTimer = setTimeout(() => finishClose?.(false), timeoutMs);
+      socket.write(JSON.stringify({ id: stopId, method: "stop", sessionId }) + "\n", (error) => { if (error) finishClose?.(false); });
     }
     if (unexpected) onInvalidated?.("connection_closed");
+    return closing;
   }
-  const abort = () => close();
+  const abort = () => { void close(); };
   const call = (method, fields = {}) => new Promise((resolve, reject) => {
     if (stopped || signal?.aborted || socket.destroyed) { reject(failure()); return; }
     const id = ++sequence;
@@ -98,15 +111,20 @@ export async function prepareDesktopControl(target, { signal, onFrame, onViewInv
     pending.set(id, { resolve, reject, timer });
     socket.write(JSON.stringify({ id, method, ...(method === "authenticate" ? {} : { sessionId }), ...fields }) + "\n", (error) => { if (error) close(true); });
   });
-  socket.on("error", () => close(true)); socket.on("close", () => close(true));
+  socket.on("error", () => { if (closing) finishClose?.(false); else void close(true); });
+  socket.on("close", () => { if (closing) finishClose?.(false); else void close(true); });
   socket.on("data", (chunk) => {
-    if (stopped) return;
+    if (stopped && !finishClose) return;
     buffer += chunk.toString("utf8");
     if (Buffer.byteLength(buffer) > 4 * 1024 * 1024) { close(true); return; }
-    while (buffer.includes("\n") && !stopped) {
+    while (buffer.includes("\n") && (!stopped || finishClose)) {
       const end = buffer.indexOf("\n"), line = buffer.slice(0, end); buffer = buffer.slice(end + 1);
       let message;
       try { message = JSON.parse(line); } catch { close(true); return; }
+      if (stopped) {
+        if (message?.id === stopId) finishClose?.(message.sessionId === sessionId && !message.error && message.result?.stopped === true);
+        continue;
+      }
       if (Number.isSafeInteger(message?.id) && pending.has(message.id)) {
         const request = pending.get(message.id); pending.delete(message.id); clearTimeout(request.timer);
         if (message.sessionId !== undefined && message.sessionId !== sessionId) { request.reject(failure()); close(true); return; }
@@ -133,10 +151,10 @@ export async function prepareDesktopControl(target, { signal, onFrame, onViewInv
   try {
     if (signal?.aborted) { close(); throw failure(); }
     const authenticated = await call("authenticate", { token });
-    if (authenticated.protocolVersion !== 2) throw failure("desktop_app_update_required");
+    if (authenticated.protocolVersion !== 3) throw failure("desktop_app_update_required");
     return {
       close,
-      async start() { active = true; try { await call("start"); } catch (error) { close(); throw error; } },
+      async start() { active = true; try { await call("start"); } catch (error) { try { await close(); } catch { error.stopUnconfirmed = true; } throw error; } },
       async ack(frameId) {
         if (!active || !Number.isSafeInteger(frameId) || frameId < 1 || frameId > lastFrame) return;
         await call("ack", { frameId });
@@ -148,5 +166,5 @@ export async function prepareDesktopControl(target, { signal, onFrame, onViewInv
         await call("input", { frameId, input });
       },
     };
-  } catch (error) { close(); throw error; }
+  } catch (error) { try { await close(); } catch { error.stopUnconfirmed = true; } throw error; }
 }

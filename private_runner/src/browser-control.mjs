@@ -7,10 +7,28 @@ import { prepareDesktopControl, validateDesktopControlTarget, desktopFailures } 
 const failure = (code) => Object.assign(new Error(code), { code });
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const terminal = new Set(["completed", "cancelled", "expired", "invalidated", "failed", "control_status_unknown"]);
+const requestErrors = new Set(["context_expired", "capability_unsupported", "session_unresolved", "request_conflict", "request_unavailable", "capacity_exceeded", "desktop_control_busy"]);
 const extensionErrors = new Set(["browser_extension_not_connected", "browser_extension_ambiguous", "browser_extension_connection_changed", "browser_extension_timeout", "browser_extension_update_required"]);
 
 export function createBrowserControlService({ appControl, sendEnvelope, extension, prepare = prepareBrowserControl, prepareDesktop = prepareDesktopControl, isSessionActive = () => true, now = Date.now, log } = {}) {
   const entries = new Map(), devices = new Map();
+  let ordering = 0, latestComputerStart = 0, recoveryRequired = false, stopping = Promise.resolve(true);
+  const preparing = new Set();
+  const computer = (entry) => entry.conversation?.kind === "computer";
+  const reserved = (entry) => !terminal.has(entry.status) && (!computer(entry) || entry.run);
+  const sameDevice = (entry, auth) => entry.subjectId === auth.ownerSubjectId && entry.deviceSessionId === auth.sessionId;
+  function trackClose(closing) {
+    const closed = Promise.resolve(closing).then(() => true, () => false);
+    stopping = Promise.all([stopping, closed]).then((results) => results.every(Boolean));
+  }
+  function ready(entry, ws) {
+    if (!isSessionActive(entry.deviceSessionId)) { finish(entry, "expired"); return false; }
+    if (!appControl.browserConnectionReady(ws, entry)) {
+      if (computer(entry)) finish(entry, "cancelled"); else detach(entry, true);
+      return false;
+    }
+    return true;
+  }
   const result = (entry) => ({ requestId: entry.id, status: entry.status, ...(entry.inputStatusUnknown ? { inputStatusUnknown: true } : {}), ...(entry.failureCode ? { failureCode: entry.failureCode } : {}) });
   const card = (entry) => ({ ...result(entry), target: entry.conversation, origin: entry.origin, label: entry.target.label, createdAt: entry.createdAt, ...(entry.target.kind === "desktop" ? { scope: "desktop" } : {}) });
   const owns = (entry, auth) => auth?.local === false && auth.ownerSubjectId === entry.subjectId && auth.sessionId === entry.deviceSessionId && isSessionActive(entry.deviceSessionId);
@@ -23,7 +41,10 @@ export function createBrowserControlService({ appControl, sendEnvelope, extensio
   function detach(entry, uncertain = false) {
     const run = entry.run; entry.run = null;
     if (uncertain && run?.sequence) entry.inputStatusUnknown = true;
-    run?.controller.abort(); run?.browser?.close();
+    if (run?.browser) {
+      try { trackClose(run.browser.close()); } catch { trackClose(Promise.reject(failure("desktop_control_unavailable"))); }
+    }
+    run?.controller.abort();
     if (!terminal.has(entry.status)) entry.status = "pending";
     if (run && entry.status === "pending") { try { sendEnvelope(run.ws, { channel: "control", op: "browser.control.resolved", payload: { ...result(entry), controlId: run.id } }); } catch {} }
     return run;
@@ -38,8 +59,7 @@ export function createBrowserControlService({ appControl, sendEnvelope, extensio
   }
   function send(entry, run, op, payload) {
     if (entry.run !== run) return false;
-    if (!isSessionActive(entry.deviceSessionId)) { finish(entry, "expired"); return false; }
-    if (!appControl.browserConnectionReady(run.ws, entry)) { detach(entry, true); return false; }
+    if (!ready(entry, run.ws)) return false;
     try {
       if ((run.ws.bufferedAmount || 0) > 2 * 1024 * 1024 || sendEnvelope(run.ws, { channel: "control", op, payload: { requestId: entry.id, controlId: run.id, ...payload } }) === false) {
         detach(entry, true); return false;
@@ -69,11 +89,11 @@ export function createBrowserControlService({ appControl, sendEnvelope, extensio
     }
     const context = appControl.resolveBrowserContext(subjectId, body.context), conversation = context.origin.target;
     if (conversation.kind === "session" && !conversation.sessionRef.nativeSessionId) throw failure("session_unresolved");
-    const active = [...entries.values()].filter((entry) => !terminal.has(entry.status));
+    const active = [...entries.values()].filter(reserved);
     const replaced = active.find((entry) => entry.page === page);
     // A desktop reservation excludes page control too: the Mac has one shared cursor and focus.
-    if (active.some((entry) => entry !== replaced && (target.kind === "desktop" || entry.target.kind === "desktop"))) throw failure("capacity_exceeded");
-    if (replaced && body.replace && !matchesContext(replaced, subjectId, context)) throw failure("request_unavailable");
+    if (active.some((entry) => entry !== replaced && (target.kind === "desktop" || entry.target.kind === "desktop"))) throw failure("desktop_control_busy");
+    if (replaced && (body.replace ? !matchesContext(replaced, subjectId, context) : target.kind === "desktop")) throw failure(target.kind === "desktop" ? "desktop_control_busy" : "request_unavailable");
     if (entries.size >= 128 || active.length - (replaced && body.replace ? 1 : 0) >= 8 || replaced && !body.replace) throw failure("capacity_exceeded");
     if (replaced) finish(replaced, "cancelled", undefined, context.ws);
     const entry = { id: body.requestId, subjectId, deviceSessionId: context.deviceSessionId, canonical, page, conversation, target,
@@ -97,22 +117,76 @@ export function createBrowserControlService({ appControl, sendEnvelope, extensio
     finish(entry, "cancelled", undefined, context.ws);
     return result(entry);
   }
+  async function desktopRequest(ws, body, auth) {
+    const denied = { requestId: body?.requestId, status: "request_unavailable" };
+    if (!body || Object.keys(body).sort().join(",") !== "requestId" || !uuid.test(body.requestId)) return { ...denied, status: "invalid_command" };
+    if (auth?.local !== false || !auth.ownerSubjectId || !auth.sessionId || !isSessionActive(auth.sessionId)) return denied;
+    const order = ++ordering;
+    const identity = { subjectId: auth.ownerSubjectId, deviceSessionId: auth.sessionId, conversation: { kind: "computer" } };
+    const deadline = Date.now() + 5000;
+    while (!appControl.browserConnectionReady(ws, identity)) {
+      if (!isSessionActive(auth.sessionId) || Date.now() >= deadline) return denied;
+      await delay(25);
+    }
+    if (!isSessionActive(auth.sessionId)) return denied;
+    prune();
+    const previous = entries.get(body.requestId);
+    if (previous) return sameDevice(previous, auth) && computer(previous) ? card(previous) : denied;
+    if ([...entries.values()].some((entry) => reserved(entry) && !sameDevice(entry, auth))) return { ...denied, failureCode: "desktop_control_busy" };
+    if ([...entries.values()].some((entry) => computer(entry) && sameDevice(entry, auth) && entry.requestOrder > order)) return denied;
+    let inputStatusUnknown = false;
+    for (const entry of entries.values()) if (computer(entry) && sameDevice(entry, auth) && !entry.run && !terminal.has(entry.status)) {
+      finish(entry, "cancelled"); inputStatusUnknown ||= entry.inputStatusUnknown === true; entries.delete(entry.id);
+    }
+    if (entries.size >= 128) for (const [id, entry] of entries) {
+      if (computer(entry) && sameDevice(entry, auth) && terminal.has(entry.status)) entries.delete(id);
+      if (entries.size < 128) break;
+    }
+    if (entries.size >= 128) return { ...denied, status: "capacity_exceeded" };
+    const entry = { ...identity, id: body.requestId, viewerWs: ws, requestOrder: order, page: "desktop:main", inputStatusUnknown,
+      target: { kind: "desktop", label: "Macのリモート操作" }, origin: "Mac全体", status: "pending", createdAt: new Date(now()).toISOString(), run: null };
+    entries.set(entry.id, entry); devices.set(ws, auth); diagnose(entry, "prepared");
+    sendEnvelope(ws, { channel: "control", op: "browser.control.request", payload: card(entry) });
+    return card(entry);
+  }
   async function start(entry, ws, controlId) {
     if (entry.run?.ws === ws && entry.run.id === controlId) return result(entry);
-    // Explicit Open on the original device supersedes a stale Wi-Fi socket, never its queued input.
+    const order = ++ordering, deadline = Date.now() + 5000;
+    while (!appControl.browserConnectionReady(ws, entry)) {
+      if (terminal.has(entry.status) || !isSessionActive(entry.deviceSessionId)) { if (!terminal.has(entry.status)) finish(entry, "expired"); return result(entry); }
+      if (Date.now() >= deadline) return { status: "request_unavailable" };
+      await delay(25);
+    }
+    if (terminal.has(entry.status) || computer(entry) && order < latestComputerStart) return result(entry);
+    if (!isSessionActive(entry.deviceSessionId)) { finish(entry, "expired"); return result(entry); }
+    const takeover = computer(entry) && !entry.opened;
+    const competing = () => [...entries.values()].filter((other) => other !== entry && reserved(other));
+    const blocked = () => competing().some((other) => computer(entry)
+      ? !takeover || other.subjectId !== entry.subjectId || other.deviceSessionId !== entry.deviceSessionId
+      : entry.target.kind === "desktop" || other.target.kind === "desktop");
+    if (blocked()) { entry.failureCode = "desktop_control_busy"; finish(entry, "failed"); return result(entry); }
+    if (computer(entry)) { latestComputerStart = order; entry.opened = true; }
     if (entry.run) detach(entry, true);
+    if (takeover) for (const other of entries.values()) if (other !== entry && !terminal.has(other.status)
+      && other.subjectId === entry.subjectId && other.deviceSessionId === entry.deviceSessionId) {
+      finish(other, "cancelled"); entry.inputStatusUnknown ||= other.inputStatusUnknown === true;
+    }
+    // Only a whole-Mac handoff waits for other prepares. Independent page controls remain parallel.
+    const previous = computer(entry) ? Promise.all([...preparing]) : Promise.resolve();
+    let transitioned;
+    const preparation = new Promise((resolve) => { transitioned = resolve; });
+    preparing.add(preparation);
     const run = { id: controlId, ws, controller: new AbortController(), browser: null, queue: Promise.resolve(), queued: 0,
       sequence: 0, framesSent: 0, renderAckCommands: 0, startedAt: now() };
-    entry.run = run; entry.status = "starting"; diagnose(entry, "start");
+    entry.run = run; entry.viewerWs = ws; entry.status = "starting"; diagnose(entry, "start");
     try {
-      // A freshly reconnected socket may still be publishing its mounted chat snapshot.
-      // Only this idempotent open waits; no input is retried or transferred between connections.
-      const deadline = Date.now() + 5000;
-      while (!appControl.browserConnectionReady(ws, entry)) {
-        if (Date.now() >= deadline) { detach(entry); return result(entry); }
-        await delay(25, undefined, { signal: run.controller.signal });
-      }
-      if (entry.run !== run) return result(entry);
+      await previous;
+      const stopped = stopping, safelyStopped = await stopped;
+      if (stopping === stopped) stopping = Promise.resolve(true);
+      if (!safelyStopped) { recoveryRequired = true; throw failure("desktop_control_unavailable"); }
+      if (recoveryRequired && entry.target.kind !== "desktop") throw failure("desktop_control_unavailable");
+      if (entry.run !== run || computer(entry) && order !== latestComputerStart || !ready(entry, ws)) return result(entry);
+      if (blocked()) throw failure("desktop_control_busy");
       const desktop = entry.target.kind === "desktop";
       run.browser = await (desktop ? prepareDesktop : prepare)(desktop ? entry.target : { ...entry.target, origin: entry.origin }, { signal: run.controller.signal,
         connectExtension: (target) => extension.open(entry.subjectId, target),
@@ -133,13 +207,17 @@ export function createBrowserControlService({ appControl, sendEnvelope, extensio
         onFocus: (focus) => send(entry, run, "browser.control.focus", focus),
         onOrigin: (origin) => { if (entry.run === run) { entry.origin = origin; send(entry, run, "browser.control.origin", { origin }); } },
       });
-      if (entry.run !== run) { run.browser.close(); return result(entry); }
+      if (entry.run !== run) { await run.browser.close(); return result(entry); }
+      if (!ready(entry, ws)) return result(entry);
+      if (desktop) recoveryRequired = false; // Native authenticate succeeded; the old owner is released.
       await run.browser.start();
       if (entry.run === run) entry.status = "active";
-    } catch (error) { if (entry.run === run) {
-      if (entry.target.kind === "desktop") entry.failureCode = desktopFailures.has(error?.code) ? error.code : "desktop_control_unavailable";
-      finish(entry, "failed", extensionErrors.has(error?.code) ? error.code : entry.failureCode);
-    } }
+    } catch (error) { if (error?.stopUnconfirmed && run.browser) trackClose(Promise.reject(error));
+      if (entry.run === run) {
+        if (entry.target.kind === "desktop") entry.failureCode = desktopFailures.has(error?.code) ? error.code : "desktop_control_unavailable";
+        finish(entry, "failed", extensionErrors.has(error?.code) ? error.code : entry.failureCode);
+      }
+    } finally { preparing.delete(preparation); transitioned(); }
     return result(entry);
   }
   function command(ws, payload, auth) {
@@ -154,7 +232,7 @@ export function createBrowserControlService({ appControl, sendEnvelope, extensio
     const run = entry.run;
     if (!run || run.ws !== ws || run.id !== payload.controlId) return Promise.resolve({ status: "request_unavailable" });
     if (action === "pause" && keys === "action,controlId,requestId") { detach(entry, run.queued > 0); return Promise.resolve(result(entry)); }
-    if (!appControl.browserConnectionReady(ws, entry)) { detach(entry, true); return Promise.resolve(result(entry)); }
+    if (!ready(entry, ws)) return Promise.resolve(result(entry));
     if (action === "ack") {
       if (keys !== "action,controlId,frameId,requestId" || !Number.isSafeInteger(payload.frameId) || payload.frameId < 1) return Promise.resolve({ status: "invalid_command" });
       run.renderAckCommands++;
@@ -171,7 +249,7 @@ export function createBrowserControlService({ appControl, sendEnvelope, extensio
     if (action === "input") run.sequence = payload.sequence;
     run.queued++;
     const work = run.queue.then(async () => {
-      if (entry.run !== run) return result(entry);
+      if (entry.run !== run || !ready(entry, ws)) return result(entry);
       try {
         if (action === "finish") finish(entry, "completed");
         else if (entry.status === "active") await run.browser.input(payload.input, payload.frameId);
@@ -187,8 +265,13 @@ export function createBrowserControlService({ appControl, sendEnvelope, extensio
   }
   return { request, getResult, cancel,
     handleMessage(ws, message, auth) {
-      if (message.channel !== "control" || !["browser.control.command", "browser.control.sync"].includes(message.op)) return false;
-      if (message.op === "browser.control.sync") {
+      if (message.channel !== "control" || !["browser.control.command", "browser.control.sync", "browser.control.desktop.request"].includes(message.op)) return false;
+      if (message.op === "browser.control.desktop.request") {
+        void desktopRequest(ws, message.payload, auth).then((payload) => {
+          if (message.requestId) sendEnvelope(ws, { channel: "control", op: "browser.control.desktop.request.result", requestId: message.requestId, payload });
+        }).catch(() => { if (message.requestId) sendEnvelope(ws, { channel: "control", op: "browser.control.desktop.request.result", requestId: message.requestId,
+          payload: { requestId: message.payload?.requestId, status: "request_unavailable" } }); });
+      } else if (message.op === "browser.control.sync") {
         prune();
         const valid = auth?.local === false && typeof auth.sessionId === "string" && typeof auth.ownerSubjectId === "string";
         if (valid) devices.set(ws, auth);
@@ -200,7 +283,7 @@ export function createBrowserControlService({ appControl, sendEnvelope, extensio
       return true;
     },
     disconnect(ws) { devices.delete(ws); for (const entry of entries.values()) if (entry.run?.ws === ws) detach(entry, true); },
-    refreshConnection(ws) { for (const entry of entries.values()) if (entry.run?.ws === ws && !appControl.browserConnectionReady(ws, entry)) detach(entry, true); },
+    refreshConnection(ws) { for (const entry of entries.values()) if ((entry.run?.ws === ws || computer(entry) && entry.viewerWs === ws) && !terminal.has(entry.status)) ready(entry, ws); },
     close() { for (const entry of entries.values()) finish(entry, "cancelled"); entries.clear(); devices.clear(); },
   };
 }
@@ -225,7 +308,7 @@ export function createBrowserControlHttp({ service, extension, json, readJsonBod
       }
       else if (req.method === "GET" && /^\/browser-control\/requests\/[a-f0-9-]{36}$/.test(pathname)) json(res, 200, service.getResult(subjectId, pathname.split("/").at(-1)));
       else json(res, 404, { status: "not_found" });
-    } catch (error) { json(res, 400, { status: extensionErrors.has(error?.code) ? error.code : "browser_control_unavailable" }); }
+    } catch (error) { json(res, 400, { status: extensionErrors.has(error?.code) || requestErrors.has(error?.code) ? error.code : "browser_control_unavailable" }); }
     return true;
   };
 }
