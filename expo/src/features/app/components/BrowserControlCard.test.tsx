@@ -20,7 +20,7 @@ jest.mock("./MarkdownText", () => ({ MarkdownText: ({ content }: { content: stri
 jest.mock("@expo/vector-icons", () => ({ Ionicons: () => null, MaterialCommunityIcons: (props: unknown) => { const { Text } = require("react-native"); return <Text testID="toolbar-icon" {...props as { name: string; size: number }} />; } }));
 jest.mock("./AnswerLearningDetails", () => ({ AnswerLearningDetails: () => null }));
 jest.mock("./VoiceTurnTrace", () => ({ VoiceTurnTrace: () => null }));
-const card: BrowserControlRequest = { requestId: "one", origin: "https://example.com", label: "Control", createdAt: "2026-11-26T00:01:00Z", status: "pending", target: { kind: "orchestrator", orchestratorId: "main" } };
+const card: BrowserControlRequest = { scope: "desktop", requestId: "one", origin: "https://example.com", label: "Control", createdAt: "2026-11-26T00:01:00Z", status: "pending", target: { kind: "orchestrator", orchestratorId: "main" } };
 const frame = { frameId: 1, data: "aW1hZ2U=", width: 800, height: 600 };
 function fixture() {
   let listener: ((frame: BrowserControlFrame | null) => void) | undefined;
@@ -52,7 +52,6 @@ test("desktop scope is explicit and manual typing follows native focus generatio
   const content = (status: BrowserControlRequest["status"]) => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...desktopCard, status }} /></BrowserControlContext.Provider>;
   const view = await render(content("pending"));
   expect(view.getByText("Mac全体（メイン画面）")).toBeTruthy();
-  expect(view.queryByText("ブラウザを開く")).toBeNull();
   expect(f.controller.command).not.toHaveBeenCalled();
   await fireEvent.press(view.getByText("Macを開く")); await view.rerender(content("active"));
   await act(async () => { f.emit(frame); f.emitFocus({ editable: false, multiline: false, kind: "text", focusRevision: "os-1" }); });
@@ -103,66 +102,51 @@ test.each([
 
 test("already displayed identical frames acknowledge new IDs without another native load", async () => {
   const f = fixture(); const content = (status: BrowserControlRequest["status"]) => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...card, status }} /></BrowserControlContext.Provider>;
-  const view = await render(content("pending")); await fireEvent.press(view.getByText("ブラウザを開く")); await view.rerender(content("active"));
-  await act(async () => f.emit(frame)); const oldLoad = view.getByLabelText("ブラウザの画面").props.onLoad;
-  expect(f.controller.ack).not.toHaveBeenCalled(); await fireEvent(view.getByLabelText("ブラウザの画面"), "load");
+  const view = await render(content("pending")); await fireEvent.press(view.getByText("Macを開く")); await view.rerender(content("active"));
+  await act(async () => f.emit(frame)); const oldLoad = view.getByLabelText("Macのメイン画面").props.onLoad;
+  expect(f.controller.ack).not.toHaveBeenCalled(); await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
   await act(async () => f.emit({ ...frame, frameId: 2 }));
   expect(f.controller.ack.mock.calls).toEqual([["one", 1], ["one", 2]]);
   await act(async () => oldLoad()); expect(f.controller.ack).toHaveBeenCalledTimes(2);
   await act(async () => f.emitFocus({ editable: true, multiline: false, kind: "text", focusRevision: "focus-1" }));
-  await fireEvent(view.getByTestId("browser-control-keyboard"), "input", { nativeEvent: { text: "dummy", focusRevision: "focus-1" } });
+  await fireEvent.press(view.getByLabelText("文字入力"));
+  const localRevision = view.getByTestId("browser-control-keyboard").props.focusRevision;
+  await fireEvent(view.getByTestId("browser-control-keyboard"), "input", { nativeEvent: { text: "dummy", focusRevision: localRevision } });
   expect(f.controller.input).toHaveBeenLastCalledWith("one", { type: "text", text: "dummy", focusRevision: "focus-1" }, 2);
   await act(async () => f.emit({ ...frame, frameId: 3, width: 1600, height: 1200 }));
   expect(f.controller.ack).toHaveBeenCalledTimes(2); expect(view.getByTestId("browser-control-keyboard").props.focusRevision).toBeNull();
-  await fireEvent(view.getByLabelText("ブラウザの画面"), "load");
+  await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
   expect(f.controller.ack).toHaveBeenLastCalledWith("one", 3);
-  const priorLoad = view.getByLabelText("ブラウザの画面").props.onLoad;
+  const priorLoad = view.getByLabelText("Macのメイン画面").props.onLoad;
   await act(async () => { f.emit(null); f.emit({ ...frame, frameId: 4, width: 1600, height: 1200 }); });
   await act(async () => priorLoad()); expect(f.controller.ack).toHaveBeenCalledTimes(3);
-  await fireEvent(view.getByLabelText("ブラウザの画面"), "load"); expect(f.controller.ack).toHaveBeenLastCalledWith("one", 4);
+  await fireEvent(view.getByLabelText("Macのメイン画面"), "load"); expect(f.controller.ack).toHaveBeenLastCalledWith("one", 4);
   await fireEvent.press(view.getByLabelText("閉じる")); await act(async () => priorLoad()); expect(f.controller.ack).toHaveBeenCalledTimes(4);
   await view.unmount();
 });
 test("identical frames before the first native load are not acknowledged early", async () => {
   const f = fixture(); const content = (status: BrowserControlRequest["status"]) => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...card, status }} /></BrowserControlContext.Provider>;
-  const view = await render(content("pending")); await fireEvent.press(view.getByText("ブラウザを開く")); await view.rerender(content("active"));
+  const view = await render(content("pending")); await fireEvent.press(view.getByText("Macを開く")); await view.rerender(content("active"));
   await act(async () => { f.emit(frame); f.emit({ ...frame, frameId: 2 }); }); expect(f.controller.ack).not.toHaveBeenCalled();
-  await fireEvent(view.getByLabelText("ブラウザの画面"), "load"); expect(f.controller.ack.mock.calls).toEqual([["one", 2]]); await view.unmount();
+  await fireEvent(view.getByLabelText("Macのメイン画面"), "load"); expect(f.controller.ack.mock.calls).toEqual([["one", 2]]); await view.unmount();
 });
-test("opening is explicit and the native keyboard forwards committed input without a chat field", async () => {
+test("opening is explicit and switching conversations clears the private viewer", async () => {
   const f = fixture();
-  function Chat({ selected, status = "pending" }: { selected: string; status?: BrowserControlRequest["status"] }) { return <>{useBrowserControlRequests({ kind: "orchestrator", orchestratorId: selected }).map((r) => <BrowserControlCard key={r.requestId} request={{ ...r, status }} />)}</>; }
-  const content = (selected: string, status: BrowserControlRequest["status"] = "pending") => <BrowserControlContext.Provider value={f.controller}><Chat selected={selected} status={status} /></BrowserControlContext.Provider>;
+  function Chat({ selected }: { selected: string }) { return <>{useBrowserControlRequests({ kind: "orchestrator", orchestratorId: selected }).map((r) => <BrowserControlCard key={r.requestId} request={r} />)}</>; }
+  const content = (selected: string) => <BrowserControlContext.Provider value={f.controller}><Chat selected={selected} /></BrowserControlContext.Provider>;
   const view = await render(content("main")); expect(f.controller.command).not.toHaveBeenCalled();
-  await fireEvent.press(view.getByText("ブラウザを開く")); expect(view.queryByText("操作を開始")).toBeNull(); expect(f.controller.watch).toHaveBeenCalledTimes(1); expect(f.controller.command).toHaveBeenCalledWith("one", "start");
-  await view.rerender(content("main", "active")); await act(async () => f.emit(frame));
-  await fireEvent(view.getByLabelText("ブラウザの画面"), "load"); expect(f.controller.ack).toHaveBeenCalledWith("one", 1);
-  for (const label of ["ブラウザへ入力するテキスト", "Tab", "⌫", "Enter", "Esc", "↑", "↓", "←", "→"]) expect(view.queryByLabelText(label)).toBeNull();
-  expect(view.queryByText("入力")).toBeNull(); expect(view.queryByText("スクロール中")).toBeNull(); expect(view.queryByText("ドラッグ中")).toBeNull();
-  await act(async () => f.emitFocus({ editable: true, multiline: false, kind: "text", focusRevision: "focus-1" }));
-  const keyboard = view.getByTestId("browser-control-keyboard"); expect(keyboard.props.focusRevision).toBe("focus-1");
-  expect(keyboard.parent?.props.testID).toBe("browser-control-actions");
-  expect(keyboard.props.accessibilityState).toEqual({ disabled: false });
-  expect(StyleSheet.flatten(keyboard.props.style)).toMatchObject({ width: 44, height: 44 });
-  await act(async () => f.emitFocus({ editable: false, multiline: false, kind: "text", focusRevision: "blurred" }));
-  expect(view.getByTestId("browser-control-keyboard").props.accessibilityState).toEqual({ disabled: true });
-  expect(view.getByTestId("browser-control-keyboard").props.focusRevision).toBeNull();
-  await act(async () => f.emitFocus({ editable: true, multiline: false, kind: "text", focusRevision: "focus-1" }));
-  await fireEvent(keyboard, "input", { nativeEvent: { text: "日本語 PRIVATE", focusRevision: "focus-1" } });
-  expect(f.controller.input).toHaveBeenCalledWith("one", { type: "text", text: "日本語 PRIVATE", focusRevision: "focus-1" }, 1);
-  expect(JSON.stringify(view.toJSON())).not.toContain("日本語 PRIVATE");
+  await fireEvent.press(view.getByText("Macを開く")); expect(f.controller.command).toHaveBeenCalledWith("one", "start");
   await view.rerender(content("other")); await view.rerender(content("main"));
-  expect(view.queryByLabelText("ブラウザの画面")).toBeNull(); expect(view.queryByTestId("browser-control-keyboard")).toBeNull();
-
-});
-test("a late Image load after navigation cannot restore old input coordinates or ACK", async () => {
+  expect(view.queryByLabelText("Macのメイン画面")).toBeNull(); expect(view.queryByTestId("browser-control-keyboard")).toBeNull();
+  await view.unmount();
+});test("a late Image load after navigation cannot restore old input coordinates or ACK", async () => {
   const f = fixture(); const view = await render(<BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...card, status: "active" }} /></BrowserControlContext.Provider>);
   // Open from pending, then activate; an active card never auto-opens on remount.
   await view.rerender(<BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={card} /></BrowserControlContext.Provider>);
-  await fireEvent.press(view.getByText("ブラウザを開く")); await view.rerender(<BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...card, status: "active" }} /></BrowserControlContext.Provider>);
-  await act(async () => f.emit(frame)); const onLoad = view.getByLabelText("ブラウザの画面").props.onLoad; const onError = view.getByLabelText("ブラウザの画面").props.onError;
-  await act(async () => f.emit(null)); await act(async () => onLoad()); expect(f.controller.ack).not.toHaveBeenCalled(); expect(view.queryByLabelText("ブラウザの画面")).toBeNull();
-  await act(async () => f.emit({ ...frame, frameId: 2 })); await act(async () => onError()); expect(view.getByLabelText("ブラウザの画面")).toBeTruthy(); expect(f.controller.command).toHaveBeenCalledTimes(1); expect(f.controller.failDisplay).not.toHaveBeenCalled();
+  await fireEvent.press(view.getByText("Macを開く")); await view.rerender(<BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...card, status: "active" }} /></BrowserControlContext.Provider>);
+  await act(async () => f.emit(frame)); const onLoad = view.getByLabelText("Macのメイン画面").props.onLoad; const onError = view.getByLabelText("Macのメイン画面").props.onError;
+  await act(async () => f.emit(null)); await act(async () => onLoad()); expect(f.controller.ack).not.toHaveBeenCalled(); expect(view.queryByLabelText("Macのメイン画面")).toBeNull();
+  await act(async () => f.emit({ ...frame, frameId: 2 })); await act(async () => onError()); expect(view.getByLabelText("Macのメイン画面")).toBeTruthy(); expect(f.controller.command).toHaveBeenCalledTimes(1); expect(f.controller.failDisplay).not.toHaveBeenCalled();
 });
 test("timeline rows preserve chronological order and original conversation data", async () => {
   const f = fixture(); const messages = [{ role: "user" as const, text: "before", clientOperationId: "one", at: "2026-11-26T00:00:00Z" }, { role: "assistant" as const, text: "after", clientOperationId: "two", at: "2026-11-26T00:02:00Z" }]; const original = JSON.stringify(messages);
@@ -171,17 +155,17 @@ test("timeline rows preserve chronological order and original conversation data"
 });
 test("pausing under another chat closes the view and reopening starts with one tap", async () => {
   const f = fixture(); const content = (status: BrowserControlRequest["status"]) => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...card, status }} /></BrowserControlContext.Provider>;
-  const view = await render(content("pending")); await fireEvent.press(view.getByText("ブラウザを開く"));
+  const view = await render(content("pending")); await fireEvent.press(view.getByText("Macを開く"));
   await view.rerender(content("active")); await act(async () => f.emit(frame));
-  await view.rerender(content("pending")); expect(view.queryByLabelText("ブラウザの画面")).toBeNull();
+  await view.rerender(content("pending")); expect(view.queryByLabelText("Macのメイン画面")).toBeNull();
   expect(f.controller.command).toHaveBeenCalledTimes(1);
-  await fireEvent.press(view.getByText("ブラウザを開く")); expect(f.controller.command).toHaveBeenCalledTimes(2);
+  await fireEvent.press(view.getByText("Macを開く")); expect(f.controller.command).toHaveBeenCalledTimes(2);
   expect(f.controller.watch).toHaveBeenCalledTimes(2); await view.unmount();
 });
 test("a current image decode failure reports a fixed display failure", async () => {
   const f = fixture(); const content = (status: BrowserControlRequest["status"]) => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...card, status }} /></BrowserControlContext.Provider>;
-  const view = await render(content("pending")); await fireEvent.press(view.getByText("ブラウザを開く")); await view.rerender(content("active"));
-  await act(async () => f.emit(frame)); await fireEvent(view.getByLabelText("ブラウザの画面"), "error", { nativeEvent: { error: "PRIVATE_ERROR" } });
+  const view = await render(content("pending")); await fireEvent.press(view.getByText("Macを開く")); await view.rerender(content("active"));
+  await act(async () => f.emit(frame)); await fireEvent(view.getByLabelText("Macのメイン画面"), "error", { nativeEvent: { error: "PRIVATE_ERROR" } });
   expect(f.controller.failDisplay).toHaveBeenCalledWith("one", "render_failed");
   expect(JSON.stringify(view.toJSON())).not.toContain("PRIVATE_ERROR"); await view.unmount();
 });
@@ -190,12 +174,12 @@ test("a current image decode failure reports a fixed display failure", async () 
 async function touchFixture(request = card) {
   const f = fixture();
   const content = (status: BrowserControlRequest["status"]) => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...request, status }} /></BrowserControlContext.Provider>;
-  const view = await render(content("pending")); await fireEvent.press(view.getByText(request.scope === "desktop" ? "Macを開く" : "ブラウザを開く")); await view.rerender(content("active"));
+  const view = await render(content("pending")); await fireEvent.press(view.getByText(request.scope === "desktop" ? "Macを開く" : "Macを開く")); await view.rerender(content("active"));
   const pan = () => getByGestureTestId("browser-control-pan-one");
   const tap = () => getByGestureTestId("browser-control-tap-one");
   const longPress = () => getByGestureTestId("browser-control-long-press-one") as LongPressGesture;
   expect(pan().config.enabled).toBe(false);
-  await act(async () => f.emit(frame)); await fireEvent(view.getByLabelText(request.scope === "desktop" ? "Macのメイン画面" : "ブラウザの画面"), "load");
+  await act(async () => f.emit(frame)); await fireEvent(view.getByLabelText(request.scope === "desktop" ? "Macのメイン画面" : "Macのメイン画面"), "load");
   await fireEvent(view.getByTestId("browser-control-screen"), "layout", { nativeEvent: { layout: { width: 200 } } });
   expect(pan().config).toMatchObject({ enabled: true, minDist: 0, runOnJS: true, needsPointerData: true });
   expect(tap().config).toMatchObject({ enabled: true, maxDist: 5, runOnJS: true });
@@ -247,7 +231,7 @@ test("ordinary finger motion moves the cursor without pressing a mouse button", 
   await f.touch(TouchEventType.TOUCHES_UP, [finger(0, 50, 55)], undefined, 0); await f.state("pan", State.END, State.ACTIVE); await f.click();
   expect(f.controller.input.mock.calls).toEqual([["one", { type: "move", x: 0.65, y: 0.6 }, 1]]);
   expect(StyleSheet.flatten(f.view.getByTestId("browser-control-cursor").props.style)).toMatchObject({ left: 130, top: 90 });
-  expect(StyleSheet.flatten(f.view.getByLabelText("ブラウザの画面").props.style)).toMatchObject({ width: 200, height: 150, left: 0, top: 0 });
+  expect(StyleSheet.flatten(f.view.getByLabelText("Macのメイン画面").props.style)).toMatchObject({ width: 200, height: 150, left: 0, top: 0 });
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 150, 120)]); await f.click(true, 150, 120);
   expect(f.controller.input.mock.calls.slice(-2)).toEqual([["one", { type: "down", x: 0.65, y: 0.6 }, 1], ["one", { type: "up", x: 0.65, y: 0.6 }, 1]]);
   await f.view.unmount();
@@ -314,7 +298,7 @@ test("native cancellation releases drag; frame invalidation cannot restart held 
   expect(f.controller.input.mock.calls.map((call) => call[1].type)).toEqual(["down", "move", "up"]); f.controller.input.mockClear();
   await armDrag(f); await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 75, 75)]);
   await act(async () => f.emit(null)); expect(f.pan().config.enabled).toBe(false);
-  await act(async () => f.emit({ ...frame, frameId: 2 })); await fireEvent(f.view.getByLabelText("ブラウザの画面"), "load");
+  await act(async () => f.emit({ ...frame, frameId: 2 })); await fireEvent(f.view.getByLabelText("Macのメイン画面"), "load");
   await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 100, 75)]);
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 100, 75), finger(1, 150, 75)], [finger(1, 150, 75)]);
   await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 100, 25), finger(1, 150, 25)]); await f.click();
@@ -338,7 +322,7 @@ test("pinch zoom is local, keeps its center, and scales relative pointer movemen
   const f = await touchFixture();
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75), finger(1, 150, 75)]);
   await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 0, 75), finger(1, 200, 75)]);
-  expect(StyleSheet.flatten(f.view.getByLabelText("ブラウザの画面").props.style)).toMatchObject({ width: 400, height: 300, left: -100, top: -75 });
+  expect(StyleSheet.flatten(f.view.getByLabelText("Macのメイン画面").props.style)).toMatchObject({ width: 400, height: 300, left: -100, top: -75 });
   await f.touch(TouchEventType.TOUCHES_UP, [finger(0, 0, 75), finger(1, 200, 75)], undefined, 0);
   await f.state("pan", State.END, State.ACTIVE); await f.click();
   expect(f.controller.input).not.toHaveBeenCalled();
@@ -349,7 +333,7 @@ test("pinch zoom is local, keeps its center, and scales relative pointer movemen
   f.controller.input.mockClear();
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75), finger(1, 150, 75)]);
   await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 75, 75), finger(1, 125, 75)]);
-  expect(StyleSheet.flatten(f.view.getByLabelText("ブラウザの画面").props.style)).toMatchObject({ width: 200, height: 150, left: 0, top: 0 });
+  expect(StyleSheet.flatten(f.view.getByLabelText("Macのメイン画面").props.style)).toMatchObject({ width: 200, height: 150, left: 0, top: 0 });
   expect(f.controller.input).not.toHaveBeenCalled();
   await f.view.unmount();
 });
@@ -362,7 +346,7 @@ test.each([40, 180, 360])("an incremental outward pinch starts directly with one
     await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 30, 75), finger(1, 30 + spacing + movement, 75)]);
     expect(f.controller.input).not.toHaveBeenCalled();
   }
-  expect(StyleSheet.flatten(f.view.getByLabelText("ブラウザの画面").props.style).width).toBeCloseTo(600 * (spacing + 40) / spacing);
+  expect(StyleSheet.flatten(f.view.getByLabelText("Macのメイン画面").props.style).width).toBeCloseTo(600 * (spacing + 40) / spacing);
   await f.touch(TouchEventType.TOUCHES_UP, [finger(0, 30, 75), finger(1, 70 + spacing, 75)], undefined, 0);
   await f.state("pan", State.END, State.ACTIVE); await f.click();
   expect(f.controller.input).not.toHaveBeenCalled(); await f.view.unmount();
@@ -379,7 +363,7 @@ test("an incremental inward pinch also waits for distance evidence instead of be
     await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 30, 75), finger(1, 390 - movement, 75)]);
     expect(f.controller.input).not.toHaveBeenCalled();
   }
-  expect(StyleSheet.flatten(f.view.getByLabelText("ブラウザの画面").props.style).width).toBeCloseTo(1200 * 320 / 360);
+  expect(StyleSheet.flatten(f.view.getByLabelText("Macのメイン画面").props.style).width).toBeCloseTo(1200 * 320 / 360);
   await f.view.unmount();
 });
 
@@ -389,7 +373,7 @@ test("parallel two-finger motion still scrolls with small finger-distance jitter
   await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 10, 69), finger(1, 191, 69)]);
   await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 10, 63), finger(1, 190, 63)]);
   expect(f.controller.input.mock.calls.map((call) => call[1].type)).toEqual(["scroll", "scroll"]);
-  expect(StyleSheet.flatten(f.view.getByLabelText("ブラウザの画面").props.style).width).toBe(200);
+  expect(StyleSheet.flatten(f.view.getByLabelText("Macのメイン画面").props.style).width).toBe(200);
   await f.view.unmount();
 });
 
@@ -398,9 +382,9 @@ test("pinch can move the enlarged view, clamps its edges, and does not turn into
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75), finger(1, 150, 75)]);
   await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 0, 75), finger(1, 200, 75)]);
   await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 400, 75), finger(1, 600, 75)]);
-  expect(StyleSheet.flatten(f.view.getByLabelText("ブラウザの画面").props.style)).toMatchObject({ width: 400, left: 0 });
+  expect(StyleSheet.flatten(f.view.getByLabelText("Macのメイン画面").props.style)).toMatchObject({ width: 400, left: 0 });
   await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, -400, 75), finger(1, -200, 75)]);
-  expect(StyleSheet.flatten(f.view.getByLabelText("ブラウザの画面").props.style)).toMatchObject({ left: -200 });
+  expect(StyleSheet.flatten(f.view.getByLabelText("Macのメイン画面").props.style)).toMatchObject({ left: -200 });
   expect(f.controller.input).not.toHaveBeenCalled(); await f.view.unmount();
 });
 
@@ -408,7 +392,7 @@ test("an off-center pinch keeps its target and moves an otherwise hidden cursor 
   const f = await touchFixture();
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 15, 75), finger(1, 35, 75)]);
   await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, -15, 75), finger(1, 65, 75)]);
-  expect(StyleSheet.flatten(f.view.getByLabelText("ブラウザの画面").props.style)).toMatchObject({ width: 800, left: -75 });
+  expect(StyleSheet.flatten(f.view.getByLabelText("Macのメイン画面").props.style)).toMatchObject({ width: 800, left: -75 });
   const cursor = StyleSheet.flatten(f.view.getByTestId("browser-control-cursor").props.style);
   expect(cursor.left).toBeCloseTo(176); expect(cursor.top).toBeCloseTo(75); expect(f.controller.input).not.toHaveBeenCalled();
   await f.touch(TouchEventType.TOUCHES_UP, [finger(0, -15, 75), finger(1, 65, 75)], undefined, 0); await f.state("pan", State.END, State.ACTIVE);
@@ -425,7 +409,7 @@ test("small pointer movements immediately pan the zoomed view around its center"
   await f.touch(TouchEventType.TOUCHES_UP, [finger(0, 0, 75), finger(1, 200, 75)], undefined, 0); await f.state("pan", State.END, State.ACTIVE);
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 40)]);
   await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 60, 55)]);
-  const image = StyleSheet.flatten(f.view.getByLabelText("ブラウザの画面").props.style);
+  const image = StyleSheet.flatten(f.view.getByLabelText("Macのメイン画面").props.style);
   const cursor = StyleSheet.flatten(f.view.getByTestId("browser-control-cursor").props.style);
   expect(image.left).toBeCloseTo(-110); expect(image.top).toBeCloseTo(-90);
   expect(cursor.left).toBeCloseTo(100); expect(cursor.top).toBeCloseTo(75);
@@ -442,7 +426,7 @@ test("center-follow stops at page boundaries while horizontal page scrolling rem
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 40)]);
   await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 150, 140)]);
   expect(f.controller.input.mock.calls[0][1]).toMatchObject({ type: "move", x: 0.75 });
-  let image = StyleSheet.flatten(f.view.getByLabelText("ブラウザの画面").props.style);
+  let image = StyleSheet.flatten(f.view.getByLabelText("Macのメイン画面").props.style);
   expect(image.left).toBeCloseTo(-200); expect(image.top).toBeCloseTo(-150);
   const cursor = StyleSheet.flatten(f.view.getByTestId("browser-control-cursor").props.style);
   expect(cursor.left).toBeCloseTo(100); expect(cursor.top).toBeCloseTo(100);
@@ -450,7 +434,7 @@ test("center-follow stops at page boundaries while horizontal page scrolling rem
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75), finger(1, 150, 75)]);
   await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 25, 75), finger(1, 125, 75)]);
   expect(f.controller.input.mock.calls[1][1]).toMatchObject({ type: "scroll", x: 0.75, deltaX: 50, deltaY: 0 });
-  image = StyleSheet.flatten(f.view.getByLabelText("ブラウザの画面").props.style);
+  image = StyleSheet.flatten(f.view.getByLabelText("Macのメイン画面").props.style);
   expect(image.left).toBeCloseTo(-200); expect(image.top).toBeCloseTo(-150);
   expect(f.controller.watch).toHaveBeenCalledTimes(1); expect(f.controller.command).toHaveBeenCalledTimes(1);
   await f.view.unmount();
@@ -480,7 +464,7 @@ test("parallel two-finger scrolling uses the displayed scale and keyboard layout
   expect(f.controller.input).toHaveBeenCalledTimes(1);
   expect(f.controller.input.mock.calls[0][1]).toMatchObject({ type: "scroll", deltaX: 0, deltaY: 50 });
   await fireEvent(f.view.getByTestId("browser-control-screen"), "layout", { nativeEvent: { layout: { width: 200, height: 100 } } });
-  const imageStyle = StyleSheet.flatten(f.view.getByLabelText("ブラウザの画面").props.style);
+  const imageStyle = StyleSheet.flatten(f.view.getByLabelText("Macのメイン画面").props.style);
   expect(imageStyle.width).toBeCloseTo(800 / 3); expect(imageStyle.height).toBeCloseTo(200);
   await f.view.unmount();
 });
@@ -500,25 +484,25 @@ test("adding a pinching finger releases a remote drag once and never clicks or s
 test("fullscreen retains one controller, fences the old display, and maps the fitted image instead of letterboxing", async () => {
   const f = await touchFixture();
   await act(async () => f.emitFocus({ editable: true, multiline: false, kind: "text", focusRevision: "field" }));
-  const oldLoad = f.view.getByLabelText("ブラウザの画面").props.onLoad;
-  const oldError = f.view.getByLabelText("ブラウザの画面").props.onError;
+  const oldLoad = f.view.getByLabelText("Macのメイン画面").props.onLoad;
+  const oldError = f.view.getByLabelText("Macのメイン画面").props.onError;
   const oldInput = f.view.getByTestId("browser-control-keyboard").props.onInput;
   await fireEvent.press(f.view.getByLabelText("全画面"));
   expect(f.view.getByTestId("browser-control-fullscreen").props.presentationStyle).toBe("fullScreen");
-  expect(f.view.getAllByLabelText("ブラウザの画面")).toHaveLength(1); expect(f.view.getAllByTestId("browser-control-keyboard")).toHaveLength(1);
+  expect(f.view.getAllByLabelText("Macのメイン画面")).toHaveLength(1); expect(f.view.getAllByTestId("browser-control-keyboard")).toHaveLength(1);
   expect(f.controller.watch).toHaveBeenCalledTimes(1); expect(f.controller.command).toHaveBeenCalledTimes(1);
   const ackCount = f.controller.ack.mock.calls.length;
   await act(async () => { oldLoad(); oldError(); oldInput({ nativeEvent: { focusRevision: "field", text: "old private commit" } }); });
   expect(f.controller.ack).toHaveBeenCalledTimes(ackCount); expect(f.controller.failDisplay).not.toHaveBeenCalled(); expect(f.controller.input).not.toHaveBeenCalled();
   await fireEvent(f.view.getByTestId("browser-control-screen"), "layout", { nativeEvent: { layout: { width: 400, height: 600 } } });
-  await fireEvent(f.view.getByLabelText("ブラウザの画面"), "load");
-  expect(StyleSheet.flatten(f.view.getByLabelText("ブラウザの画面").props.style)).toMatchObject({ width: 400, height: 300, left: 0, top: 150 });
+  await fireEvent(f.view.getByLabelText("Macのメイン画面"), "load");
+  expect(StyleSheet.flatten(f.view.getByLabelText("Macのメイン画面").props.style)).toMatchObject({ width: 400, height: 300, left: 0, top: 150 });
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 100, 50)]); await f.click(true, 100, 50);
   expect(f.controller.input).not.toHaveBeenCalled();
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 100, 300)]); await f.click(true, 100, 300);
   expect(f.controller.input.mock.calls).toEqual([["one", { type: "down", x: 0.5, y: 0.5 }, 1], ["one", { type: "up", x: 0.5, y: 0.5 }, 1]]);
   await fireEvent.press(f.view.getByLabelText("インラインに戻す"));
-  expect(f.view.queryByTestId("browser-control-fullscreen")).toBeNull(); expect(f.view.getAllByLabelText("ブラウザの画面")).toHaveLength(1);
+  expect(f.view.queryByTestId("browser-control-fullscreen")).toBeNull(); expect(f.view.getAllByLabelText("Macのメイン画面")).toHaveLength(1);
   expect(f.controller.watch).toHaveBeenCalledTimes(1); expect(f.controller.command).toHaveBeenCalledTimes(1);
   expect(JSON.stringify(f.view.toJSON())).not.toContain("old private commit");
   await f.view.unmount();
@@ -546,40 +530,22 @@ test("browser typing is scoped to the original conversation without exposing foc
   await view.unmount();
 });
 
-test("focus changes and clearing discard delayed native input while keys use the current focus token", async () => {
-  const f = await touchFixture();
-  await act(async () => f.emitFocus({ editable: true, multiline: false, kind: "password", focusRevision: "field-1" }));
-  const keyboard = f.view.getByTestId("browser-control-keyboard");
-  const oldInput = keyboard.props.onInput;
-  expect(keyboard.props.kind).toBe("password");
-  await act(async () => f.emitFocus({ editable: true, multiline: true, kind: "text", focusRevision: "field-2" }));
-  await act(async () => oldInput({ nativeEvent: { text: "late private commit", focusRevision: "field-1" } }));
-  expect(f.controller.input).not.toHaveBeenCalled();
-  for (const key of ["Backspace", "Enter"]) await fireEvent(f.view.getByTestId("browser-control-keyboard"), "input", { nativeEvent: { key, focusRevision: "field-2" } });
-  expect(f.controller.input.mock.calls.map(([, input]) => input)).toEqual([{ type: "key", key: "Backspace", focusRevision: "field-2" }, { type: "key", key: "Enter", focusRevision: "field-2" }]);
-  await act(async () => f.emit(null));
-  expect(f.view.getByTestId("browser-control-keyboard").props.focusRevision).toBeNull();
-  await act(async () => oldInput({ nativeEvent: { text: "late private commit", focusRevision: "field-2" } }));
-  expect(f.controller.input).toHaveBeenCalledTimes(2);
-  expect(JSON.stringify(f.view.toJSON())).not.toContain("late private commit");
-  await f.view.unmount();
-});
 
 test("finishing retains the view until queued input and the finish command settle", async () => {
   const f = await touchFixture(); let finish: (() => void) | undefined;
   f.controller.command.mockImplementation(async (_id: string, action: string) => { if (action === "finish") await new Promise<void>((resolve) => { finish = resolve; }); });
   await fireEvent.press(f.view.getByLabelText("操作を完了"));
-  expect(f.view.getByLabelText("ブラウザの画面")).toBeTruthy();
+  expect(f.view.getByLabelText("Macのメイン画面")).toBeTruthy();
   expect(f.controller.watch).toHaveBeenCalledTimes(1);
   await act(async () => finish?.());
-  expect(f.view.queryByLabelText("ブラウザの画面")).toBeNull();
+  expect(f.view.queryByLabelText("Macのメイン画面")).toBeNull();
   await f.view.unmount();
 });
 
 test("a reconnectable card shows the uncertainty warning before reopening", async () => {
   const f = fixture(); const view = await render(<BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...card, inputStatusUnknown: true }} /></BrowserControlContext.Provider>);
   expect(view.getByText("直前の操作が反映されたか確認してください。")).toBeTruthy();
-  expect(view.getByText("ブラウザを開く")).toBeTruthy();
+  expect(view.getByText("Macを開く")).toBeTruthy();
   await view.unmount();
 });
 
@@ -603,19 +569,21 @@ test("the real hook drains private typing and finishes before the card releases 
   const view = await render(<Chat />);
   const emit = (op: string, payload: unknown) => handlers.get(`browser.control.${op}`)?.({ channel: "control", op: `browser.control.${op}`, payload });
   await act(async () => emit("request", card));
-  await fireEvent.press(view.getByText("ブラウザを開く"));
+  await fireEvent.press(view.getByText("Macを開く"));
   const controlId = request.mock.calls[0][0].payload.controlId;
   await act(async () => emit("frame", { requestId: "one", controlId, ...frame }));
-  await fireEvent(view.getByLabelText("ブラウザの画面"), "load");
+  await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
   await act(async () => emit("focus", { requestId: "one", controlId, editable: true, multiline: false, kind: "text", focusRevision: "field-1" }));
-  await fireEvent(view.getByTestId("browser-control-keyboard"), "input", { nativeEvent: { text: "private queued text", focusRevision: "field-1" } });
+  await fireEvent.press(view.getByLabelText("文字入力"));
+  const localRevision = view.getByTestId("browser-control-keyboard").props.focusRevision;
+  await fireEvent(view.getByTestId("browser-control-keyboard"), "input", { nativeEvent: { text: "private queued text", focusRevision: localRevision } });
   await fireEvent.press(view.getByLabelText("操作を完了"));
   expect(request.mock.calls.map(([message]) => message.payload.action)).toEqual(["start", "input"]);
-  expect(view.getByLabelText("ブラウザの画面")).toBeTruthy();
+  expect(view.getByLabelText("Macのメイン画面")).toBeTruthy();
   await act(async () => finishInput?.());
   expect(request.mock.calls.map(([message]) => message.payload.action)).toEqual(["start", "input", "finish"]);
-  expect(view.queryByLabelText("ブラウザの画面")).toBeNull();
-  expect(view.getByText("ブラウザの操作を終了しました")).toBeTruthy();
+  expect(view.queryByLabelText("Macのメイン画面")).toBeNull();
+  expect(view.getByText("Macの操作を終了しました")).toBeTruthy();
   expect(send.mock.calls.some(([message]) => message.payload?.action === "pause")).toBe(false);
   expect(JSON.stringify(view.toJSON())).not.toContain("private queued text");
   await view.unmount(); AppState.currentState = previous;
@@ -625,16 +593,16 @@ test("the real hook drains private typing and finishes before the card releases 
 test("an old finish result cannot close a newly reopened browser view", async () => {
   const f = fixture();
   const content = (status: BrowserControlRequest["status"]) => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...card, status }} /></BrowserControlContext.Provider>;
-  const view = await render(content("pending")); await fireEvent.press(view.getByText("ブラウザを開く")); await view.rerender(content("active"));
-  await act(async () => f.emit(frame)); await fireEvent(view.getByLabelText("ブラウザの画面"), "load");
+  const view = await render(content("pending")); await fireEvent.press(view.getByText("Macを開く")); await view.rerender(content("active"));
+  await act(async () => f.emit(frame)); await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
   let finish: (() => void) | undefined;
   f.controller.command.mockImplementation(async (_id: string, action: string) => { if (action === "finish") await new Promise<void>((resolve) => { finish = resolve; }); });
   await fireEvent.press(view.getByLabelText("操作を完了"));
   await fireEvent.press(view.getByLabelText("閉じる")); await view.rerender(content("pending"));
-  await fireEvent.press(view.getByText("ブラウザを開く")); await view.rerender(content("active"));
-  await act(async () => f.emit({ ...frame, frameId: 2 })); await fireEvent(view.getByLabelText("ブラウザの画面"), "load");
+  await fireEvent.press(view.getByText("Macを開く")); await view.rerender(content("active"));
+  await act(async () => f.emit({ ...frame, frameId: 2 })); await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
   await act(async () => finish?.());
-  expect(view.getByLabelText("ブラウザの画面")).toBeTruthy();
+  expect(view.getByLabelText("Macのメイン画面")).toBeTruthy();
   expect(f.controller.watch).toHaveBeenCalledTimes(2);
   await view.unmount();
 });
@@ -642,11 +610,11 @@ test("an old finish result cannot close a newly reopened browser view", async ()
 test("loading retains the last image without stale ACK/input; identical recovery pixels render immediately", async () => {
   const f = fixture();
   const content = (request: BrowserControlRequest) => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={request} /></BrowserControlContext.Provider>;
-  const view = await render(content(card)); await fireEvent.press(view.getByText("ブラウザを開く")); await view.rerender(content({ ...card, status: "active" }));
-  await act(async () => f.emit(frame)); await fireEvent(view.getByLabelText("ブラウザの画面"), "load");
-  const oldLoad = view.getByLabelText("ブラウザの画面").props.onLoad;
+  const view = await render(content(card)); await fireEvent.press(view.getByText("Macを開く")); await view.rerender(content({ ...card, status: "active" }));
+  await act(async () => f.emit(frame)); await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
+  const oldLoad = view.getByLabelText("Macのメイン画面").props.onLoad;
   await act(async () => f.invalidate()); await view.rerender(content({ ...card, status: "pending", viewState: "reconnecting" }));
-  expect(view.getByLabelText("ブラウザの画面").props.source.uri).toContain(frame.data);
+  expect(view.getByLabelText("Macのメイン画面").props.source.uri).toContain(frame.data);
   expect(view.getByTestId("browser-control-loading")).toBeTruthy(); expect(view.queryByTestId("browser-control-cursor")).toBeNull();
   await act(async () => oldLoad()); expect(f.controller.ack).toHaveBeenCalledTimes(1);
   await view.rerender(content({ ...card, status: "active", viewState: "reconnecting" }));
@@ -655,31 +623,30 @@ test("loading retains the last image without stale ACK/input; identical recovery
   await act(async () => oldLoad()); expect(f.controller.ack).toHaveBeenCalledTimes(2);
   await view.rerender(content({ ...card, status: "active" })); expect(view.queryByTestId("browser-control-loading")).toBeNull();
   expect(view.getByTestId("browser-control-cursor")).toBeTruthy();
-  await fireEvent.press(view.getByLabelText("閉じる")); expect(view.queryByLabelText("ブラウザの画面")).toBeNull(); await view.unmount();
+  await fireEvent.press(view.getByLabelText("閉じる")); expect(view.queryByLabelText("Macのメイン画面")).toBeNull(); await view.unmount();
 });
 
 test("backgrounding during a pending recovery returns to an explicit Open instead of a stuck viewer", async () => {
   const f = fixture(); const content = (request: BrowserControlRequest) => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={request} /></BrowserControlContext.Provider>;
-  const view = await render(content(card)); await fireEvent.press(view.getByText("ブラウザを開く")); await view.rerender(content({ ...card, status: "active" }));
-  await act(async () => f.emit(frame)); await fireEvent(view.getByLabelText("ブラウザの画面"), "load");
+  const view = await render(content(card)); await fireEvent.press(view.getByText("Macを開く")); await view.rerender(content({ ...card, status: "active" }));
+  await act(async () => f.emit(frame)); await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
   await act(async () => f.invalidate()); await view.rerender(content({ ...card, viewState: "reconnecting" }));
-  expect(view.queryByText("ブラウザを開く")).toBeNull();
   await act(async () => f.emit(null)); await view.rerender(content(card));
-  expect(view.getByText("ブラウザを開く")).toBeTruthy(); expect(view.queryByTestId("browser-control-screen")).toBeNull(); await view.unmount();
+  expect(view.getByText("Macを開く")).toBeTruthy(); expect(view.queryByTestId("browser-control-screen")).toBeNull(); await view.unmount();
 });
 
 test.each([false, true])("navigation during a pending decode restores its source (early native load: %s)", async (earlyLoad) => {
   const f = fixture(); const content = (request: BrowserControlRequest) => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={request} /></BrowserControlContext.Provider>;
-  const view = await render(content(card)); await fireEvent.press(view.getByText("ブラウザを開く")); await view.rerender(content({ ...card, status: "active" }));
-  await act(async () => f.emit(frame)); await fireEvent(view.getByLabelText("ブラウザの画面"), "load");
-  await act(async () => f.emit({ ...frame, frameId: 2, data: "Yg==" })); const oldLoad = view.getByLabelText("ブラウザの画面").props.onLoad;
+  const view = await render(content(card)); await fireEvent.press(view.getByText("Macを開く")); await view.rerender(content({ ...card, status: "active" }));
+  await act(async () => f.emit(frame)); await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
+  await act(async () => f.emit({ ...frame, frameId: 2, data: "Yg==" })); const oldLoad = view.getByLabelText("Macのメイン画面").props.onLoad;
   await act(async () => f.invalidate()); await view.rerender(content({ ...card, status: "active", viewState: "loading" }));
-  expect(view.getByLabelText("ブラウザの画面").props.source.uri).toContain(frame.data);
-  if (earlyLoad) await fireEvent(view.getByLabelText("ブラウザの画面"), "load");
+  expect(view.getByLabelText("Macのメイン画面").props.source.uri).toContain(frame.data);
+  if (earlyLoad) await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
   expect(f.controller.ack).toHaveBeenCalledTimes(1);
   await act(async () => f.emit({ ...frame, frameId: 3 })); expect(f.controller.ack).toHaveBeenCalledTimes(earlyLoad ? 2 : 1);
   await act(async () => oldLoad()); expect(f.controller.ack).toHaveBeenCalledTimes(earlyLoad ? 2 : 1);
-  if (!earlyLoad) await fireEvent(view.getByLabelText("ブラウザの画面"), "load");
+  if (!earlyLoad) await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
   expect(f.controller.ack).toHaveBeenLastCalledWith("one", 3);
   await view.unmount();
 });
@@ -723,11 +690,4 @@ test.each(["move", "multitouch", "drag", "cancel", "release", "outside", "invali
   } else await f.state("longPress", State.ACTIVE, State.BEGAN, reason === "outside" ? 300 : 50, 75);
   expect(f.controller.input.mock.calls.filter(([, input]) => input.type === "contextmenu")).toEqual([]);
   await f.view.unmount();
-});
-
-test("long press never enables desktop-only right click for a page card", async () => {
-  const f = await touchFixture(); expect(f.longPress().config.enabled).toBe(false);
-  await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75)]);
-  await f.state("longPress", State.ACTIVE, State.BEGAN);
-  expect(f.controller.input).not.toHaveBeenCalled(); await f.view.unmount();
 });

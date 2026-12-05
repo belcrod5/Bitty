@@ -55,7 +55,8 @@ for (const target of ['codex', 'claude']) test(`${target} browser control skill 
   assert.equal((await f.run('--apply')).code, 0);
   assert.equal((await fs.lstat(f.root)).isSymbolicLink(), true);
   const result = await execFile(process.execPath, [path.join(f.root, 'scripts/bitty-browser-control.mjs'), '--help'], { cwd: f.home });
-  assert.match(result.stdout, /--cdp-url/);
+  assert.match(result.stdout, /--desktop/);
+  assert.doesNotMatch(result.stdout, /--cdp-url|--profile/);
   assert.deepEqual(await fs.readdir(path.dirname(f.root)), ['bitty-browser-control']);
   assert.notEqual((await f.run('--skill', '../other')).code, 0);
 });

@@ -1083,7 +1083,7 @@ test("expanding learning details and loading their metadata keep the message anc
 
 test("browser status and layout changes preserve the history position until the user scrolls again", async () => {
   const scrollToEnd = jest.spyOn(ScrollView.prototype, "scrollToEnd").mockImplementation(() => undefined);
-  const card: BrowserControlRequest = { requestId: "browser", status: "pending", label: "Browser",
+  const card: BrowserControlRequest = { scope: "desktop", requestId: "browser", status: "pending", label: "Browser",
     createdAt: "2026-11-26T00:01:00Z", origin: "https://example.com",
     target: { kind: "orchestrator", orchestratorId: "main" } };
   const controller = { requests: [card], typingRequestId: null as string | null, requestDesktop: jest.fn(async () => "direct"), command: jest.fn(async () => {}), input: jest.fn(async () => {}), ack: jest.fn(), failDisplay: jest.fn(), watch: jest.fn(() => () => {}) };
@@ -1118,7 +1118,7 @@ test("browser status and layout changes preserve the history position until the 
 });
 
 test("browser typing hides only the matching orchestrator footer and restores its mounted draft", async () => {
-  const card = (id: string, orchestratorId: string): BrowserControlRequest => ({ requestId: id, status: "active", label: "Browser",
+  const card = (id: string, orchestratorId: string): BrowserControlRequest => ({ scope: "desktop", requestId: id, status: "active", label: "Browser",
     createdAt: "2026-11-26T00:01:00Z", origin: "https://example.com", target: { kind: "orchestrator", orchestratorId } });
   const controller = { requests: [card("one", "main"), card("two", "other")], typingRequestId: null as string | null, requestDesktop: jest.fn(async () => "direct"),
     command: jest.fn(async () => {}), input: jest.fn(async () => {}), ack: jest.fn(), failDisplay: jest.fn(), watch: jest.fn(() => () => {}) };
