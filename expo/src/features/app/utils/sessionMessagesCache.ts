@@ -1,4 +1,5 @@
 import { parseMediaImages } from "../../agent/media";
+import { parseReplyQuestions } from "../../agent/questions";
 import type { RunnerSessionMessage } from "../hooks/useLlmSessionExplorer";
 import { utf8ByteLength } from "../../ws/networkUsageMetrics";
 
@@ -8,7 +9,7 @@ import { utf8ByteLength } from "../../ws/networkUsageMetrics";
 
 // キャッシュフォーマットのバージョン。行スキーマやヘッダを変えるときはインクリメントする。
 // 不一致のキャッシュは読み込まず破棄する(旧フォーマットのマイグレーションはしない)。
-export const SESSION_MESSAGES_CACHE_VERSION = 4;
+export const SESSION_MESSAGES_CACHE_VERSION = 5;
 export const SESSION_MESSAGES_CACHE_DIR_NAME = "session-messages-cache";
 export const SESSION_MESSAGES_CACHE_INDEX_FILE_NAME = "index.json";
 // 容量とmoreAfter連鎖の上限。⑤(通信量計測)の結果に合わせてここだけ調整する。
@@ -176,6 +177,7 @@ function parseCachedRow(raw: unknown): RunnerSessionMessage | null {
     : undefined;
   return {
     role: role as RunnerSessionMessage["role"],
+    questions: role === "assistant" ? parseReplyQuestions(item.questions) : undefined,
     content,
     at: String(item.at || "").trim(),
     ...(item.kind === "internal_context" || item.kind === "unclassified_context" || item.kind === "sidechain"

@@ -134,6 +134,18 @@ describe("PushNotificationRegistrar", () => {
     mockRegisterPushDevice.mockResolvedValue(true);
   });
 
+  it("opens the correct chat once when a pending-question notification launches the app", async () => {
+    const response = { actionIdentifier: Notifications.DEFAULT_ACTION_IDENTIFIER,
+      notification: { request: { identifier: "question-1", content: { categoryIdentifier: "USER_INPUT_REQUEST",
+        data: { backendId: "codex", sessionId: "question-chat", directory: "/work/project" } } } } };
+    (Notifications.getLastNotificationResponse as jest.Mock).mockReturnValue(response);
+    await render(<PushNotificationRegistrar />);
+    capturedResponseListener?.(response);
+    expect(mockSetPendingPushSessionTarget).toHaveBeenCalledTimes(1);
+    expect(mockSetPendingPushSessionTarget).toHaveBeenCalledWith({ backendId: "codex", sessionId: "question-chat", directory: "/work/project" });
+    expect(mockHandlePushApprovalAction).not.toHaveBeenCalled();
+  });
+
   it("routes a cold-start voice completion tap to its logical orchestrator once", async () => {
     const response = { actionIdentifier: Notifications.DEFAULT_ACTION_IDENTIFIER,
       notification: { request: { identifier: "voice-1", content: {

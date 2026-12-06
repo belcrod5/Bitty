@@ -101,6 +101,8 @@ export function createCodexAppServerClient({
         const handlers = message.method === "account/chatgptAuthTokens/refresh"
           ? (typeof authRefreshHandler === "function" ? [authRefreshHandler] : [])
           : [...serverRequestHandlers];
+        // Idle session subscriptions have no consumer and must not resolve a live owner's broadcast.
+        if (message.method !== "account/chatgptAuthTokens/refresh" && typeof threadId === "string" && handlers.length === 0) return;
         for (const handler of handlers) {
           const result = await handler(message);
           if (typeof result !== "undefined") {
@@ -191,8 +193,14 @@ export function createCodexAppServerClient({
     };
     const waiter = { finish, handle };
     completionWaiters.add(waiter);
-    timer = setTimeout(finish, turnCompletionTimeoutMs);
-    return { promise, expect };
+    const pauseTimeout = () => { clearTimeout(timer); timer = null; };
+    const resumeTimeout = () => {
+      if (!completionWaiters.has(waiter)) return;
+      pauseTimeout();
+      timer = setTimeout(finish, turnCompletionTimeoutMs);
+    };
+    resumeTimeout();
+    return { promise, expect, pauseTimeout, resumeTimeout };
   };
   if (signal) {
     const abort = () => close(1000, "aborted");

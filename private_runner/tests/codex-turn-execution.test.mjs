@@ -84,7 +84,9 @@ function startCodexActionRun({ method, decision, dynamicTools = null, requestPar
     });
     return { turn: { id: "turn-1" } };
   };
-  client.waitForTurnCompletion = () => ({ promise: completion, expect() {} });
+  client.waitForTurnCompletion = () => ({ promise: completion, expect() {},
+    pauseTimeout() { client.calls.push({ kind: "completion-timeout-paused" }); },
+    resumeTimeout() { client.calls.push({ kind: "completion-timeout-resumed" }); } });
   client.close = () => {};
   const backend = createCodexBackend({
     createClient: () => client,
@@ -155,6 +157,21 @@ for (const foreignIdentity of [{ threadId: "other-thread" }, { turnId: "other-tu
   });
 }
 
+test("async question metadata remains on the assistant item after the turn completes", async () => {
+  const questions = [{ title: "Which?", options: ["A", "B"] }, { title: "Anything else?" }];
+  const client = fakeClient([
+    { method: "item/completed", params: { item: { id: "async-question", type: "agentMessage", text: "Which?", delivery: "async", questions } } },
+    { method: "turn/completed", params: { turn: { status: "completed" } } },
+  ]);
+  const events = [];
+  const backend = createCodexBackend({ createClient: () => client, resolveSessionCwd: async () => "/workspace" });
+  await backend.startTurn({ runId: "async", cwd: "/workspace", input: { blocks: [{ type: "text", text: "ask" }] },
+    policyProfileId: "codex-never", resolveSession() {}, emit: (type, payload) => events.push({ type, payload }) });
+  assert.deepEqual(events.find((event) => event.type === "item.completed").payload.questions, questions);
+  assert.equal(events.some((event) => event.type.startsWith("action.")), false);
+  await backend.close();
+});
+
 test("Codex questions use the existing result action and preserve the native request", async () => {
   const run = startCodexActionRun({ method: "item/tool/requestUserInput", decision: "result", requestParams: questionParams });
   const result = { answers: { q1: { answers: ["B"] } } };
@@ -166,6 +183,15 @@ test("Codex questions use the existing result action and preserve the native req
   assert.deepEqual(run.nativeResponse(), result);
   assert.equal(run.events.filter((event) => event.type === "action.resolved").length, 1);
   assert.equal(run.events.find((event) => event.type === "action.resolved").payload.outcome, "completed");
+});
+
+test("multiple question IDs and free-form answers return unchanged to the original question RPC", async () => {
+  const params = { ...questionParams, questions: [...questionParams.questions,
+    { id: "secret", header: "Secret", question: "Password?", isSecret: true, isOther: true, options: null }] };
+  const run = startCodexActionRun({ method: "item/tool/requestUserInput", decision: "result", requestParams: params });
+  const result = { answers: { q1: { answers: ["another option"] }, secret: { answers: ["private answer"] } } };
+  await run.respond({ result });
+  assert.deepEqual(run.nativeResponse(), result);
 });
 
 test("declining a question returns empty answers without interrupting the turn", async () => {
@@ -190,19 +216,16 @@ test("an invalid question answer does not consume the request and a last-second 
 });
 
 for (const isBlocking of [true, false]) {
-  test(`unanswered ${isBlocking ? "blocking" : "nonblocking"} questions expire at 60 seconds without a client`, async (t) => {
+  test(`unanswered ${isBlocking ? "blocking" : "nonblocking"} questions remain pending without a client`, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
-    const run = startCodexActionRun({ method: "item/tool/requestUserInput", requestParams: { ...questionParams, isBlocking } });
-    const request = await run.requested;
-    assert.equal(request.startedAtMs, 1000);
-    t.mock.timers.tick(59_999);
+    const run = startCodexActionRun({ method: "item/tool/requestUserInput", decision: "result", requestParams: { ...questionParams, isBlocking } });
+    await run.requested;
+    t.mock.timers.tick(7 * 24 * 60 * 60 * 1000);
+    assert.equal(run.client.calls.filter((call) => call.kind === "completion-timeout-paused").length, 1);
     assert.equal(run.events.some((event) => event.type === "action.resolved"), false);
-    t.mock.timers.tick(1);
-    await run.turn;
-    assert.deepEqual(run.nativeResponse(), { answers: {} });
-    assert.deepEqual(run.events.filter((event) => event.type === "action.resolved").map((event) => event.payload), [
-      { requestId: "action-1", outcome: "expired" },
-    ]);
+    await run.respond({ result: { answers: { q1: { answers: ["A free-form reply"] } } } });
+    assert.deepEqual(run.nativeResponse(), { answers: { q1: { answers: ["A free-form reply"] } } });
+    assert.equal(run.client.calls.filter((call) => call.kind === "completion-timeout-resumed").length, 1);
     await assert.rejects(run.backend.respondToAction({ runId: "run-action", requestId: "action-1", decision: "result", result: { answers: {} } }));
   });
 }
@@ -231,17 +254,6 @@ test("turn completion clears a pending question and its deadline", async (t) => 
   await run.turn;
   t.mock.timers.tick(60_000);
   assert.equal(run.events.filter((event) => event.type === "action.resolved").length, 1);
-  assert.deepEqual(run.nativeResponse(), { answers: {} });
-});
-
-test("an answer after the deadline is rejected even before the timer callback runs", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
-  const run = startCodexActionRun({ method: "item/tool/requestUserInput", requestParams: questionParams });
-  await run.requested;
-  t.mock.timers.setTime(61_000);
-  await assert.rejects(run.backend.respondToAction({ runId: "run-action", requestId: "action-1", decision: "result",
-    result: { answers: { q1: { answers: ["A"] } } } }), (error) => error.code === "action_expired");
-  await run.turn;
   assert.deepEqual(run.nativeResponse(), { answers: {} });
 });
 

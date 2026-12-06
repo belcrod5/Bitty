@@ -81,9 +81,9 @@ export async function registerPushDevice({
   return Boolean(data?.ok);
 }
 
-// Scheduled failures use a system alert because they can occur before a conversation exists.
+// Pending questions also need a system alert when the user is viewing another chat.
 export function resolveForegroundNotificationBehavior(categoryIdentifier?: string | null) {
-  const failed = categoryIdentifier === "SCHEDULE_FAILED";
+  const failed = categoryIdentifier === "SCHEDULE_FAILED" || categoryIdentifier === "USER_INPUT_REQUEST";
   return {
     shouldShowBanner: failed,
     shouldShowList: failed,

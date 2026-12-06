@@ -227,3 +227,13 @@ describe("isCacheSafeSessionId", () => {
     expect(isCacheSafeSessionId("a..b")).toBe(false);
   });
 });
+
+test("async questions survive disk-cache hydration; old caches are discarded to refetch missing metadata", () => {
+  const questions = [{ title: "Which?", options: ["A", "B"] }, { title: "Anything else?" }];
+  const serialized = serializeSessionCacheFile("session-1", { rows: [row("question", "Which?", { questions })],
+    latestCursor: "latest", olderCursor: null, trimmed: false }, Date.now());
+  expect(parseSessionCacheFile(serialized, "session-1")?.rows[0].questions).toEqual(questions);
+  const lines = serialized.split("\n");
+  lines[0] = JSON.stringify({ ...JSON.parse(lines[0]), v: 4 });
+  expect(parseSessionCacheFile(lines.join("\n"), "session-1")).toBeNull();
+});

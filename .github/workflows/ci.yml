@@ -53,6 +53,10 @@ jobs:
         working-directory: expo
         run: npx jest --runInBand --silent src/features/agent/client.test.ts src/features/agent/media.test.ts src/features/app/hooks/useChatMediaDraft.test.tsx src/features/app/hooks/useChatMediaSnapshot.test.tsx src/features/app/hooks/useChatThumbnail.test.tsx src/features/app/hooks/useComposerImagePaste.test.tsx src/features/app/hooks/useSessionMessagesCacheController.test.ts src/features/app/components/ChatMediaImages.test.tsx src/features/app/components/ComposerImageAttachment.test.tsx src/features/app/components/ComposerCameraButton.test.tsx src/features/app/components/ComposerFullscreenEditor.test.tsx src/features/app/AppRoot.modalProviders.test.ts src/features/app/components/AppModal.macos.test.tsx src/features/app/utils/chatMedia.test.ts src/features/app/utils/chatMediaDraftFiles.test.ts src/features/app/utils/chatMediaThumbnailCache.test.ts src/features/app/utils/sessionMessagesCache.test.ts src/features/app/hooks/useLlmSessionExplorer.test.ts
 
+      - name: Test question choices and saved chat history
+        working-directory: expo
+        run: npx jest --runInBand --silent src/features/app/hooks/useCodexReplyRequest.test.tsx src/features/app/hooks/useCodexRelayObserverStartController.test.tsx src/features/app/utils/sessionRestore.test.ts src/features/app/utils/sessionRestoreRuntimeSnapshot.test.ts src/features/app/components/UserInputModal.test.tsx src/features/app/hooks/useUserInputRequestController.test.tsx src/features/app/hooks/useVoiceUserInput.test.tsx src/features/app/hooks/useChatUserInput.test.tsx src/features/app/components/UserInputForm.test.tsx src/features/app/components/PushNotificationRegistrar.test.tsx src/features/app/utils/pushNotifications.test.ts
+
       - name: Install private runner dependencies
         working-directory: private_runner
         run: npm ci
@@ -64,6 +68,9 @@ jobs:
 
       - name: Test durable chat media and provider boundaries
         run: node --test private_runner/tests/chat-media-image.test.mjs private_runner/tests/chat-media-store.test.mjs private_runner/tests/chat-media-retention.test.mjs private_runner/tests/chat-media-http.test.mjs private_runner/tests/agent-media.test.mjs private_runner/tests/codex-media.test.mjs private_runner/tests/generated-image-retention.test.mjs private_runner/tests/runtime-log-writer.test.mjs private_runner/tests/runtime-storage-maintenance.test.mjs private_runner/tests/run-local-script.test.mjs
+
+      - name: Test structured Codex questions and rollout history
+        run: node --test private_runner/tests/codex-questions.test.mjs private_runner/tests/llm-session-rollout-readers.test.mjs private_runner/tests/agent-transport.test.mjs private_runner/tests/approval-push-service.test.mjs
 
       - name: Test Runner authentication and local control
         run: node --test private_runner/tests/runner-login.test.mjs private_runner/tests/runner-login-cli.test.mjs private_runner/tests/runner-login-location.test.mjs private_runner/tests/runner-local-https.test.mjs private_runner/tests/runner-control-cli.test.mjs private_runner/tests/runner-websocket-upgrade.test.mjs

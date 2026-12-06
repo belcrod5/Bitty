@@ -115,7 +115,8 @@ export function createLlmSessionHistoryPageReader(deps) {
       if (pair) {
         const response = candidate.source === "response_message" ? candidate : older;
         resolved.push({
-          row: response.row,
+          row: { ...response.row,
+            ...(candidate.row.questions || older.row.questions ? { questions: candidate.row.questions || older.row.questions } : {}) },
           start: Math.min(candidate.start, older.start),
           end: Math.max(candidate.lineEnd || 0, older.lineEnd || 0),
           latestRecordEnd: Math.max(

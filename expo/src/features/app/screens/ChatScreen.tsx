@@ -2,6 +2,9 @@ import { parseSlashCommandInput } from "../utils/statusText";
 import { useRunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketContext";
 import { useChatMediaDraft } from "../hooks/useChatMediaDraft";
 import { useChatMediaSnapshot } from "../hooks/useChatMediaSnapshot";
+import { useChatUserInput } from "../hooks/useChatUserInput";
+import { UserInputForm } from "../components/UserInputForm";
+import { ReplyQuestions } from "../components/ReplyQuestions";
 import { ChatMediaImages } from "../components/ChatMediaImages";
 import { ComposerCameraButton } from "../components/ComposerCameraButton";
 import { ComposerImageAttachment } from "../components/ComposerImageAttachment";
@@ -577,6 +580,7 @@ export function ChatScreen({
   const miniBoardPrevSessionIdRef = useRef("");
   const usesPanelComposerState = isMiniBoardPopupMode && !!panelId;
   const runnerWebSocketManager = useRunnerWebSocketManager();
+  const userInput = useChatUserInput(runnerWebSocketManager, backendIdForView, selectedSessionIdForView);
   const transcriptForView = usesPanelComposerState ? panelTranscript : transcript;
   const setRawTranscriptForView = usesPanelComposerState ? setPanelTranscript : setTranscript;
   const mediaDraft = useChatMediaDraft({ runnerUrl, runnerToken, backendId: backendIdForView,
@@ -590,6 +594,9 @@ export function ChatScreen({
     setText: setPanelTranscript, setDraft: setComposerDraft,
   });
   const setTranscriptForView = mediaDraft.changeText;
+  const replyDraftScope = JSON.stringify([runnerClientStateScopeId, backendIdForView, selectedSessionIdForView]);
+  const replyDraftRef = useRef({ scope: replyDraftScope, text: transcriptForView, changeText: setTranscriptForView });
+  replyDraftRef.current = { scope: replyDraftScope, text: transcriptForView, changeText: setTranscriptForView };
   const [composerSubmitRequestId, setComposerSubmitRequestId] = useState(0);
   const hasComposerTextForView = Boolean(transcriptForView.trim() || mediaDraft.images.length);
   const showComposerFullscreenToggleForView = usesPanelComposerState
@@ -1786,6 +1793,7 @@ export function ChatScreen({
       && Number.isSafeInteger(message.outputTokens)
       && Number(message.outputTokens) >= 0;
     const inheritedFromParent = message.inheritedFromParent === true;
+    const showReplyQuestions = !isUser && !inheritedFromParent && !!message.questions?.length;
     const showSubagentBoundary = (
       !inheritedFromParent
       && index > 0
@@ -1854,7 +1862,7 @@ export function ChatScreen({
               onLocalFileLinkPress={openChatFileLinkContextMenu}
               onSelectedTextTtsPress={(selectedText) => readSelectedMessageText(message, selectedText)}
             />
-          ) : message.content ? (
+          ) : message.content && !showReplyQuestions ? (
             <MarkdownText
               content={message.content}
               resolveImageSource={resolveChatImageSource}
@@ -1867,6 +1875,11 @@ export function ChatScreen({
               onSelectedTextTtsPress={(selectedText) => readSelectedMessageText(message, selectedText)}
             />
           ) : null}
+          {showReplyQuestions ? <ReplyQuestions questions={message.questions!}
+            onSelect={(answer) => {
+              const draft = replyDraftRef.current;
+              if (draft.scope === replyDraftScope) draft.changeText(draft.text ? `${draft.text}\n${answer}` : answer);
+            }} /> : null}
           {mediaSnapshot.imagesForMessage(message).length > 0 ? <ChatMediaImages images={mediaSnapshot.imagesForMessage(message)} active={mediaSnapshot.isVisible(message)}
             identity={message.mediaIdentity && JSON.stringify(message.mediaIdentity) !== JSON.stringify(mediaDraft.identity) ? undefined : mediaDraft.identity}
             connection={{ runnerUrl, runnerToken }} /> : null}
@@ -2313,7 +2326,17 @@ export function ChatScreen({
               ) : null}
               ListFooterComponent={(
                 <>
-                  {replyLoadingForView ? (
+                  {userInput.error ? <TouchableOpacity onPress={userInput.retry} accessibilityRole="button" accessibilityLabel="質問を再取得">
+                    <Text style={styles.errorText}>{userInput.error} · タップして再試行</Text>
+                  </TouchableOpacity> : null}
+                  {userInput.requests.map((request) => <View key={`${request.runId}:${request.requestId}`} style={styles.chatMessageGroup}>
+                    <View style={[styles.chatBubble, styles.chatBubbleAssistant]}>
+                      <Text style={[styles.chatBubbleLabel, styles.chatBubbleLabelAssistant]}>ASSISTANT</Text>
+                      <UserInputForm questions={request.questions} disabled={!userInput.connected}
+                        onDecide={(response) => userInput.respond(request, response)} />
+                    </View>
+                  </View>)}
+                  {replyLoadingForView && !userInput.requests.length ? (
                     <View style={styles.chatMessageGroup}>
                       <View style={[styles.chatBubble, styles.chatBubbleAssistant]}>
                         <Text style={[styles.chatBubbleLabel, styles.chatBubbleLabelAssistant]}>ASSISTANT</Text>

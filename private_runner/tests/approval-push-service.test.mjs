@@ -219,3 +219,28 @@ test("keeps shared APNs 410 cleanup behavior", async () => {
   await waitFor(() => removed.length === 1);
   assert.deepEqual(removed, ["device-1"]);
 });
+
+
+test("pending questions send one default-tap notification to their chat without approval actions", async () => {
+  const { service, sent, actions } = createHarness();
+  const question = { ...approvalEvent({ backendId: "codex" }), payload: { requestId: "question", kind: "user_input", decisions: ["result"],
+    input: { params: { questions: [{ question: "Which option?" }] } } } };
+  service.onRunEvent(question);
+  service.onRunEvent({ ...question, sequence: 123 });
+  await waitFor(() => sent.length === 1);
+  assert.equal(sent[0].payload.aps.category, "USER_INPUT_REQUEST");
+  assert.equal(sent[0].payload.aps.sound, "default");
+  assert.equal(sent[0].payload.aps.alert.body, "Which option?");
+  assert.equal(sent[0].payload.backendId, "codex");
+  assert.equal(sent[0].payload.sessionId, "codex-session");
+  assert.equal(sent[0].payload.directory, "/work/project");
+  assert.equal(sent[0].payload.approvalId, undefined);
+  assert.equal(actions.length, 0);
+  service.onRunEvent({ ...question, type: "action.resolved", payload: { requestId: "question" } });
+  const stale = createHarness({ getAgentSessionBinding: async () => {
+    stale.service.onRunEvent({ ...question, type: "turn.interrupted", payload: {} }); return { canonicalCwd: "/work/project" };
+  } });
+  stale.service.onRunEvent(question);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(stale.sent.length, 0, "a resolved/cancelled request is not sent after async lookup");
+});

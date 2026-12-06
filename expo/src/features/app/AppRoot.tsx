@@ -74,8 +74,6 @@ import { useLlmRequestStatus } from "./hooks/useLlmRequestStatus";
 import { useCodexReplyRequest } from "./hooks/useCodexReplyRequest";
 import { useCalendarWriteRequestController } from "./hooks/useCalendarWriteRequestController";
 import { CalendarWriteApprovalModal } from "./components/CalendarWriteApprovalModal";
-import { UserInputModal } from "./components/UserInputModal";
-import { useUserInputRequestController } from "./hooks/useUserInputRequestController";
 import { createCalendarToolHandler, parseCalendarToolCall } from "../calendar/calendarToolHandler";
 import { recoverCalendarWriteLedger } from "../calendar/calendarWriteLedger";
 import { useLlmTraceStateController } from "./hooks/useLlmTraceStateController";
@@ -3104,12 +3102,8 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       },
     };
   }, [resolveSessionHistoryContext]);
-  const questionPopupSnapshot = drawerSessionPopupVisible
+  const drawerPopupSnapshot = drawerSessionPopupVisible
     ? panelRuntimeEntriesById[drawerSessionPopupPanelId]?.snapshot : null;
-  const visibleQuestionSessionId = questionPopupSnapshot
-    ? (questionPopupSnapshot.backendId === "codex" ? String(questionPopupSnapshot.selectedSessionId || "") : "")
-    : "";
-  const userInputController = useUserInputRequestController(visibleQuestionSessionId);
   const handleRuntimeApprovalRequest = useCallback(async (request: ApprovalRequest) => {
     const enrichedRequest = enrichApprovalRequestWithSessionContext(request);
     rememberRuntimeApprovalRequest(enrichedRequest);
@@ -3219,8 +3213,6 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     completeRuntimeRequestForRelayCompletion,
     onApprovalRequest: handleRuntimeApprovalRequest,
     onApprovalRequestResolved: handleRuntimeApprovalResolved,
-    onUserInputRequest: userInputController.ask,
-    onUserInputRequestResolved: userInputController.resolved,
     onAssistantTurnCompleted: handleRelayAssistantTurnCompleted,
     onRuntimeStatus: updateConversationRuntimeRequestStatus,
     ensureRuntimeRequestForRelay: ensureConversationRuntimeRequestForRelay,
@@ -4260,8 +4252,6 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     rememberKnownCodexThreadId,
     handleApprovalRequest: handleRuntimeApprovalRequest,
     onApprovalRequestResolved: handleRuntimeApprovalResolved,
-    onUserInputRequest: userInputController.ask,
-    onUserInputRequestResolved: userInputController.resolved,
     setSelectedThreadStatusType,
     appendLlmDelta,
     applyAssistantReply,
@@ -6261,7 +6251,6 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         request={calendarWriteController.request}
         onDecide={calendarWriteController.decide}
       />
-      <UserInputModal request={userInputController.request} onDecide={userInputController.decide} />
       </SafeAreaView>
       </View>
         </AppDrawerLayout>
@@ -6272,10 +6261,10 @@ function AppContent({ onReady }: { onReady?: () => void }) {
             safeAreaStyle={styles.drawerPopupSafeArea}
           >
             <PopupChatOverlay
-              target={questionPopupSnapshot ? { kind: "session", sessionRef: {
-                backendId: questionPopupSnapshot.backendId || "codex",
-                nativeSessionId: questionPopupSnapshot.sessionMaterialized === false ? null : questionPopupSnapshot.selectedSessionId || null,
-              }, cwd: questionPopupSnapshot.selectedDirectoryPath } : undefined}
+              target={drawerPopupSnapshot ? { kind: "session", sessionRef: {
+                backendId: drawerPopupSnapshot.backendId || "codex",
+                nativeSessionId: drawerPopupSnapshot.sessionMaterialized === false ? null : drawerPopupSnapshot.selectedSessionId || null,
+              }, cwd: drawerPopupSnapshot.selectedDirectoryPath } : undefined}
               visible={drawerSessionPopupVisible}
               panelId={drawerSessionPopupPanelId}
               cycleId={drawerSessionPopupCycleId}

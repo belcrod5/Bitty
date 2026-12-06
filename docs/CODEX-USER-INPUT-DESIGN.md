@@ -3,12 +3,48 @@
 ## 文書情報
 
 - 初回調査: 2026-10-01
-- 更新: 2026-10-02
-- 状態: 通常チャット・オーケストレータともユーザーの実機確認済み。PR前のレビューと最終検証済み
-- 確認したローカルCodex: `codex-cli 0.159.2`
+- 更新: 2026-12-06
+- 状態: 通常Codexチャットの非同期・待機型質問を更新。最新版は自動検証済み、実機確認待ち。旧voice経路の実機確認は履歴として下記に記録
+- 確認したローカルCodex: 今回 `codex-cli 0.172.0`、初期実装 `0.159.2`
 - 対象: 通常Agent経路と、開いているオーケストレータの質問表示・回答・60秒の期限処理
 
-## 現時点の方針
+## 2026-12-06: 読み込み順に依存せず同期質問を有効化
+
+同じDefaultモードの実チャットで、同期質問が一度表示された後に`request_user_input is unavailable in Default mode`で拒否された。Codex 0.172.0では、読み込み済みthreadへ`thread/resume`の`config`を渡してもfeature flagは更新されない。app-server再起動後、履歴表示・復元などの設定なしresumeが先にthreadを読み込むと、後続の通常Backendのresumeでtrueを渡しても質問は無効のままだった。
+
+共有app-serverの起動元`private_runner/run-local.sh`で`-c features.default_mode_request_user_input=true`を渡し、最初の読み込みから質問を有効にする。表示・履歴・compactの各呼び出しへ個別の設定を追加しない。`~/.codex/config.toml`やPlanモードは変更しない。非対話の新規ephemeral threadは既存の明示falseで無効を維持する。既にfalseで読み込み済みのthreadには後から適用されないため、反映時はRunnerだけでなく共有app-serverも含む`--mode full`で再起動する。
+
+隔離app-serverの回帰テストは、永続化したthreadをapp-server再起動後に設定なしobserverが先にresumeし、その接続を維持したまま別接続のBackendが同期質問する順序を検証する。従来起動では拒否され、実際の起動スクリプトから読み取ったfeature設定では元RPCへ回答して再開できる。起動設定がtrueでも、非対話threadの明示falseは有効であることを同時に確認する。
+
+共有native clientが購読だけを維持し、要求handlerを持たない場合は、broadcastされたthread付き要求へ未対応エラーを返さない。ほかの接続の質問を空回答で先に解決しないためで、handler解除後のidleなsession接続にも適用する。実handlerがある接続の未対応・失敗応答と認証refreshの専用handlerは維持する。隔離テストではobserverへの質問到着後も回答を遅らせ、モデルが元RPCへの回答まで待つことを確認する。
+
+## 2026-12-06: 待機型質問もチャット内で回答
+
+通常Codexチャットの`item/tool/requestUserInput`はモーダルを使わず、チャット内に質問・選択肢・自由入力・回答ボタンを表示する。秘密入力はマスクし、複数質問は元の質問IDごとの`answers`で元RPCへ返す。送信エラーでは質問と編集内容を残し、再試行できる。非同期質問の通常テキスト返信とは異なる契約である。
+
+Runnerの既存`actionById`/`activeActions`を正本とし、独自60秒期限を廃止した。通常turnの完了watchdogは質問待ち中だけ停止し、回答後に通常期限へ戻す。クライアントの重複した既定turn watchdogは削除し、明示timeout指定だけ残す。通信再購読の失敗は生成停止と扱わず、既存のsuspended/observer経路へ引き継いで回答後の続きも受信する。Codex自身の要求解除、ターン終了・中断で質問を解除し、解決済み要求への回答は拒否する。
+
+表示中チャットは既存`events.resume`を`user_input`専用scopeで購読する。この購読は承認やtool実行の所有権を取得せず、質問のsnapshot・解除・terminalだけを受ける。同run/同subjectの有効subscriberなら未回答質問へ回答でき、先着回答で解決する。別チャット表示中やアプリ切断中もサーバーへ保持され、チャット復帰・再接続・アプリ再起動後にsnapshotから取り直す。新しい永続ストアや通信路は追加しない。Runner/app-server自体の再起動で失われたRPCの復元は対象外である。
+
+質問着信は既存Push基盤から`USER_INPUT_REQUEST`として通知し、通常タップで対象チャットを開く。foregroundでも通知を表示する。承認のallow/denyアクションへ混ぜず、通知の重複抑止と解決後の送信抑止は既存run/request単位の管理を共用する。通知によって通常チャットの未読件数を増減させない。
+
+旧voice/orchestratorの別bridge・60秒期限・モーダルのライフサイクルは今回の対象外として維持する。フォーム本体だけを通常チャットと共有する。
+
+## 2026-12-06: 非同期質問への対応
+
+Codex 0.172.0の`request_user_input_async`は、旧式の質問RPCではなく、`agentMessage.questions`（`title`と任意の`options`）として届く。Runnerが本文だけへ変換していたため選択肢が失われていた。ライブのassistant itemと、rolloutの`event_msg.item_completed`内の`AgentMessage`から同じ質問情報を読み、既存メッセージ・履歴API・端末キャッシュ・チャット復元へ保持する。本文から選択肢を推測しない。
+
+チャット内に質問と選択肢を表示し、タップした内容を`質問タイトル: 選択した回答`として現在の入力欄へ追記する。既存の下書きや添付は維持し、自動送信しない。自由入力で書き換え、既存の送信ボタンで通常メッセージとして回答する。モデル実行中も選択・編集でき、送信可否は既存ルールに従う。別チャットから戻った後やアプリの再読込後も履歴から回答でき、期限・回答済み状態・専用キュー・新しい通信路は設けない。古い端末キャッシュはバージョン更新で一度読み直し、失われていた質問情報を回復する。
+
+以下の初期設計にある60秒期限は通常Codexチャットでは廃止済みである。旧voice経路のみ従来の期限を維持する。親チャットから継承した質問は既存の本文表示を維持し、子チャットへ回答する選択ボタンは付けない。
+
+新規・再開の隔離app-serverと模擬Responses APIを使う検証は次で実行できる。稼働中のRunnerやユーザーのCodex認証情報は使用しない。
+
+```sh
+RUN_CODEX_QUESTIONS_INTEGRATION=1 node --test private_runner/tests/codex-questions-app-server-integration.test.mjs
+```
+
+## 初期設計（2026-10時点・以下は履歴）
 
 質問は必ず回答・復元する重要な要求として扱わない。現在開いているチャットで回答できれば回答し、見送った質問を追いかける機能は作らない。プッシュ通知も初期範囲から外す。
 

@@ -215,3 +215,78 @@ test("a resume completed during ancestry lookup still owns its approval request"
   assert.deepEqual(client.ws.sent.at(-1), { id: 100, result: { decision: "accept" } });
   client.close();
 });
+
+test("resumed observers and idle session clients do not answer another owner's broadcasts", async () => {
+  const client = createCodexAppServerClient({ upstreamUrl: "ws://shared.test", WebSocketImpl: FakeWebSocket });
+  client.ws.open(); await client.openPromise;
+  const resumed = client.request("thread/resume", { threadId: "shared" });
+  client.ws.receive({ id: 1, result: { thread: { id: "shared" } } });
+  await resumed;
+  const methods = ["item/tool/requestUserInput", "item/commandExecution/requestApproval", "item/tool/call"];
+  for (const idle of [false, true]) {
+    if (idle) {
+      const remove = client.addServerRequestHandler(() => assert.fail("detached handler must not run"));
+      remove();
+    }
+    for (const [index, method] of methods.entries()) {
+      client.ws.receive({ id: 100 + Number(idle) * 10 + index, method, params: { threadId: "shared" } });
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(client.ws.sent.length, 1, "a subscription without a consumer sends neither a result nor an error");
+  }
+  client.close();
+});
+
+test("registered owners retain unsupported and failed request responses for a resumed thread", async () => {
+  const client = createCodexAppServerClient({ upstreamUrl: "ws://shared.test", WebSocketImpl: FakeWebSocket });
+  client.ws.open(); await client.openPromise;
+  const resumed = client.request("thread/resume", { threadId: "shared" });
+  client.ws.receive({ id: 1, result: { thread: { id: "shared" } } });
+  await resumed;
+  client.addServerRequestHandler((request) => {
+    if (request.method === "item/tool/call") throw new Error("private failure");
+  });
+  client.ws.receive({ id: 100, method: "unknown", params: { threadId: "shared" } });
+  client.ws.receive({ id: 101, method: "item/tool/call", params: { threadId: "shared" } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(client.ws.sent.slice(1), [
+    { id: 100, error: { code: -32601, message: "Codex server request method not handled" } },
+    { id: 101, error: { code: -32603, message: "Codex server request failed" } },
+  ]);
+  client.close();
+});
+
+test("a consumer detached during ancestry lookup does not reject the pending broadcast", async () => {
+  const client = createCodexAppServerClient({ upstreamUrl: "ws://shared.test", WebSocketImpl: FakeWebSocket });
+  client.ws.open(); await client.openPromise;
+  const resumed = client.request("thread/resume", { threadId: "root" });
+  client.ws.receive({ id: 1, result: { thread: { id: "root" } } });
+  await resumed;
+  const remove = client.addServerRequestHandler(() => assert.fail("detached handler must not run"));
+  client.ws.receive({ id: 100, method: "item/tool/requestUserInput", params: { threadId: "child" } });
+  assert.deepEqual(client.ws.sent.at(-1), {
+    id: 2, method: "thread/read", params: { threadId: "child", includeTurns: false },
+  });
+  remove();
+  client.ws.receive({ id: 2, result: { thread: { id: "child", parentThreadId: "root" } } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(client.ws.sent.some((message) => message.id === 100), false);
+  client.close();
+});
+
+
+test("turn completion watchdog pauses for human input and resumes a full normal wait after answering", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const client = createCodexAppServerClient({ upstreamUrl: "ws://test", WebSocketImpl: FakeWebSocket, turnCompletionTimeoutMs: 1000 });
+  client.ws.open(); await client.openPromise;
+  const waiting = client.waitForTurnCompletion();
+  let completed = false; void waiting.promise.then(() => { completed = true; });
+  t.mock.timers.tick(999);
+  waiting.pauseTimeout();
+  t.mock.timers.tick(7 * 24 * 60 * 60 * 1000);
+  await Promise.resolve(); assert.equal(completed, false);
+  waiting.resumeTimeout();
+  t.mock.timers.tick(999); await Promise.resolve(); assert.equal(completed, false);
+  t.mock.timers.tick(1); await waiting.promise; assert.equal(completed, true);
+  client.close();
+});

@@ -206,7 +206,7 @@ export function createAgentWsConnection({ service, ws, sendEnvelope, subjectId, 
     const subscription = service.subscribe(runId, {
       afterSequence,
       actionConsumerId,
-      actionScope: actionConsumer === "approval" ? "approval" : "all",
+      actionScope: ["approval", "user_input"].includes(actionConsumer) ? actionConsumer : "all",
       onEvent: (event) => sendEvent(subscriptionId, event),
     }, { subjectId });
     subscriptions.set(subscriptionId, { actionConsumerId, subscription });
@@ -344,6 +344,7 @@ export function createAgentWsConnection({ service, ws, sendEnvelope, subjectId, 
             active: true,
             runId,
             runChanged,
+            latestSequence: subscription.latestSequence,
             replayTruncated: subscription.replayTruncated,
             replayFromSequence: subscription.replayFromSequence,
             activeActions: subscription.activeActions,

@@ -270,6 +270,38 @@ beforeEach(() => {
 });
 
 describe("useCodexReplyRequest onAgentMessageCompleted", () => {
+  test("an observation-only disconnect hands the still-running turn to the existing session observer", async () => {
+    const harness = createHarness();
+    const startObserver = jest.fn(() => true), updateRuntimeRequest = jest.fn();
+    Object.assign(harness.options, { startCodexRelayObserverForSession: startObserver,
+      updateConversationRuntimeRequest: updateRuntimeRequest });
+    const { result, sendPromise } = await startRequest(harness, { sessionId: "thread-1", threadId: "thread-1" });
+    await act(async () => {
+      harness.rejectTurn(Object.assign(new Error("runner_ws_request_timeout"), { code: "agent_observation_lost" }));
+      await sendPromise;
+    });
+    expect(startObserver).toHaveBeenCalledWith("thread-1", expect.objectContaining({ reason: "session_restored_running_turn" }));
+    expect(updateRuntimeRequest).toHaveBeenLastCalledWith(expect.objectContaining({ lifecycle: "suspended", status: "connecting" }));
+    expect(result.current.hasInFlightReplyRequestForThread("thread-1")).toBe(false);
+    expect(harness.panelMessages("panel-1").some((message) => message.llmStatus === "error")).toBe(false);
+  });
+
+  test("keeps async choices attached to their message while the model continues and after completion", async () => {
+    const harness = createHarness();
+    const { sendPromise } = await startRequest(harness, { sessionId: "thread-1", threadId: "thread-1" });
+    const questions = [{ title: "Which?", options: ["A", "B"] }];
+    await act(async () => {
+      harness.getTurnOptions().onAgentMessageCompleted("Which?", { item: { id: "question", questions } });
+      harness.getTurnOptions().onAgentMessageCompleted("Continued work", { item: { id: "followup" } });
+      harness.resolveTurn({ threadId: "thread-1", turnId: "turn-1", reply: "Continued work" });
+      await sendPromise;
+    });
+    expect(harness.store["panel-1"]).toEqual(expect.arrayContaining([
+      expect.objectContaining({ content: "Which?", questions }),
+      expect.objectContaining({ content: "Continued work" }),
+    ]));
+  });
+
   test("reports actual transport ownership through a queued turn and releases it after completion", async () => {
     const harness = createHarness();
     const { result, sendPromise } = await startRequest(harness, { sessionId: "thread-1", threadId: "thread-1" });

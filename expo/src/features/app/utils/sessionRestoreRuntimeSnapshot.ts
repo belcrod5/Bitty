@@ -94,6 +94,7 @@ export function buildRestoredPanelConversation(params: {
       ...(message.kind ? { kind: message.kind } : {}),
       inheritedFromParent: message.inheritedFromParent === true || undefined,
       outputTokens: message.outputTokens,
+      ...(message.questions?.length ? { questions: message.questions } : {}),
       commandExecution: message.commandExecution || undefined,
     } satisfies ConversationMessage;
   });

@@ -225,6 +225,19 @@ test("full startup waits for Codex health before spawning Runner", async () => {
   assert.match(runLocal, /for _ in 1 2 3 .* 49 50;/);
 });
 
+test("shared Codex startup enables questions before any thread is loaded", async () => {
+  const runLocal = await readFile("private_runner/run-local.sh", "utf8");
+  const command = runLocal.match(/^  CODEX_CMD=\(codex app-server .+\)$/m)?.[0];
+  assert.ok(command);
+  const result = spawnSync("bash", ["-c", `${command}\nprintf '%s\\n' "\${CODEX_CMD[@]}"`], {
+    encoding: "utf8", env: { ...process.env, CODEX_APP_SERVER_LISTEN: "ws://127.0.0.1:4500" },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stdout.trim().split("\n"), [
+    "codex", "app-server", "--listen", "ws://127.0.0.1:4500", "-c", "features.default_mode_request_user_input=true",
+  ]);
+});
+
 test("bootstrap uses a standalone clone as its own main repository", () => {
   const repoRoot = mkdtempSync(join(tmpdir(), "bitty-standalone-clone-"));
   const fakeBin = join(repoRoot, "bin");

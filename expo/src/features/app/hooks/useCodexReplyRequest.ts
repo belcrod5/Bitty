@@ -1,3 +1,4 @@
+import { parseReplyQuestions, type ReplyQuestion } from "../../agent/questions";
 import { parseMediaImages } from "../../agent/media";
 import type { MediaSend } from "../../agent/media";
 import { getVoiceControl } from "../../appControl/voiceControl";
@@ -142,8 +143,6 @@ type UseCodexReplyRequestOptions<
   rememberKnownCodexThreadId?: (value: unknown) => void;
   handleApprovalRequest: (request: ApprovalRequest) => Promise<ApprovalAction> | ApprovalAction;
   onApprovalRequestResolved?: (request: ApprovalRequest) => void;
-  onUserInputRequest?: import("../../codex/client/types").CodexAppServerTurnOptions["onUserInputRequest"];
-  onUserInputRequestResolved?: import("../../codex/client/types").CodexAppServerTurnOptions["onUserInputRequestResolved"];
   setSelectedThreadStatusType: (statusType: string) => void;
   appendLlmDelta: (source: "native", delta: string) => void;
   applyAssistantReply: (raw: string) => string;
@@ -836,12 +835,13 @@ export function useCodexReplyRequest<
         return;
       }
       const latestConversation = getConversationMessagesForRequest();
-      const previousMessage = latestConversation.find((message) => message.id === messageId) as TMessage & { images?: unknown; mediaIdentity?: unknown; mediaSnapshotRevision?: number; itemId?: string } | undefined;
+      const previousMessage = latestConversation.find((message) => message.id === messageId) as TMessage & { images?: unknown; mediaIdentity?: unknown; mediaSnapshotRevision?: number; itemId?: string; questions?: ReplyQuestion[] } | undefined;
       const content = String(contentRaw || (Array.isArray(extra.images) ? previousMessage?.content : "") || "");
       const nextMessage = current.buildConversationMessage("assistant", content, {
         id: messageId,
         ...(previousMessage?.images ? { images: previousMessage.images, mediaIdentity: previousMessage.mediaIdentity,
           mediaSnapshotRevision: previousMessage.mediaSnapshotRevision, itemId: previousMessage.itemId } : {}),
+        ...(previousMessage?.questions ? { questions: previousMessage.questions } : {}),
         ...extra,
       });
       let replaced = false;
@@ -1117,8 +1117,6 @@ export function useCodexReplyRequest<
         onCalendarToolCall: current.onCalendarToolCall,
         onCalendarRequestCancel: current.onCalendarRequestCancel,
         onApprovalRequest: (request) => current.handleApprovalRequest(projectApprovalRequest(request)),
-        onUserInputRequest: current.onUserInputRequest,
-        onUserInputRequestResolved: current.onUserInputRequestResolved,
         onApprovalRequestResolved: (request) => {
           current.onApprovalRequestResolved?.(projectApprovalRequest(request));
         },
@@ -1361,6 +1359,7 @@ export function useCodexReplyRequest<
             llmStatus: "completed",
             llmStatusDetail: "",
             youtubeVideoIds: youtubeIds,
+            questions: parseReplyQuestions((params as any)?.item?.questions),
             llmElapsedMs: Math.max(0, Date.now() - replyRequestStartedAt),
           }, {
             isResponding: true,
@@ -1541,6 +1540,16 @@ export function useCodexReplyRequest<
         });
       }
     } catch (error) {
+      if ((error as { code?: string })?.code === "agent_observation_lost" && trackedThreadId
+        && isActiveRequest() && !isCancelledRequest()
+        && current.startCodexRelayObserverForSession?.(trackedThreadId, {
+          agentBackendId: requestBackendId, directory: requestDirectory, startedAtMs: replyRequestStartedAt,
+          reason: "session_restored_running_turn",
+        })) {
+        updateRuntimeRequest("suspended", "connecting", "再接続後の応答を取得しています");
+        finalUiSettled = true;
+        return;
+      }
       if (isCodexAppServerTurnInterruptedError(error) || isCancelledRequest()) {
         const interruptedAtMs = Date.now();
         updateRuntimeRequest(

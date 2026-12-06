@@ -1,6 +1,5 @@
 import { parseMediaImages } from "./media";
 import { isApprovalAction, type ApprovalRequest } from "../codex/approvalFlow";
-import type { UserInputRequest } from "../codex/userInput";
 import type {
   CodexAppServerTurnOptions,
   CodexAppServerRelayObserverOptions,
@@ -191,6 +190,7 @@ function agentItemAsCodexItem(payload: Record<string, unknown>) {
     id: String(payload.itemId || ""),
     type: itemType === "assistant" ? "agentMessage" : itemType,
     ...(Array.isArray(payload.content) ? { content: payload.content } : {}),
+    ...(Array.isArray(payload.questions) ? { questions: payload.questions } : {}),
     ...(typeof payload.storeId === "string" && typeof payload.subjectId === "string" ? {
       storeId: payload.storeId, subjectId: payload.subjectId, mediaSnapshotRevision: payload.mediaSnapshotRevision,
     } : {}),
@@ -246,8 +246,6 @@ type AgentRunEventPumpOptions = {
   actionConsumer: "all" | "approval";
   onApprovalRequest: CodexAppServerTurnOptions["onApprovalRequest"];
   onApprovalRequestResolved?: CodexAppServerTurnOptions["onApprovalRequestResolved"];
-  onUserInputRequest?: CodexAppServerTurnOptions["onUserInputRequest"];
-  onUserInputRequestResolved?: CodexAppServerTurnOptions["onUserInputRequestResolved"];
   onCalendarToolCall?: CodexAppServerTurnOptions["onCalendarToolCall"];
   onThreadIdResolved?: (threadId: string) => void;
   onEvent?: (event: AgentEvent, payload: Record<string, unknown>) => void;
@@ -256,7 +254,7 @@ type AgentRunEventPumpOptions = {
   onSequence?: (runId: string, sequence: number) => void;
   onReplayTruncated?: (runId: string, replayFromSequence: number) => void;
   onTerminal: (type: string, payload: Record<string, unknown>) => void;
-  onError: (error: Error) => void;
+  onError: (error: Error, finishOptions?: { interruptRun: boolean }) => void;
 };
 
 function createAgentRunEventPump(options: AgentRunEventPumpOptions) {
@@ -276,11 +274,10 @@ function createAgentRunEventPump(options: AgentRunEventPumpOptions) {
   const handledActions = new Set<string>();
   const ignoredActionRequests = new Set<string>();
   const approvalActions = new Map<string, { request: ApprovalRequest; resolvedByServer: boolean }>();
-  const userInputActions = new Map<string, UserInputRequest>();
 
-  const fail = (error: unknown) => {
+  const fail = (error: unknown, finishOptions?: { interruptRun: boolean }) => {
     if (closed) return;
-    options.onError(error instanceof Error ? error : new Error("Agent event handling failed"));
+    options.onError(error instanceof Error ? error : new Error("Agent event handling failed"), finishOptions);
   };
   const resolveApproval = (requestId: string) => {
     const state = approvalActions.get(requestId);
@@ -288,49 +285,12 @@ function createAgentRunEventPump(options: AgentRunEventPumpOptions) {
     state.resolvedByServer = true;
     options.onApprovalRequestResolved?.(state.request);
   };
-  const resolveUserInput = (requestId: string) => {
-    const request = userInputActions.get(requestId);
-    if (!request) return;
-    userInputActions.delete(requestId);
-    options.onUserInputRequestResolved?.(request);
-  };
   const handleAction = async (payload: Record<string, unknown>) => {
     const requestId = String(payload.requestId || "").trim();
     if (!requestId || handledActions.has(requestId) || !runId || closed) return;
     handledActions.add(requestId);
     try {
-      if (payload.kind === "user_input") {
-        const params = object(object(payload.input).params);
-        const startedAtMs = Number(payload.startedAtMs);
-        if (!Number.isFinite(startedAtMs) || Date.now() >= startedAtMs + 60_000 ||
-          !Array.isArray(params.questions) || !options.onUserInputRequest) return;
-        const request: UserInputRequest = {
-          requestId,
-          threadId: String(params.threadId || threadId),
-          startedAtMs,
-          questions: params.questions as UserInputRequest["questions"],
-        };
-        userInputActions.set(requestId, request);
-        // Keep the event pump running while the form waits for an answer.
-        void (async () => {
-          try {
-            const result = await options.onUserInputRequest!(request);
-            if (result === null || closed || !userInputActions.has(requestId)) return;
-            const response = await options.manager.request({
-              channel: "agent", op: "action.respond", operationId: subscriptionId, streamId: runId,
-              payload: { runId, subscriptionId, requestId, decision: "result", result },
-            });
-            if (response.op === "error" && object(response.payload).code !== "action_expired") {
-              throw new Error(String(object(response.payload).message || "Question response failed"));
-            }
-          } catch {
-            // Questions are optional; a failed response falls back to the Runner deadline.
-          } finally {
-            resolveUserInput(requestId);
-          }
-        })();
-        return;
-      }
+      if (payload.kind === "user_input") return;
       if (String(payload.kind || "") === "dynamic_tool") {
         if (options.actionConsumer !== "all") return;
         const claim = await options.manager.request({
@@ -447,7 +407,6 @@ function createAgentRunEventPump(options: AgentRunEventPumpOptions) {
       await handleAction(payload);
     } else if (event.type === "action.resolved") {
       resolveApproval(String(payload.requestId || ""));
-      resolveUserInput(String(payload.requestId || ""));
     } else if (event.type === "turn.completed" || event.type === "turn.interrupted" || event.type === "turn.failed") {
       options.onTerminal(event.type, payload);
     }
@@ -477,9 +436,6 @@ function createAgentRunEventPump(options: AgentRunEventPumpOptions) {
         if (!activeActionIds.has(requestId)) resolveApproval(requestId);
       }
     }
-    for (const requestId of userInputActions.keys()) {
-      if (!activeActionIds.has(requestId)) resolveUserInput(requestId);
-    }
     if (resumedRunId) attach(resumedRunId, payload.runChanged === true || replayTruncated, activeActionIds);
     if (replayTruncated) {
       options.onReplayTruncated?.(runId, Math.max(1, Math.floor(Number(payload.replayFromSequence) || 1)));
@@ -498,7 +454,7 @@ function createAgentRunEventPump(options: AgentRunEventPumpOptions) {
     void options.manager.request({
       channel: "agent", op: "events.resume", operationId: subscriptionId, streamId: runId, seq: lastSequence,
       payload: { runId, subscriptionId, actionConsumer: options.actionConsumer, afterSequence: lastSequence },
-    }).then(applyResumeResponse).catch(fail);
+    }).then(applyResumeResponse, (error) => fail(error, { interruptRun: false })).catch(fail);
   });
 
   function attach(nextRunId: string, resetSequence = false, activeActionIds?: Set<string>) {
@@ -537,7 +493,6 @@ function createAgentRunEventPump(options: AgentRunEventPumpOptions) {
       } catch {}
     }
     approvalActions.clear();
-    for (const requestId of userInputActions.keys()) resolveUserInput(requestId);
     unsubscribe();
     unsubscribeSnapshot();
     void detach().catch(() => {});
@@ -679,8 +634,6 @@ export function startAgentTurnWithRawFallback(
       actionConsumer: "all",
       onApprovalRequest: options.onApprovalRequest,
       onApprovalRequestResolved: options.onApprovalRequestResolved,
-      onUserInputRequest: options.onUserInputRequest,
-      onUserInputRequestResolved: options.onUserInputRequestResolved,
       onCalendarToolCall: options.onCalendarToolCall,
       onThreadIdResolved: options.onThreadIdResolved,
       onEvent: (event, payload) => {
@@ -688,15 +641,19 @@ export function startAgentTurnWithRawFallback(
         options.onEvent?.(compatible.method, compatible.params);
       },
       onDelta: options.onDelta,
-      onAgentMessageCompleted: options.onAgentMessageCompleted,
+      onAgentMessageCompleted: (text, payload) => options.onAgentMessageCompleted?.(text, { item: agentItemAsCodexItem(payload) }),
       onTerminal: (type, payload) => {
         if (type === "turn.completed") finish();
         else if (type === "turn.interrupted") finish(interruptedError());
         else finish(new Error(String(object(payload.error).message || "Agent turn failed")));
       },
-      onError: (error) => finish(error, { interruptRun: true }),
+      onError: (error, finishOptions) => {
+        if (finishOptions?.interruptRun === false) Object.assign(error, { code: "agent_observation_lost" });
+        finish(error, finishOptions || { interruptRun: true });
+      },
     });
-    timeout = setTimeout(() => finish(new Error("Agent turn timed out"), { interruptRun: true }), options.timeoutMs || 24 * 60 * 60 * 1000);
+    // The Runner owns normal turn liveness, including pauses while waiting for human input.
+    if (options.timeoutMs) timeout = setTimeout(() => finish(new Error("Agent turn timed out"), { interruptRun: true }), options.timeoutMs);
     const policyProfiles = status.capabilities?.action?.policyProfiles || [];
     const wantsInteractive = options.approvalPolicy !== "never";
     const policyProfileId = policyProfiles.find((profile) => profile.interactive === wantsInteractive)?.id
@@ -846,8 +803,6 @@ export function startAgentSessionObserverWithRawFallback(
       actionConsumer: "approval",
       onApprovalRequest: options.onApprovalRequest,
       onApprovalRequestResolved: options.onApprovalRequestResolved,
-      onUserInputRequest: options.onUserInputRequest,
-      onUserInputRequestResolved: options.onUserInputRequestResolved,
       onEvent: (event, payload) => {
         const compatible = agentEventAsCodexEvent(event, payload);
         options.onEvent?.(compatible.method, compatible.params);

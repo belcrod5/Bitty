@@ -49,7 +49,7 @@ test("the root authentication branch owns the drawer, cached popup and approval 
   const end = root.indexOf("</> : <RunnerLoginScreen onRetry=", start);
   expect(start).toBeGreaterThan(0); expect(end).toBeGreaterThan(start);
   const privateChildren = root.slice(start, end);
-  for (const component of ["<AppDrawerLayout", "{screenContent}", "<AppOverlays", "<CalendarWriteApprovalModal", "<UserInputModal", "<DrawerSessionPopupHost", "<PopupChatOverlay", "<PushNotificationRegistrar"])
+  for (const component of ["<AppDrawerLayout", "{screenContent}", "<AppOverlays", "<CalendarWriteApprovalModal", "<DrawerSessionPopupHost", "<PopupChatOverlay", "<PushNotificationRegistrar"])
     expect(privateChildren).toContain(component);
 });
 
