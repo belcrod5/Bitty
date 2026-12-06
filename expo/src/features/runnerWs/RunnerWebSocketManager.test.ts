@@ -1638,3 +1638,31 @@ test.each(["url", "credentials"])("a source %s change between response delivery 
   expect(mounted.mock.calls[0][0].orchestrators[0].icon).toBe("fresh-source");
   manager.disconnect();
 });
+
+
+test("configured Runner route switches change transport generation without changing authenticated scope", () => {
+  const options = { url: "ws://local:8788/runner-ws", token: "secret", localRunnerUrl: "http://local:8788", cloudflareRunnerUrl: "https://remote.example", bootstrapReady: false };
+  const manager = new RunnerWebSocketManager({ ...options, appState: "background" });
+  const scope = manager.getSnapshot().connectionScopeGeneration;
+  manager.setConnectionOptions({ ...options, url: "wss://remote.example/runner-ws" });
+  expect(manager.getSnapshot().connectionOptionsGeneration).toBe(1);
+  expect(manager.getSnapshot().connectionScopeGeneration).toBe(scope);
+  manager.setConnectionOptions(options);
+  expect(manager.getSnapshot().connectionOptionsGeneration).toBe(2);
+  expect(manager.getSnapshot().connectionScopeGeneration).toBe(scope);
+  expect(JSON.stringify(manager.getSnapshot())).not.toContain("secret");
+  manager.disconnect();
+});
+
+test.each([
+  { token: "new-token" }, { url: "wss://other.example/runner-ws" }, { localRunnerUrl: "http://different-local:8788" },
+  { cloudflareRunnerUrl: "https://different-cloud.example" }, { cloudflareAccessClientId: "new-id" },
+  { cloudflareAccessClientSecret: "new-secret" }, { bootstrapReady: true },
+])("a real Runner/auth/configuration change invalidates scope: %j", (changed) => {
+  const options = { url: "ws://local:8788/runner-ws", token: "secret", localRunnerUrl: "http://local:8788", cloudflareRunnerUrl: "https://remote.example", bootstrapReady: false };
+  const manager = new RunnerWebSocketManager({ ...options, appState: "background" });
+  const scope = manager.getSnapshot().connectionScopeGeneration!;
+  manager.setConnectionOptions({ ...options, ...changed });
+  expect(manager.getSnapshot().connectionScopeGeneration).toBe(scope + 1);
+  manager.disconnect();
+});

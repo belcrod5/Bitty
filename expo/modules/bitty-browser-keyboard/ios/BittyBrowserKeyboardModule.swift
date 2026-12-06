@@ -7,6 +7,7 @@ public class BittyBrowserKeyboardModule: Module {
     View(BittyBrowserKeyboardView.self) {
       Events("onInput")
       Prop("focusRevision") { (view: BittyBrowserKeyboardView, revision: String?) in view.nextRevision = revision }
+      Prop("keyboardOpen") { (view: BittyBrowserKeyboardView, open: Bool) in view.keyboardOpen = open }
       Prop("kind") { (view: BittyBrowserKeyboardView, kind: String) in view.kind = kind }
       Prop("foregroundColor") { (view: BittyBrowserKeyboardView, color: UIColor) in view.foregroundColor = color }
       OnViewDidUpdateProps { (view: BittyBrowserKeyboardView) in view.updateFocus() }
@@ -78,14 +79,18 @@ final class BrowserCompositionPreview: UIInputView {
 final class BittyBrowserKeyboardView: ExpoView, UITextViewDelegate {
   let onInput = EventDispatcher()
   var nextRevision: String?
+  var keyboardOpen = false
   var kind = "text"
   var foregroundColor = UIColor.systemBlue
   var readPasteboard = { UIPasteboard.general.itemProviders }
+  var applicationState = { UIApplication.shared.applicationState }
   private var revision: String?
   private var resetting = false
   private let input = BrowserKeyboardTextView()
   private let compositionPreview = BrowserCompositionPreview()
   private var pendingPaste: UUID?
+  private var pendingPasteText: String?
+  private var lifecycleObservers = [NSObjectProtocol]()
   private let pasteButton = UIButton(type: .system)
 
   required init(appContext: AppContext? = nil) {
@@ -114,7 +119,19 @@ final class BittyBrowserKeyboardView: ExpoView, UITextViewDelegate {
     input.committed = { [weak self] in self?.sendCommittedText() }
     input.emptyBackspace = { [weak self] in self?.sendKey("Backspace") }
     addSubview(input)
+    lifecycleObservers = [
+      NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+        self?.revision = nil
+        self?.discard()
+      },
+      NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+        // Let React Native publish its active AppState before delivering the input event.
+        DispatchQueue.main.async { self?.finishPaste() }
+      }
+    ]
   }
+
+  deinit { lifecycleObservers.forEach(NotificationCenter.default.removeObserver) }
 
   override func layoutSubviews() {
     super.layoutSubviews()
@@ -129,13 +146,14 @@ final class BittyBrowserKeyboardView: ExpoView, UITextViewDelegate {
 
   func updateFocus() {
     pasteButton.tintColor = foregroundColor
+    if nextRevision != revision {
+      // Invalidate the token before resigning: UIKit may finalize marked text while losing focus.
+      revision = nil
+      discard()
+      if let nextRevision, window != nil, applicationState() != .background { revision = nextRevision }
+    }
     pasteButton.isEnabled = revision != nil && nextRevision == revision && pendingPaste == nil
-    guard nextRevision != revision else { return }
-    // Invalidate the token before resigning: UIKit may finalize marked text while losing focus.
-    revision = nil
-    discard()
-    guard let nextRevision, window != nil else { return }
-    revision = nextRevision
+    guard revision != nil else { return }
     switch kind {
     case "email": input.keyboardType = .emailAddress
     case "url": input.keyboardType = .URL
@@ -144,12 +162,19 @@ final class BittyBrowserKeyboardView: ExpoView, UITextViewDelegate {
     default: input.keyboardType = .default
     }
     input.isSecureTextEntry = kind == "password"
-    input.becomeFirstResponder()
-    pasteButton.isEnabled = input.isFirstResponder
+    if keyboardOpen { input.becomeFirstResponder() }
+    else if input.isFirstResponder {
+      resetting = true
+      input.resignFirstResponder()
+      input.text = ""
+      compositionPreview.show(nil)
+      resetting = false
+    }
   }
 
   private func discard() {
     pendingPaste = nil
+    pendingPasteText = nil
     pasteButton.isEnabled = false
     resetting = true
     compositionPreview.show(nil)
@@ -159,12 +184,12 @@ final class BittyBrowserKeyboardView: ExpoView, UITextViewDelegate {
   }
 
   @objc private func pasteFromClipboard() {
-    guard let revision, nextRevision == revision, input.isFirstResponder, pendingPaste == nil else { return }
+    guard let revision, nextRevision == revision, window != nil, applicationState() == .active, pendingPaste == nil else { return }
     let pasteID = UUID()
     pendingPaste = pasteID
     pasteButton.isEnabled = false
     let providers = readPasteboard().filter { $0.canLoadObject(ofClass: NSString.self) }
-    guard pendingPaste == pasteID, self.revision == revision, input.isFirstResponder else {
+    guard pendingPaste == pasteID, self.revision == revision, window != nil, applicationState() != .background else {
       if pendingPaste == pasteID { pendingPaste = nil }
       return
     }
@@ -181,24 +206,32 @@ final class BittyBrowserKeyboardView: ExpoView, UITextViewDelegate {
     }
     loading.notify(queue: .main) { [weak self] in
       guard let self, self.pendingPaste == pasteID else { return }
-      self.pendingPaste = nil
-      guard self.revision == revision, self.input.isFirstResponder else { return }
-      self.pasteButton.isEnabled = true
-      let text = fragments.compactMap { $0 }.joined(separator: "\n")
-      guard !text.isEmpty else { return }
-      self.input.unmarkText()
-      self.input.insertText(text)
+      guard self.revision == revision, self.nextRevision == revision, self.window != nil, self.applicationState() != .background else { self.discard(); return }
+      self.pendingPasteText = fragments.compactMap { $0 }.joined(separator: "\n")
+      self.finishPaste()
     }
   }
 
+  private func finishPaste() {
+    guard applicationState() == .active, window != nil,
+      let revision, nextRevision == revision, let text = pendingPasteText else { return }
+    pendingPaste = nil
+    pendingPasteText = nil
+    pasteButton.isEnabled = true
+    guard !text.isEmpty else { return }
+    input.unmarkText()
+    input.insertText(text)
+    sendCommittedText()
+  }
+
   private func sendKey(_ key: String) {
-    guard !resetting, let revision else { return }
+    guard !resetting, let revision, applicationState() == .active else { return }
     onInput(["focusRevision": revision, "key": key])
   }
 
   private func sendCommittedText() {
     updateCompositionPreview()
-    guard !resetting, let revision, input.markedTextRange == nil, !input.text.isEmpty else { return }
+    guard !resetting, let revision, applicationState() == .active, input.markedTextRange == nil, !input.text.isEmpty else { return }
     let text = input.text ?? ""
     resetting = true
     input.text = ""

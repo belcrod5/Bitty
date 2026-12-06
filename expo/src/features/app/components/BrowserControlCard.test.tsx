@@ -68,7 +68,8 @@ test("desktop scope is explicit and manual typing follows native focus generatio
   await fireEvent(keyboard, "input", { nativeEvent: { text: "private desktop input", focusRevision: localRevision } });
   expect(f.controller.input).toHaveBeenLastCalledWith("one", { type: "text", text: "private desktop input", focusRevision: "os-1" }, 1);
   await act(async () => f.emitFocus({ editable: true, multiline: false, kind: "password", focusRevision: "os-2" }));
-  expect(view.getByTestId("browser-control-keyboard").props.focusRevision).toBeNull();
+  expect(view.getByTestId("browser-control-keyboard").props.keyboardOpen).toBe(false);
+  expect(view.getByTestId("browser-control-keyboard").props.focusRevision).not.toBe(localRevision);
   await act(async () => oldInput({ nativeEvent: { text: "late private draft", focusRevision: localRevision } }));
   expect(f.controller.input).toHaveBeenCalledTimes(1);
   await fireEvent.press(view.getByLabelText("文字入力"));
@@ -83,6 +84,25 @@ test("desktop scope is explicit and manual typing follows native focus generatio
   expect(JSON.stringify(view.toJSON())).not.toContain("private");
   await fireEvent.press(view.getByLabelText("閉じる"));
   expect(view.queryByLabelText("Macのメイン画面")).toBeNull();
+  await view.unmount();
+});
+
+test("paste uses the current rendered editable focus without opening the keyboard", async () => {
+  const f = fixture();
+  const view = await render(<BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...card, status: "active" }} initiallyOpened /></BrowserControlContext.Provider>);
+  await act(async () => { f.emit(frame); f.emitFocus({ editable: true, multiline: false, kind: "text", focusRevision: "field" }); });
+  expect(view.getByTestId("browser-control-keyboard").props.focusRevision).toBeNull();
+  await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
+  const paste = view.getByTestId("browser-control-keyboard");
+  expect(paste.props.keyboardOpen).toBe(false);
+  expect(paste.props.accessibilityState.disabled).toBe(false);
+  const revision = paste.props.focusRevision;
+  await fireEvent(paste, "input", { nativeEvent: { text: "PRIVATE_PASTE", focusRevision: revision } });
+  expect(f.controller.input).toHaveBeenCalledWith("one", { type: "text", text: "PRIVATE_PASTE", focusRevision: "field" }, 1);
+  await act(async () => f.emitFocus(null));
+  expect(view.getByTestId("browser-control-keyboard").props.focusRevision).toBeNull();
+  await act(async () => paste.props.onInput({ nativeEvent: { text: "STALE_PASTE", focusRevision: revision } }));
+  expect(f.controller.input).toHaveBeenCalledTimes(1);
   await view.unmount();
 });
 
@@ -311,7 +331,8 @@ test("a desktop click discards the open keyboard draft before changing the OS fo
   const keyboard = f.view.getByTestId("browser-control-keyboard");
   const oldInput = keyboard.props.onInput, revision = keyboard.props.focusRevision;
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75)]); await f.click();
-  expect(f.view.getByTestId("browser-control-keyboard").props.focusRevision).toBeNull();
+  expect(f.view.getByTestId("browser-control-keyboard").props.keyboardOpen).toBe(false);
+  expect(f.view.getByTestId("browser-control-keyboard").props.focusRevision).not.toBe(revision);
   await act(async () => oldInput({ nativeEvent: { text: "old private draft", focusRevision: revision } }));
   expect(f.controller.input.mock.calls.map(([, input]) => input.type)).toEqual(["down", "up"]);
   await f.view.unmount();
@@ -751,13 +772,18 @@ test("loading retains the last image without stale ACK/input; identical recovery
   await fireEvent.press(view.getByLabelText("閉じる")); expect(view.queryByLabelText("Macのメイン画面")).toBeNull(); await view.unmount();
 });
 
-test("backgrounding during a pending recovery returns to an explicit Open instead of a stuck viewer", async () => {
+test("backgrounding clears pixels while preserving the same fullscreen viewer for recovery", async () => {
   const f = fixture(); const content = (request: BrowserControlRequest) => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={request} /></BrowserControlContext.Provider>;
   const view = await render(content(card)); await fireEvent.press(view.getByText("Macを開く")); await view.rerender(content({ ...card, status: "active" }));
   await act(async () => f.emit(frame)); await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
-  await act(async () => f.invalidate()); await view.rerender(content({ ...card, viewState: "reconnecting" }));
-  await act(async () => f.emit(null)); await view.rerender(content(card));
-  expect(view.getByText("Macを開く")).toBeTruthy(); expect(view.queryByTestId("browser-control-screen")).toBeNull(); await view.unmount();
+  await fireEvent.press(view.getByLabelText("全画面"));
+  await act(async () => f.emit(null)); await view.rerender(content({ ...card, viewState: "reconnecting" }));
+  expect(view.queryByText("Macを開く")).toBeNull(); expect(view.getByTestId("browser-control-screen")).toBeTruthy();
+  expect(view.getByTestId("browser-control-fullscreen")).toBeTruthy();
+  expect(view.queryByLabelText("Macのメイン画面")).toBeNull();
+  expect(view.getByTestId("browser-control-spinner")).toBeTruthy();
+  expect(f.controller.watch).toHaveBeenCalledTimes(1);
+  await view.unmount();
 });
 
 test.each([false, true])("navigation during a pending decode restores its source (early native load: %s)", async (earlyLoad) => {

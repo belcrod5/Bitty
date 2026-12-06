@@ -41,6 +41,8 @@ export type RunnerWsConnectionSnapshot = {
   generation: number;
   // URL/auth configuration changes independently of physical reconnects.
   connectionOptionsGeneration?: number;
+  // Changes of Runner/auth scope; switching between its configured routes preserves this generation.
+  connectionScopeGeneration?: number;
   pendingRequestCount: number;
   subscriptionCount: number;
   lastPongAt?: number;

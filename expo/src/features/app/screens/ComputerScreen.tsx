@@ -61,13 +61,13 @@ export function ComputerScreen() {
   useEffect(() => {
     connectionRef.current = connection;
     setOpenFile(null);
-    setRemoteId(null); setRemoteConnecting(false); setRemoteError("");
     return () => {
       ++copySequence.current;
-      ++remoteSequence.current;
       if (connectionRef.current === connection) connectionRef.current = "";
     };
   }, [connection]);
+  // Remote scope is owned by useBrowserControl; a configured route switch keeps its viewer.
+  useEffect(() => () => { ++remoteSequence.current; }, []);
   useEffect(() => {
     if (!drawerOpen) return;
     ++remoteSequence.current; setRemoteId(null); setRemoteConnecting(false);
@@ -79,7 +79,7 @@ export function ComputerScreen() {
     setRemoteConnecting(true); setRemoteError("");
     try {
       const requestId = await remote.requestDesktop();
-      if (sequence !== remoteSequence.current || connectionRef.current !== connection) {
+      if (sequence !== remoteSequence.current) {
         void remote.command(requestId, "cancel"); return;
       }
       // Only this explicit gesture opens its new viewer; synchronized cards never auto-open.

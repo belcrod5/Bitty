@@ -43,7 +43,7 @@ function clampViewZoom(g: ReturnType<typeof browserViewGeometry>, scale: number,
     y: (height <= g.height ? (g.height - height) / 2 : Math.max(g.height - height, Math.min(0, top))) - g.fittedY };
 }
 const NativeKeyboard = Platform.OS === "ios" && requireOptionalNativeModule("BittyBrowserKeyboard")
-  ? requireNativeViewManager<ViewProps & { focusRevision: string | null; kind: string; foregroundColor: string; onInput: (event: { nativeEvent: KeyboardInput }) => void }>("BittyBrowserKeyboard") : null;
+  ? requireNativeViewManager<ViewProps & { focusRevision: string | null; keyboardOpen: boolean; kind: string; foregroundColor: string; onInput: (event: { nativeEvent: KeyboardInput }) => void }>("BittyBrowserKeyboard") : null;
 
 export function BrowserControlCard({ request, initiallyOpened = false }: { request: BrowserControlRequest; initiallyOpened?: boolean }) {
   const controller = useContext(BrowserControlContext);
@@ -176,7 +176,7 @@ export function BrowserControlCard({ request, initiallyOpened = false }: { reque
   };
   const ready = request.status === "active" && !request.viewState && displayedId > 0;
   useEffect(() => { controller?.diagnose?.(request.requestId, "gesture_ready", { ready }); }, [controller?.diagnose, ready, request.requestId]);
-  const keyboardRevision = ready && desktopKeyboardOpen ? `desktop:${keyboardGeneration.current}` : null;
+  const keyboardRevision = ready && focus?.editable ? `desktop:${keyboardGeneration.current}` : null;
   const touchGesture = useMemo(() => {
     // A native recognizer owns the touch before the enclosing chat ScrollView starts scrolling.
     const pan = Gesture.Pan().enabled(ready).minDistance(0).runOnJS(true).withTestId(`browser-control-pan-${request.requestId}`)
@@ -336,10 +336,10 @@ export function BrowserControlCard({ request, initiallyOpened = false }: { reque
       }, !ready || !NativeKeyboard || !focus?.editable, "keyboard-outline")}
       {NativeKeyboard ? <NativeKeyboard testID="browser-control-keyboard" accessibilityLabel="ペースト" accessibilityRole="button"
         accessibilityState={{ disabled: !keyboardRevision }} foregroundColor={theme.colors.controlAccent}
-        focusRevision={keyboardRevision} kind={focus?.kind || "text"}
+        focusRevision={keyboardRevision} keyboardOpen={desktopKeyboardOpen} kind={focus?.kind || "text"}
         onInput={({ nativeEvent: input }) => {
           const currentFocus = latestFocus.current;
-          if (imageEpoch.current !== renderEpoch || !currentFocus?.editable || !desktopKeyboardOpen || input.focusRevision !== `desktop:${keyboardGeneration.current}`) return;
+          if (imageEpoch.current !== renderEpoch || !currentFocus?.editable || input.focusRevision !== `desktop:${keyboardGeneration.current}`) return;
           if (typeof input.text === "string" && input.text.length > 0 && input.text.length <= 4096) send({ type: "text", text: input.text, focusRevision: currentFocus.focusRevision });
           else if (input.key === "Backspace" || input.key === "Enter") send({ type: "key", key: input.key, focusRevision: currentFocus.focusRevision });
         }} style={styles.iconButton} /> : button("ペースト", () => {}, true, "clipboard-outline")}

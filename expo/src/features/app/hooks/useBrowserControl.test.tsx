@@ -3,14 +3,15 @@ import { AppState } from "react-native";
 import type { RunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketManager";
 import type { RunnerWsMessage } from "../../runnerWs/types";
 import { useBrowserControl, type BrowserControlRequest } from "./useBrowserControl";
+import { VoiceControl } from "../../appControl/voiceControl";
 let mockUuidSequence = 0;
 jest.mock("expo-crypto", () => ({ randomUUID: () => `00000000-0000-4000-8000-${String(++mockUuidSequence).padStart(12, "0")}` }));
 const handlers = new Map<string, (message: RunnerWsMessage) => void>();
 const listeners = new Set<() => void>();
 const send = jest.fn();
 const request = jest.fn(async (message) => ({ channel: "control", op: "browser.control.command.result", payload: { status: message.payload.action === "pause" ? "pending" : message.payload.action === "finish" ? "completed" : message.payload.action === "cancel" ? "cancelled" : "active" } }));
-let connected = true, generation = 1, optionsGeneration = 1;
-const manager = { request, send, connect: jest.fn(async () => {}), getSnapshot: () => ({ connected, generation, connectionOptionsGeneration: optionsGeneration }),
+let connected = true, generation = 1, optionsGeneration = 1, scopeGeneration = 1;
+const manager = { request, send, connect: jest.fn(async () => {}), getSnapshot: () => ({ connected, appState: AppState.currentState, clientInstanceId: "device", generation, connectionOptionsGeneration: optionsGeneration, connectionScopeGeneration: scopeGeneration }),
   subscribe: ({ op }: { op: string }, handler: (message: RunnerWsMessage) => void) => { handlers.set(op, handler); return () => handlers.delete(op); },
   subscribeSnapshot: (handler: () => void) => { listeners.add(handler); return () => listeners.delete(handler); },
 } as unknown as RunnerWebSocketManager;
@@ -23,7 +24,7 @@ const emit = (op: string, payload: unknown) => {
   }
   handlers.get(`browser.control.${op}`)?.({ channel: "control", op: `browser.control.${op}`, payload });
 };
-beforeEach(() => { AppState.currentState = "active"; connected = true; generation = 1; optionsGeneration = 1; handlers.clear(); listeners.clear(); send.mockClear(); request.mockClear(); jest.spyOn(AppState, "addEventListener").mockImplementation(() => ({ remove: jest.fn() })); });
+beforeEach(() => { AppState.currentState = "active"; connected = true; generation = 1; optionsGeneration = 1; scopeGeneration = 1; handlers.clear(); listeners.clear(); send.mockClear(); request.mockClear(); jest.spyOn(AppState, "addEventListener").mockImplementation(() => ({ remove: jest.fn() })); });
 afterEach(() => { AppState.currentState = original; jest.restoreAllMocks(); });
 
 test("Computer creates desktop metadata without chat context or starting capture, and departure cancels its viewer", async () => {
@@ -51,19 +52,92 @@ test("Computer creates desktop metadata without chat context or starting capture
   await view.unmount();
 });
 
-test("Computer backgrounding cancels and clears typing without automatically reopening on foreground", async () => {
+test("Computer backgrounding keeps its viewer, clears private data and automatically resumes", async () => {
+  jest.useFakeTimers();
   const view = await renderHook(() => useBrowserControl(manager));
-  await act(async () => emit("request", { ...card(), target: { kind: "computer" }, scope: "desktop" }));
+  await act(async () => emit("request", { ...card(), target: { kind: "computer" } }));
   const frames = jest.fn(), focus = jest.fn();
   view.result.current.watch("one", frames, focus);
   await act(async () => view.result.current.command("one", "start"));
+  const firstControl = request.mock.calls.at(-1)![0].payload.controlId;
+  const change = jest.mocked(AppState.addEventListener).mock.calls.at(-1)![1];
+  await act(async () => { AppState.currentState = "background"; connected = false; listeners.forEach((listener) => listener()); change("background"); });
+  expect(view.result.current.requests[0]).toMatchObject({ status: "pending", viewState: "reconnecting" });
+  expect(frames).toHaveBeenLastCalledWith(null); expect(focus).toHaveBeenLastCalledWith(null);
+  expect(send.mock.calls.some(([m]) => m.payload.action === "cancel")).toBe(false);
+  await act(async () => { jest.advanceTimersByTime(4 * 60_000); view.result.current.input("one", { type: "text", text: "PRIVATE_BACKGROUND" }, 1); });
+  expect(request.mock.calls.filter(([m]) => m.payload.action === "start")).toHaveLength(1);
+  await act(async () => { AppState.currentState = "active"; connected = true; generation++; change("active"); listeners.forEach((listener) => listener()); });
+  expect(view.result.current.requests[0]).toMatchObject({ status: "active", viewState: "reconnecting" });
+  expect(request.mock.calls.filter(([m]) => m.payload.action === "start")).toHaveLength(2);
+  expect(JSON.stringify(request.mock.calls)).not.toContain("PRIVATE_BACKGROUND");
+  expect(request.mock.calls.at(-1)![0].payload.controlId).not.toBe(firstControl);
+  await act(async () => view.result.current.ack("one", 1));
+  expect(view.result.current.requests[0].viewState).toBeUndefined();
+  await view.unmount(); jest.useRealTimers();
+});
+
+test.each([false, true])("background expires after five minutes even when JS timers were suspended: %s", async (suspended) => {
+  jest.useFakeTimers();
+  const view = await renderHook(() => useBrowserControl(manager));
+  await act(async () => emit("request", card()));
+  view.result.current.watch("one", jest.fn());
+  await act(async () => view.result.current.command("one", "start"));
   const change = jest.mocked(AppState.addEventListener).mock.calls.at(-1)![1];
   await act(async () => { AppState.currentState = "background"; change("background"); });
-  expect(view.result.current.requests[0].status).toBe("cancelled");
-  expect(frames).toHaveBeenLastCalledWith(null); expect(focus).toHaveBeenLastCalledWith(null);
-  request.mockClear();
+  await act(async () => {
+    if (suspended) jest.setSystemTime(Date.now() + 5 * 60_000);
+    else jest.advanceTimersByTime(5 * 60_000);
+    AppState.currentState = "active"; change("active");
+  });
+  expect(view.result.current.requests[0].status).toBe("expired");
+  expect(request.mock.calls.filter(([m]) => m.payload.action === "start")).toHaveLength(1);
+  await act(async () => emit("sync.result", { requests: [card()] }));
+  expect(view.result.current.requests[0].status).toBe("expired");
+  await view.unmount(); jest.useRealTimers();
+});
+
+test("idle inactive permission prompts retain capture and focus without forwarding input", async () => {
+  const view = await renderHook(() => useBrowserControl(manager));
+  await act(async () => emit("request", { ...card(), target: { kind: "computer" } }));
+  const frames = jest.fn(), focus = jest.fn(); view.result.current.watch("one", frames, focus);
+  await act(async () => view.result.current.command("one", "start"));
+  const change = jest.mocked(AppState.addEventListener).mock.calls.at(-1)![1];
+  await act(async () => {
+    AppState.currentState = "inactive"; change("inactive");
+    emit("frame", { requestId: "one", frameId: 2, data: "PRIVATE_PIXELS", width: 800, height: 600 });
+    emit("focus", { requestId: "one", editable: true, multiline: false, kind: "text", focusRevision: "field" });
+    view.result.current.ack("one", 2);
+    view.result.current.input("one", { type: "text", text: "PRIVATE_INACTIVE" }, 2);
+  });
+  expect(view.result.current.requests[0].status).toBe("active");
+  expect(frames).toHaveBeenLastCalledWith(expect.objectContaining({ frameId: 2 }));
+  expect(focus).toHaveBeenLastCalledWith(expect.objectContaining({ focusRevision: "field" }));
+  expect(JSON.stringify(request.mock.calls)).not.toContain("PRIVATE_INACTIVE");
+  expect(send.mock.calls.some(([m]) => ["pause", "cancel"].includes(m.payload.action))).toBe(false);
   await act(async () => { AppState.currentState = "active"; change("active"); });
-  expect(request).not.toHaveBeenCalled();
+  expect(request.mock.calls.filter(([m]) => m.payload.action === "start")).toHaveLength(1);
+  await view.unmount();
+});
+
+test("inactive during mouse down pauses the held run and cannot replay queued up after foreground", async () => {
+  const view = await renderHook(() => useBrowserControl(manager));
+  await act(async () => emit("request", { ...card(), target: { kind: "computer" } }));
+  const focus = jest.fn(); view.result.current.watch("one", jest.fn(), focus);
+  await act(async () => view.result.current.command("one", "start"));
+  const controlId = request.mock.calls.at(-1)![0].payload.controlId;
+  let resolveInput: (value: any) => void = () => {};
+  request.mockImplementationOnce(() => new Promise((resolve) => { resolveInput = resolve; }));
+  await act(async () => { void view.result.current.input("one", { type: "down", x: 0.5, y: 0.5 }, 1); void view.result.current.input("one", { type: "up", x: 0.5, y: 0.5 }, 1); });
+  const change = jest.mocked(AppState.addEventListener).mock.calls.at(-1)![1];
+  await act(async () => { AppState.currentState = "inactive"; change("inactive"); });
+  expect(view.result.current.requests[0]).toMatchObject({ status: "pending", viewState: "reconnecting" });
+  expect(focus).toHaveBeenLastCalledWith(null);
+  expect(send).toHaveBeenCalledWith({ channel: "control", op: "browser.control.command", payload: { requestId: "one", controlId, action: "pause" } });
+  await act(async () => { AppState.currentState = "active"; change("active"); resolveInput({ payload: { status: "active" } }); });
+  expect(request.mock.calls.filter(([m]) => m.payload.action === "start")).toHaveLength(2);
+  expect(request.mock.calls.filter(([m]) => m.payload.action === "input").map(([m]) => m.payload.input.type)).toEqual(["down"]);
+  expect(request.mock.calls.at(-1)![0].payload.controlId).not.toBe(controlId);
   await view.unmount();
 });
 
@@ -72,7 +146,7 @@ test("a scope change records why Computer recovery ends before clearing the old 
   await act(async () => emit("request", { ...card(), target: { kind: "computer" } }));
   view.result.current.watch("one", jest.fn());
   await act(async () => view.result.current.command("one", "start")); diagnostic.mockClear();
-  await act(async () => { optionsGeneration++; listeners.forEach((listener) => listener()); });
+  await act(async () => { optionsGeneration++; scopeGeneration++; listeners.forEach((listener) => listener()); });
   expect(diagnostic.mock.calls).toEqual([
     ["browser_control", { requestId: "one", phase: "scope_changed", status: "active", generation: 2 }],
     ["browser_control", { requestId: "one", phase: "recovery_suspended", status: "active", retry: false, resuming: false, attempts: 0 }],
@@ -147,7 +221,7 @@ test.each(["credentials", "newer"])("a late Computer reply cannot cross a %s int
   await act(async () => { old = view.result.current.requestDesktop(); await Promise.resolve(); });
   let latest: string | undefined;
   if (change === "credentials") {
-    await act(async () => { optionsGeneration++; listeners.forEach((listener) => listener()); });
+    await act(async () => { optionsGeneration++; scopeGeneration++; listeners.forEach((listener) => listener()); });
   } else {
     request.mockImplementationOnce(async (message) => ({ channel: "control", op: "browser.control.desktop.request.result", payload: direct(message.payload.requestId) }));
     await act(async () => { latest = await view.result.current.requestDesktop(); });
@@ -665,7 +739,7 @@ test("a credential or Runner scope change immediately clears the retained viewer
   jest.useFakeTimers(); const view = await renderHook(() => useBrowserControl(manager)); await act(async () => emit("request", card()));
   const frames = jest.fn(); view.result.current.watch("one", frames, jest.fn(), jest.fn()); await act(async () => view.result.current.command("one", "start"));
   await act(async () => emit("resolved", { requestId: "one", status: "pending" }));
-  await act(async () => { optionsGeneration++; listeners.forEach((fn) => fn()); jest.advanceTimersByTime(10_000); });
+  await act(async () => { optionsGeneration++; scopeGeneration++; listeners.forEach((fn) => fn()); jest.advanceTimersByTime(10_000); });
   expect(frames).toHaveBeenLastCalledWith(null); expect(view.result.current.requests).toEqual([]);
   expect(request.mock.calls.filter(([m]) => m.payload.action === "start")).toHaveLength(1);
   await view.unmount(); jest.useRealTimers();
@@ -684,4 +758,100 @@ test("legacy page cards are ignored rather than presented as whole-Mac control",
   expect(request.mock.calls.some(([message]) => message.payload.action === "start")).toBe(false);
   stop?.();
   await view.unmount();
+});
+
+
+test("a same-Runner route switch preserves background recovery while a credential change ends it", async () => {
+  const view = await renderHook(() => useBrowserControl(manager));
+  await act(async () => emit("request", { ...card(), target: { kind: "computer" } }));
+  const frames = jest.fn(); view.result.current.watch("one", frames);
+  await act(async () => view.result.current.command("one", "start"));
+  const change = jest.mocked(AppState.addEventListener).mock.calls.at(-1)![1];
+  await act(async () => { AppState.currentState = "background"; change("background"); });
+  await act(async () => { optionsGeneration++; connected = false; listeners.forEach((fn) => fn()); });
+  expect(view.result.current.requests[0]).toMatchObject({ status: "pending", viewState: "reconnecting" });
+  await act(async () => { AppState.currentState = "active"; connected = true; change("active"); });
+  expect(request.mock.calls.filter(([m]) => m.payload.action === "start")).toHaveLength(2);
+  await act(async () => { AppState.currentState = "background"; change("background"); scopeGeneration++; listeners.forEach((fn) => fn()); });
+  await act(async () => { AppState.currentState = "active"; change("active"); });
+  expect(view.result.current.requests).toEqual([]);
+  expect(frames).toHaveBeenLastCalledWith(null);
+  expect(request.mock.calls.filter(([m]) => m.payload.action === "start")).toHaveLength(2);
+  await view.unmount();
+});
+
+
+test("an acknowledged mouse down still pauses on inactive after its input queue becomes idle", async () => {
+  const view = await renderHook(() => useBrowserControl(manager));
+  await act(async () => emit("request", card()));
+  view.result.current.watch("one", jest.fn());
+  await act(async () => view.result.current.command("one", "start"));
+  const controlId = request.mock.calls.at(-1)![0].payload.controlId;
+  await act(async () => view.result.current.input("one", { type: "down", x: 0.5, y: 0.5 }, 1));
+  const change = jest.mocked(AppState.addEventListener).mock.calls.at(-1)![1];
+  await act(async () => {
+    AppState.currentState = "inactive"; change("inactive");
+    view.result.current.input("one", { type: "up", x: 0.5, y: 0.5 }, 1);
+  });
+  expect(send).toHaveBeenCalledWith({ channel: "control", op: "browser.control.command", payload: { requestId: "one", controlId, action: "pause" } });
+  expect(view.result.current.requests[0]).toMatchObject({ status: "pending", viewState: "reconnecting" });
+  expect(request.mock.calls.filter(([m]) => m.payload.action === "input")).toHaveLength(1);
+  await view.unmount();
+});
+
+test("backgrounding during a scheduled retry keeps the viewer resumable on foreground", async () => {
+  jest.useFakeTimers();
+  const view = await renderHook(() => useBrowserControl(manager));
+  await act(async () => emit("request", card()));
+  view.result.current.watch("one", jest.fn());
+  await act(async () => view.result.current.command("one", "start"));
+  await act(async () => emit("resolved", { requestId: "one", status: "pending" }));
+  const change = jest.mocked(AppState.addEventListener).mock.calls.at(-1)![1];
+  await act(async () => { AppState.currentState = "background"; change("background"); jest.advanceTimersByTime(1000); });
+  await act(async () => { AppState.currentState = "active"; change("active"); });
+  expect(view.result.current.requests[0]).toMatchObject({ status: "active", viewState: "reconnecting" });
+  expect(request.mock.calls.filter(([m]) => m.payload.action === "start")).toHaveLength(2);
+  await view.unmount(); jest.useRealTimers();
+});
+
+
+test("the shared voice registration survives a paste permission prompt without detaching the remote run", async () => {
+  jest.useFakeTimers();
+  const defaultRequest = request.getMockImplementation()!;
+  let registrationCount = 0, runActive = false;
+  request.mockImplementation(async (message) => {
+    if (message.op === "app.control.register") {
+      registrationCount++;
+      // server-runtime detaches desktop control when this socket is registered again.
+      if (runActive) { runActive = false; emit("resolved", { requestId: "one", status: "pending" }); }
+      return { op: "app.control.register.result", payload: { version: 1, connectionGeneration: `registration-${registrationCount}` } } as any;
+    }
+    if (message.payload.action === "start") runActive = true;
+    return defaultRequest(message);
+  });
+  const voice = new VoiceControl(manager);
+  voice.setComputerVisible(true);
+  const stopVoice = voice.start();
+  const view = await renderHook(() => useBrowserControl(manager));
+  await act(async () => { await Promise.resolve(); emit("request", { ...card(), target: { kind: "computer" } }); });
+  const focus = jest.fn(); view.result.current.watch("one", jest.fn(), focus);
+  await act(async () => view.result.current.command("one", "start"));
+  const controlId = request.mock.calls.at(-1)![0].payload.controlId;
+  await act(async () => emit("focus", { requestId: "one", editable: true, multiline: false, kind: "text", focusRevision: "paste-field" }));
+  const change = jest.mocked(AppState.addEventListener).mock.calls.at(-1)![1];
+  await act(async () => {
+    AppState.currentState = "inactive"; listeners.forEach((fn) => fn()); change("inactive");
+    jest.advanceTimersByTime(100);
+  });
+  expect(registrationCount).toBe(1);
+  expect(runActive).toBe(true);
+  expect(focus).toHaveBeenLastCalledWith(expect.objectContaining({ focusRevision: "paste-field" }));
+  expect(send.mock.calls.filter(([m]) => m.op === "app.control.update").every(([m]) => m.payload.foreground === true)).toBe(true);
+  await act(async () => { AppState.currentState = "active"; listeners.forEach((fn) => fn()); change("active"); });
+  await act(async () => view.result.current.input("one", { type: "text", text: "PRIVATE_PASTE", focusRevision: "paste-field" }, 1));
+  expect(registrationCount).toBe(1);
+  expect(runActive).toBe(true);
+  expect(request.mock.calls.at(-1)![0].payload).toMatchObject({ action: "input", controlId, input: { text: "PRIVATE_PASTE", focusRevision: "paste-field" } });
+  expect(view.result.current.requests[0].status).toBe("active");
+  stopVoice(); await view.unmount(); request.mockImplementation(defaultRequest); jest.useRealTimers();
 });
