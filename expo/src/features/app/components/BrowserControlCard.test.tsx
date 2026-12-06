@@ -216,10 +216,9 @@ test("gesture diagnostics trace native recognition and commit without coordinate
   await f.touch(TouchEventType.TOUCHES_UP, [finger(0, 50, 75)], undefined, 0);
   await f.state("longPress", State.END, State.ACTIVE);
   expect(f.controller.diagnose.mock.calls.map(([, phase]) => phase)).toEqual([
-    "gesture_touch_begin", "long_press_begin", "long_press_active", "long_press_candidate_cleared", "long_press_end", "contextmenu_requested", "long_press_finalized",
+    "gesture_touch_begin", "long_press_begin", "long_press_active", "contextmenu_requested", "long_press_end", "long_press_finalized",
   ]);
   expect(f.controller.diagnose).toHaveBeenCalledWith("one", "long_press_active", expect.objectContaining({ reason: "accepted", hadGesture: true }));
-  expect(f.controller.diagnose).toHaveBeenCalledWith("one", "long_press_candidate_cleared", { reason: "native_end" });
   expect(f.controller.input.mock.calls).toEqual([["one", { type: "contextmenu", x: 0.5, y: 0.5 }, 2]]);
   expect(JSON.stringify(f.controller.diagnose.mock.calls)).not.toMatch(/"(?:absoluteX|absoluteY|localX|localY|x|y|data|text|url)"/i);
   await f.view.unmount();
@@ -231,30 +230,30 @@ test("native failure before activation and pan state loss have distinct diagnost
   await f.state("longPress", State.BEGAN, State.UNDETERMINED);
   await f.state("longPress", State.FAILED, State.BEGAN);
   expect(f.controller.diagnose.mock.calls.map(([, phase]) => phase)).toEqual(["gesture_touch_begin", "long_press_begin", "long_press_finalized"]);
-  expect(f.controller.diagnose).toHaveBeenLastCalledWith("one", "long_press_finalized", expect.objectContaining({ state: State.FAILED, success: false, pending: false }));
+  expect(f.controller.diagnose).toHaveBeenLastCalledWith("one", "long_press_finalized", expect.objectContaining({ state: State.FAILED, success: false }));
   f.controller.diagnose.mockClear();
   await f.state("pan", State.FAILED, State.BEGAN);
   await f.state("longPress", State.ACTIVE, State.BEGAN);
   expect(f.controller.diagnose.mock.calls).toEqual([
-    ["one", "pan_finalized", { state: State.FAILED, hadGesture: true, pending: false }],
+    ["one", "pan_finalized", { state: State.FAILED, hadGesture: true }],
     ["one", "long_press_active", { reason: "no_gesture", state: State.ACTIVE, durationMs: undefined, pointers: 1, hadGesture: false }],
   ]);
   expect(f.controller.input).not.toHaveBeenCalled();
   await f.view.unmount();
 });
 
-test("cursor motion diagnoses its first threshold and candidate cancellation once", async () => {
+test("cursor motion diagnoses its first threshold once and rejects a delayed activation", async () => {
   const f = await touchFixture(); f.controller.diagnose.mockClear();
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75)]);
-  await f.state("longPress", State.ACTIVE, State.BEGAN);
   await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 53, 75)]);
   await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 60, 75)]);
   await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 70, 75)]);
   await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 80, 75)]);
+  await f.state("longPress", State.ACTIVE, State.BEGAN);
   await f.state("longPress", State.CANCELLED, State.ACTIVE);
   expect(f.controller.diagnose.mock.calls.filter(([, phase]) => phase === "gesture_touch_begin")).toHaveLength(1);
   expect(f.controller.diagnose.mock.calls.filter(([, phase]) => phase === "pan_motion_started")).toHaveLength(1);
-  expect(f.controller.diagnose.mock.calls.filter(([, phase]) => phase === "long_press_candidate_cleared")).toEqual([["one", "long_press_candidate_cleared", { reason: "motion" }]]);
+  expect(f.controller.diagnose).toHaveBeenCalledWith("one", "long_press_active", expect.objectContaining({ reason: "moved" }));
   expect(f.controller.input.mock.calls.map(([, input]) => input.type)).toEqual(["move", "move", "move"]);
   await f.view.unmount();
 });
@@ -277,25 +276,24 @@ async function armDrag(f: Awaited<ReturnType<typeof touchFixture>>, x = 50, y = 
   f.controller.input.mockClear();
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, x, y)]);
 }
-test("a stationary hold immediately after a tap right-clicks on release", async () => {
+test("a stationary hold immediately after a tap right-clicks before release", async () => {
   const f = await touchFixture(); await armDrag(f);
   await f.state("longPress", State.ACTIVE, State.BEGAN);
-  expect(f.controller.input).not.toHaveBeenCalled();
+  expect(f.controller.input.mock.calls).toEqual([["one", { type: "contextmenu", x: 0.5, y: 0.5 }, 1]]);
   await f.touch(TouchEventType.TOUCHES_UP, [finger(0, 50, 75)], undefined, 0);
   await f.state("longPress", State.END, State.ACTIVE);
   expect(f.controller.input.mock.calls).toEqual([["one", { type: "contextmenu", x: 0.5, y: 0.5 }, 1]]);
   await f.view.unmount();
 });
-test("moving after a held second tap drags instead of right-clicking", async () => {
+test("moving after a stationary second-tap right click stays a hover", async () => {
   const f = await touchFixture(); await armDrag(f);
   await f.state("longPress", State.ACTIVE, State.BEGAN);
   await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 70, 75)]);
   await f.touch(TouchEventType.TOUCHES_UP, [finger(0, 70, 75)], undefined, 0);
   await f.state("longPress", State.END, State.ACTIVE, 70, 75);
   expect(f.controller.input.mock.calls).toEqual([
-    ["one", { type: "down", x: 0.5, y: 0.5 }, 1],
+    ["one", { type: "contextmenu", x: 0.5, y: 0.5 }, 1],
     ["one", { type: "move", x: 0.6, y: 0.5 }, 1],
-    ["one", { type: "up", x: 0.6, y: 0.5 }, 1],
   ]);
   await f.view.unmount();
 });
@@ -744,27 +742,31 @@ test("a stationary desktop long press right-clicks the cursor once without a tra
   // Tap may time out before the long-press native recognizer activates.
   await f.state("tap", State.FAILED, State.BEGAN);
   await f.state("longPress", State.ACTIVE, State.BEGAN, 150, 100);
-  expect(f.controller.input).not.toHaveBeenCalled();
+  expect(f.controller.input.mock.calls).toEqual([["one", { type: "contextmenu", x: 0.6, y: 0.6 }, 1]]);
   await f.touch(TouchEventType.TOUCHES_UP, [finger(0, 150, 100)], undefined, 0);
   await f.state("longPress", State.END, State.ACTIVE, 150, 100); await f.click(true, 150, 100);
   expect(f.controller.input.mock.calls).toEqual([["one", { type: "contextmenu", x: 0.6, y: 0.6 }, 1]]);
   await f.view.unmount();
 });
 
-test("moving the cursor after the long-press timeout cancels the right click before release", async () => {
+test("the same finger moves the cursor after a right click without a freeze or initial jitter jump", async () => {
   const f = await touchFixture();
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75)]);
   // Small finger jitter is allowed while recognizing a stationary long press.
   await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 53, 75)]);
   await f.state("tap", State.FAILED, State.BEGAN);
   await f.state("longPress", State.ACTIVE, State.BEGAN, 53, 75);
-  expect(f.controller.input).not.toHaveBeenCalled();
+  expect(f.controller.input.mock.calls).toEqual([["one", { type: "contextmenu", x: 0.5, y: 0.5 }, 1]]);
   await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 54, 75)]);
   await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 64, 75)]);
   await f.touch(TouchEventType.TOUCHES_UP, [finger(0, 64, 75)], undefined, 0);
   await f.state("longPress", State.FAILED, State.ACTIVE, 64, 75);
   await f.state("pan", State.END, State.ACTIVE); await f.click(true, 64, 75);
-  expect(f.controller.input.mock.calls).toEqual([["one", { type: "move", x: expect.closeTo(0.57), y: 0.5 }, 1]]);
+  expect(f.controller.input.mock.calls).toEqual([
+    ["one", { type: "contextmenu", x: 0.5, y: 0.5 }, 1],
+    ["one", { type: "move", x: expect.closeTo(0.505), y: 0.5 }, 1],
+    ["one", { type: "move", x: expect.closeTo(0.555), y: 0.5 }, 1],
+  ]);
   await f.view.unmount();
 });
 
@@ -782,72 +784,18 @@ test("gradual cursor movement cancels a delayed long press even after the finger
   await f.view.unmount();
 });
 
-test.each(["longPressFirst", "panUpFirst", "panFinalizeFirst"])("a stationary long press commits once on release with %s", async (order) => {
+test("duplicate activation and release callbacks never repeat a right click", async () => {
   const f = await touchFixture();
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75)]);
-  await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 53, 75)]);
-  await f.state("tap", State.FAILED, State.BEGAN);
-  await f.state("longPress", State.ACTIVE, State.BEGAN, 53, 75);
-  expect(f.controller.input).not.toHaveBeenCalled();
-  const end = f.longPress().handlers.onEnd!;
-  if (order === "panFinalizeFirst") await f.state("pan", State.FAILED, State.BEGAN);
-  if (order !== "longPressFirst") await f.touch(TouchEventType.TOUCHES_UP, [finger(0, 53, 75)], undefined, 0);
-  await f.state("longPress", State.END, State.ACTIVE, 53, 75);
-  if (order === "longPressFirst") await f.touch(TouchEventType.TOUCHES_UP, [finger(0, 53, 75)], undefined, 0);
-  await act(async () => end({ x: 53, y: 75 } as Parameters<typeof end>[0], true));
-  await f.click(true, 53, 75);
+  const start = f.longPress().handlers.onStart!, end = f.longPress().handlers.onEnd!;
+  await f.state("longPress", State.ACTIVE, State.BEGAN);
+  await act(async () => start({ x: 50, y: 75 } as Parameters<typeof start>[0]));
   expect(f.controller.input.mock.calls).toEqual([["one", { type: "contextmenu", x: 0.5, y: 0.5 }, 1]]);
-  await f.view.unmount();
-});
-
-test.each([State.FAILED, State.CANCELLED])("a native long press ending unsuccessfully after activation never right-clicks: %s", async (state) => {
-  const f = await touchFixture();
-  await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75)]);
-  await f.state("longPress", State.ACTIVE, State.BEGAN);
-  await f.state("longPress", state, State.ACTIVE);
-  const end = f.longPress().handlers.onEnd!;
+  await f.touch(TouchEventType.TOUCHES_UP, [finger(0, 50, 75)], undefined, 0);
+  await f.state("longPress", State.END, State.ACTIVE);
   await act(async () => end({ x: 50, y: 75 } as Parameters<typeof end>[0], true));
-  expect(f.controller.input).not.toHaveBeenCalled();
-  await f.view.unmount();
-});
-
-test("cursor movement after activation rejects even a delayed successful native end", async () => {
-  const f = await touchFixture(); const now = jest.spyOn(Date, "now").mockReturnValue(1000);
-  await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75)]);
-  now.mockReturnValue(1500); await f.state("longPress", State.ACTIVE, State.BEGAN);
-  now.mockReturnValue(2000); await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 60, 75)]);
-  await f.state("longPress", State.END, State.ACTIVE, 60, 75);
-  await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 70, 75)]);
-  expect(f.controller.input.mock.calls.map(([, input]) => input.type)).toEqual(["move", "move"]);
-  await f.view.unmount();
-});
-
-test.each(["cancel", "multitouch", "newTouch", "invalidate", "background", "resize", "fullscreen", "close"])("an activated long press is discarded after %s", async (reason) => {
-  const f = await touchFixture();
-  await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75)]);
-  await f.state("longPress", State.ACTIVE, State.BEGAN);
-  const end = f.longPress().handlers.onEnd!;
-  if (reason === "cancel") await f.state("pan", State.CANCELLED, State.ACTIVE);
-  if (reason === "multitouch") {
-    await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75), finger(1, 100, 75)], [finger(1, 100, 75)]);
-    await f.touch(TouchEventType.TOUCHES_UP, [finger(0, 50, 75), finger(1, 100, 75)], [finger(1, 100, 75)], 1);
-  }
-  if (reason === "newTouch") {
-    await f.touch(TouchEventType.TOUCHES_UP, [finger(0, 50, 75)], undefined, 0);
-    await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75)]);
-  }
-  if (reason === "invalidate") await act(async () => f.invalidate());
-  if (reason === "background") await act(async () => f.emit(null));
-  if (reason === "resize") await act(async () => f.emit({ ...frame, frameId: 2, width: 1200 }));
-  if (reason === "fullscreen") await fireEvent.press(f.view.getByLabelText("全画面"));
-  if (reason === "close") await fireEvent.press(f.view.getByLabelText("閉じる"));
-  // A queued old callback cannot commit after the same pixels become usable again.
-  if (["invalidate", "background", "resize"].includes(reason)) {
-    await act(async () => f.emit({ ...frame, frameId: 3 }));
-    await fireEvent(f.view.getByLabelText("Macのメイン画面"), "load");
-  }
-  await act(async () => end({ x: 50, y: 75 } as Parameters<typeof end>[0], true));
-  expect(f.controller.input).not.toHaveBeenCalled();
+  await f.click();
+  expect(f.controller.input).toHaveBeenCalledTimes(1);
   await f.view.unmount();
 });
 
