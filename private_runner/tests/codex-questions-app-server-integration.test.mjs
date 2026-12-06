@@ -174,21 +174,39 @@ for (const configuredStartup of [false, true]) test(`Codex observer loads a pers
     });
     observer.client.notify("initialized", {});
     await observer.client.request("thread/resume", { threadId: saved.threadId, excludeTurns: true });
+    const observerQuestion = new Promise((resolve) => {
+      observer.client.ws.on("message", (raw) => {
+        if (JSON.parse(String(raw)).method === "item/tool/requestUserInput") resolve();
+      });
+    });
     // Keep this observer attached: later resumes cannot replace a loaded thread's feature flags.
     const backend = createCodexBackend({ resolveSessionCwd: async () => root,
       createClient: () => createCodexAppServerClient({ upstreamUrl: observer.url, turnCompletionTimeoutMs: 10000 }) });
     t.after(() => backend.close());
     let questionCount = 0;
-    const result = await backend.startTurn({ runId: "after-restart", cwd: root,
+    let deliverQuestion;
+    const requested = new Promise((resolve) => { deliverQuestion = resolve; });
+    let turnSettled = false;
+    const turn = backend.startTurn({ runId: "after-restart", cwd: root,
       sessionRef: { backendId: "codex", nativeSessionId: saved.threadId },
       policyProfileId: "codex-never", input: { blocks: [{ type: "text", text: "Ask again" }] },
       resolveSession: () => {}, emit(type, payload) {
         if (type === "action.requested") {
           questionCount++;
-          void backend.respondToAction({ runId: "after-restart", requestId: payload.requestId, decision: "result",
-            result: { answers: { choice: { answers: ["B"] } } } });
+          deliverQuestion(payload);
         }
       } });
+    void turn.then(() => { turnSettled = true; }, () => { turnSettled = true; });
+    if (configuredStartup) {
+      const question = await requested;
+      await observerQuestion;
+      await delay(100);
+      assert.equal(turnSettled, false, "the observer must leave the owner's question pending");
+      assert.equal(modelRequests.length, 3, "no model continuation before the user answers");
+      await backend.respondToAction({ runId: "after-restart", requestId: question.requestId, decision: "result",
+        result: { answers: { choice: { answers: ["B"] } } } });
+    }
+    const result = await turn;
     assert.equal(result.outcome, "completed");
     assert.equal(questionCount, configuredStartup ? 1 : 0);
     const output = modelRequests.at(-1).input.filter((item) => item.type === "function_call_output").at(-1).output;

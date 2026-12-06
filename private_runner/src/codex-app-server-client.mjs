@@ -101,6 +101,8 @@ export function createCodexAppServerClient({
         const handlers = message.method === "account/chatgptAuthTokens/refresh"
           ? (typeof authRefreshHandler === "function" ? [authRefreshHandler] : [])
           : [...serverRequestHandlers];
+        // Idle session subscriptions have no consumer and must not resolve a live owner's broadcast.
+        if (message.method !== "account/chatgptAuthTokens/refresh" && typeof threadId === "string" && handlers.length === 0) return;
         for (const handler of handlers) {
           const result = await handler(message);
           if (typeof result !== "undefined") {
