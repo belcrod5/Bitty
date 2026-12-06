@@ -218,6 +218,28 @@ async function armDrag(f: Awaited<ReturnType<typeof touchFixture>>, x = 50, y = 
   f.controller.input.mockClear();
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, x, y)]);
 }
+test("a stationary hold immediately after a tap right-clicks on release", async () => {
+  const f = await touchFixture(); await armDrag(f);
+  await f.state("longPress", State.ACTIVE, State.BEGAN);
+  expect(f.controller.input).not.toHaveBeenCalled();
+  await f.touch(TouchEventType.TOUCHES_UP, [finger(0, 50, 75)], undefined, 0);
+  await f.state("longPress", State.END, State.ACTIVE);
+  expect(f.controller.input.mock.calls).toEqual([["one", { type: "contextmenu", x: 0.5, y: 0.5 }, 1]]);
+  await f.view.unmount();
+});
+test("moving after a held second tap drags instead of right-clicking", async () => {
+  const f = await touchFixture(); await armDrag(f);
+  await f.state("longPress", State.ACTIVE, State.BEGAN);
+  await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 70, 75)]);
+  await f.touch(TouchEventType.TOUCHES_UP, [finger(0, 70, 75)], undefined, 0);
+  await f.state("longPress", State.END, State.ACTIVE, 70, 75);
+  expect(f.controller.input.mock.calls).toEqual([
+    ["one", { type: "down", x: 0.5, y: 0.5 }, 1],
+    ["one", { type: "move", x: 0.6, y: 0.5 }, 1],
+    ["one", { type: "up", x: 0.6, y: 0.5 }, 1],
+  ]);
+  await f.view.unmount();
+});
 test.each([true, false])("native taps survive stationary pan failure before/after recognition: %s", async (panFirst) => {
   const f = await touchFixture();
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75)]); await f.click(panFirst);
@@ -775,6 +797,7 @@ test.each(["move", "multitouch", "drag", "cancel", "release", "outside", "invali
   const oldStart = f.longPress().handlers.onStart!;
   const oldEnd = f.longPress().handlers.onEnd!;
   if (reason === "drag") await armDrag(f); else await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75)]);
+  if (reason === "drag") await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 70, 75)]);
   if (reason === "move") await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 60, 75)]);
   if (reason === "multitouch") {
     await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75), finger(1, 100, 75)], [finger(1, 100, 75)]);

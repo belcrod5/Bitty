@@ -260,7 +260,7 @@ export function BrowserControlCard({ request, initiallyOpened = false }: { reque
       .runOnJS(true).withTestId(`browser-control-long-press-${request.requestId}`)
       .onStart((event) => {
         const previous = gesture.current, p = current.current.point([event]);
-        if (!p?.inside || !previous || previous.moved || previous.twoFinger || previous.dragArmed || previous.dragging || current.current.status !== "active") return;
+        if (!p?.inside || !previous || previous.moved || previous.twoFinger || previous.dragging || current.current.status !== "active") return;
         canTap.current = false; lastTap.current = null; pendingLongPress.current = true;
       }).onEnd((event, success) => {
         const pending = pendingLongPress.current; pendingLongPress.current = false;
