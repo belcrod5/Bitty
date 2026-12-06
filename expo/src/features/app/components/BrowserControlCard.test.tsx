@@ -4,7 +4,7 @@ const { onGestureHandlerEvent }: typeof import("react-native-gesture-handler/lib
 const { TouchEventType }: typeof import("react-native-gesture-handler/lib/typescript/TouchEventType") = require("react-native-gesture-handler/lib/commonjs/TouchEventType");
 import { AppState, StyleSheet, Text } from "react-native";
 import type { RunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketManager";
-import { act, fireEvent, render } from "@testing-library/react-native";
+import { act, fireEvent, render, within } from "@testing-library/react-native";
 import { BrowserControlContext, useBrowserControlRequests, useBrowserControlTyping } from "../contexts/BrowserControlContext";
 import { useBrowserControl, type BrowserControlFocus, BrowserControlFrame, BrowserControlInput, BrowserControlRequest } from "../hooks/useBrowserControl";
 import { BrowserControlCard } from "./BrowserControlCard";
@@ -57,7 +57,7 @@ test("desktop scope is explicit and manual typing follows native focus generatio
   await act(async () => { f.emit(frame); f.emitFocus({ editable: false, multiline: false, kind: "text", focusRevision: "os-1" }); });
   await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
   expect(view.getByTestId("browser-control-keyboard").props.focusRevision).toBeNull();
-  expect(view.getByText("文字入力には、Mac上の入力欄を選んでください。")).toBeTruthy();
+  expect(view.queryByText("文字入力には、Mac上の入力欄を選んでください。")).toBeNull();
   expect(view.getByRole("button", { name: "文字入力" }).props.accessibilityState.disabled).toBe(true);
   await act(async () => f.emitFocus({ editable: true, multiline: false, kind: "text", focusRevision: "os-1" }));
   expect(view.queryByText("文字入力には、Mac上の入力欄を選んでください。")).toBeNull();
@@ -83,6 +83,52 @@ test("desktop scope is explicit and manual typing follows native focus generatio
   expect(JSON.stringify(view.toJSON())).not.toContain("private");
   await fireEvent.press(view.getByLabelText("閉じる"));
   expect(view.queryByLabelText("Macのメイン画面")).toBeNull();
+  await view.unmount();
+});
+
+test("starting feedback stays inside the open viewport", async () => {
+  const f = fixture(); let entry = card;
+  const content = () => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={entry} /></BrowserControlContext.Provider>;
+  const view = await render(content()); await fireEvent.press(view.getByText("Macを開く"));
+  entry = { ...entry, status: "starting" }; await view.rerender(content());
+  expect(view.getAllByText("Macに接続中…")).toHaveLength(1);
+  expect(within(view.getByTestId("browser-control-screen")).getByText("Macに接続中…")).toBeTruthy();
+  entry = { ...entry, status: "active" }; await view.rerender(content());
+  await act(async () => f.emit(frame)); await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
+  expect(view.queryByText("Macに接続中…")).toBeNull();
+  await view.unmount();
+});
+
+test.each([false, true])("focus and essential notices never add layout rows around the viewport (fullscreen: %s)", async (fullscreen) => {
+  const f = fixture(); let entry = card;
+  const content = () => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={entry} /></BrowserControlContext.Provider>;
+  const view = await render(content()); await fireEvent.press(view.getByText("Macを開く"));
+  entry = { ...entry, status: "active" }; await view.rerender(content());
+  await act(async () => f.emit(frame)); await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
+  if (fullscreen) { await fireEvent.press(view.getByLabelText("全画面")); await fireEvent(view.getByLabelText("Macのメイン画面"), "load"); }
+  const viewportStyle = StyleSheet.flatten(view.getByTestId("browser-control-screen").props.style);
+  for (const editable of [false, true, false]) {
+    await act(async () => f.emitFocus({ editable, multiline: false, kind: "text", focusRevision: "focus" }));
+    expect(view.queryByText("文字入力には、Mac上の入力欄を選んでください。")).toBeNull();
+    expect(StyleSheet.flatten(view.getByTestId("browser-control-screen").props.style)).toEqual(viewportStyle);
+  }
+  entry = { ...entry, inputNotApplied: true, inputStatusUnknown: true }; await view.rerender(content());
+  const screen = view.getByTestId("browser-control-screen"), notice = view.getByTestId("browser-control-notice");
+  expect(within(screen).getByTestId("browser-control-notice")).toBe(notice);
+  expect(notice.props.pointerEvents).toBe("none");
+  expect(StyleSheet.flatten(notice.props.style)).toMatchObject({ position: "absolute", top: "auto" });
+  for (const message of ["画面が変わったため文字・キーを送信しませんでした。画面を確認して再入力してください。", "直前の操作が反映されたか確認してください。"]) {
+    const text = view.getByText(message);
+    expect(within(notice).getByText(message)).toBe(text);
+    expect(view.getAllByText(message)).toHaveLength(1);
+  }
+  expect(StyleSheet.flatten(screen.props.style)).toEqual(viewportStyle);
+  entry = { ...entry, status: "pending", viewState: "reconnecting" }; await view.rerender(content());
+  const loading = view.getByTestId("browser-control-loading");
+  expect(loading.props.pointerEvents).toBe("none");
+  expect(StyleSheet.flatten(loading.props.style).position).toBe("absolute");
+  expect(within(loading).getByTestId("browser-control-spinner")).toBeTruthy(); expect(view.getByText("再接続中…")).toBeTruthy();
+  expect(within(view.getByTestId("browser-control-screen")).getByTestId("browser-control-loading")).toBe(loading);
   await view.unmount();
 });
 

@@ -67,6 +67,22 @@ test("Computer backgrounding cancels and clears typing without automatically reo
   await view.unmount();
 });
 
+test("a scope change records why Computer recovery ends before clearing the old card", async () => {
+  const diagnostic = jest.fn(); const view = await renderHook(() => useBrowserControl(manager, diagnostic));
+  await act(async () => emit("request", { ...card(), target: { kind: "computer" } }));
+  view.result.current.watch("one", jest.fn());
+  await act(async () => view.result.current.command("one", "start")); diagnostic.mockClear();
+  await act(async () => { optionsGeneration++; listeners.forEach((listener) => listener()); });
+  expect(diagnostic.mock.calls).toEqual([
+    ["browser_control", { requestId: "one", phase: "scope_changed", status: "active", generation: 2 }],
+    ["browser_control", { requestId: "one", phase: "recovery_suspended", status: "active", retry: false, resuming: false, attempts: 0 }],
+  ]);
+  expect(view.result.current.requests).toEqual([]);
+  expect(send).toHaveBeenCalledWith({ channel: "control", op: "browser.control.command", payload: { requestId: "one", action: "cancel" } });
+  expect(request.mock.calls.filter(([message]) => message.payload.action === "start")).toHaveLength(1);
+  await view.unmount();
+});
+
 test("a rejected Computer reservation stays metadata-only and never opens another card", async () => {
   const view = await renderHook(() => useBrowserControl(manager));
   request.mockImplementationOnce(async (message) => ({ channel: "control", op: "browser.control.desktop.request.result", payload: { requestId: message.payload.requestId, status: "capacity_exceeded" } }));
@@ -274,7 +290,8 @@ test("an absent frame pauses safely while diagnostics contain only fixed phases 
   await act(async () => { jest.advanceTimersByTime(15_000); });
   expect(view.result.current.requests[0].status).toBe("pending"); expect(frames).toHaveBeenLastCalledWith(null);
   expect(send).toHaveBeenCalledWith({ channel: "control", op: "browser.control.command", payload: { requestId: "one", controlId: expect.any(String), action: "pause" } });
-  expect(diagnostic.mock.calls).toEqual([["browser_control", { requestId: "one", phase: "start" }], ["browser_control", { requestId: "one", phase: "frame_timeout" }]]);
+  expect(diagnostic.mock.calls).toEqual([["browser_control", { requestId: "one", phase: "start" }], ["browser_control", { requestId: "one", phase: "frame_timeout" }],
+    ["browser_control", { requestId: "one", phase: "recovery_suspended", status: "active", retry: true, resuming: true, attempts: 0 }]]);
   await view.unmount(); jest.useRealTimers();
 });
 
@@ -282,13 +299,14 @@ test("gesture diagnostics project only fixed metadata and bound native numbers",
   const diagnostic = jest.fn(); const view = await renderHook(() => useBrowserControl(manager, diagnostic));
   view.result.current.diagnose("one", "long_press_active", {
     reason: "accepted", state: 99, durationMs: -1, pointers: Infinity, sequence: 1e12, success: true,
+    attempts: 99, generation: Infinity, status: "PRIVATE_STATUS", retry: "PRIVATE_RETRY", resuming: true,
     x: 0.123456789, text: "PRIVATE_TEXT", url: "https://PRIVATE_URL", event: { private: "PRIVATE_EVENT" },
   } as never);
-  view.result.current.diagnose("one", "long_press_end", { reason: "PRIVATE_REASON", state: NaN, ready: "PRIVATE_READY" } as never);
+  view.result.current.diagnose("one", "long_press_end", { reason: "PRIVATE_REASON", state: NaN, ready: "PRIVATE_READY", status: "cancelled", retry: false, generation: 1e12 } as never);
   view.result.current.diagnose("one", "PRIVATE_PHASE" as never);
   expect(diagnostic.mock.calls).toEqual([
-    ["browser_control", { requestId: "one", phase: "long_press_active", reason: "accepted", state: 5, durationMs: 0, sequence: 1_000_000_000, success: true }],
-    ["browser_control", { requestId: "one", phase: "long_press_end" }],
+    ["browser_control", { requestId: "one", phase: "long_press_active", reason: "accepted", state: 5, durationMs: 0, sequence: 1_000_000_000, success: true, attempts: 3, resuming: true }],
+    ["browser_control", { requestId: "one", phase: "long_press_end", status: "cancelled", retry: false, generation: 1_000_000_000 }],
   ]);
   expect(JSON.stringify(diagnostic.mock.calls)).not.toMatch(/PRIVATE|0\.123456789/);
   await view.unmount();
@@ -329,7 +347,7 @@ test.each(["invalidate", "pause", "terminal"] as const)("queued context-menu dia
     if (end === "terminal") emit("resolved", { requestId: "one", status: "cancelled" });
   });
   await act(async () => { reply?.({ payload: { status: "active" } }); await pending; });
-  expect(diagnostic.mock.calls).toEqual([
+  expect(diagnostic.mock.calls.filter(([, payload]) => payload.phase.startsWith("contextmenu_"))).toEqual([
     ["browser_control", { requestId: "one", phase: "contextmenu_queued" }],
     ["browser_control", { requestId: "one", phase: "contextmenu_discarded", reason: end === "invalidate" ? "view_invalidated" : end === "pause" ? "suspended" : "terminal" }],
   ]);
@@ -367,7 +385,7 @@ test.each(["PRIVATE_REQUEST_FAILURE", "runner_ws_request_timeout: PRIVATE_REQUES
   request.mockRejectedValueOnce(new Error(failure));
   await act(async () => view.result.current.input("one", { type: "contextmenu", x: 0.5, y: 0.5 }, 1));
   expect(view.result.current.requests[0].status).toBe("pending");
-  expect(diagnostic).toHaveBeenLastCalledWith("browser_control", { requestId: "one", phase: "contextmenu_failed", reason: "request_failed", sequence: 4 });
+  expect(diagnostic).toHaveBeenCalledWith("browser_control", { requestId: "one", phase: "contextmenu_failed", reason: "request_failed", sequence: 4 });
   expect(JSON.stringify(diagnostic.mock.calls)).not.toContain("PRIVATE");
   await view.unmount();
 });
@@ -569,7 +587,7 @@ test("navigation keeps viewer pixels, blocks stale input, and clears loading onl
 
 test("foreground reconnect is bounded, retains only viewer pixels and never replays input", async () => {
   jest.useFakeTimers();
-  const view = await renderHook(() => useBrowserControl(manager)); await act(async () => emit("request", card()));
+  const diagnostic = jest.fn(); const view = await renderHook(() => useBrowserControl(manager, diagnostic)); await act(async () => emit("request", card()));
   const frames = jest.fn(), invalidate = jest.fn(); view.result.current.watch("one", frames, jest.fn(), invalidate);
   await act(async () => view.result.current.command("one", "start"));
   request.mockRejectedValueOnce(new Error("PRIVATE_ERROR"));
@@ -579,6 +597,8 @@ test("foreground reconnect is bounded, retains only viewer pixels and never repl
   for (const delay of [500, 1500, 4000]) {
     request.mockRejectedValueOnce(new Error("connection unavailable")); await act(async () => jest.advanceTimersByTime(delay));
   }
+  expect(diagnostic.mock.calls.filter(([, payload]) => payload.phase === "recovery_suspended")
+    .map(([, payload]) => [payload.attempts, payload.retry, payload.resuming])).toEqual([[0, true, true], [1, true, true], [2, true, true], [3, true, false]]);
   expect(view.result.current.requests[0].viewState).toBe("retry");
   expect(request.mock.calls.filter(([m]) => m.payload.action === "start")).toHaveLength(4);
   expect(request.mock.calls.filter(([m]) => m.payload.action === "input")).toHaveLength(1);
@@ -605,7 +625,7 @@ test.each(["background", "stop", "terminal"] as const)("a pending recovery is ca
 
 test("desktop native loss ends control and cancels any pending reconnect without replay", async () => {
   jest.useFakeTimers();
-  const view = await renderHook(() => useBrowserControl(manager));
+  const diagnostic = jest.fn(); const view = await renderHook(() => useBrowserControl(manager, diagnostic));
   await act(async () => emit("request", { ...card(), scope: "desktop", origin: "Mac全体" }));
   const frames = jest.fn(), focus = jest.fn(); view.result.current.watch("one", frames, focus, jest.fn());
   await act(async () => view.result.current.command("one", "start"));
@@ -617,6 +637,11 @@ test("desktop native loss ends control and cancels any pending reconnect without
   expect(view.result.current.requests[0].status).toBe("control_status_unknown");
   expect(frames).toHaveBeenLastCalledWith(null); expect(focus).toHaveBeenLastCalledWith(null);
   expect(request.mock.calls.filter(([message]) => message.payload.action === "start")).toHaveLength(1);
+  expect(diagnostic.mock.calls.filter(([, payload]) => payload.phase === "server_resolved")).toEqual([
+    ["browser_control", { requestId: "one", phase: "server_resolved", status: "pending" }],
+    ["browser_control", { requestId: "one", phase: "server_resolved", status: "control_status_unknown" }],
+  ]);
+  expect(JSON.stringify(diagnostic.mock.calls)).not.toContain("PRIVATE");
   expect(JSON.stringify(view.result.current.requests)).not.toContain("PRIVATE_DESKTOP");
   await view.unmount(); jest.useRealTimers();
 });

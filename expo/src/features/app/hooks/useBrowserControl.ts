@@ -11,12 +11,12 @@ export type BrowserControlFrame = { frameId: number; data: string; width: number
 export type BrowserControlFocus = { editable: boolean; multiline: boolean; kind: "text" | "password" | "email" | "number" | "tel" | "url" | "search"; focusRevision: string };
 export type BrowserControlInput = { type: "text"; text: string; focusRevision?: string } | { type: "key"; key: string; focusRevision?: string }
   | { type: "down" | "move" | "up" | "contextmenu"; x: number; y: number } | { type: "scroll"; x: number; y: number; deltaX: number; deltaY: number };
-const diagnosticPhases = ["start", "frame_received", "frame_rendered", "frame_timeout", "render_failed", "command_failed",
+const diagnosticPhases = ["start", "frame_received", "frame_rendered", "frame_timeout", "render_failed", "command_failed", "recovery_suspended", "server_resolved", "scope_changed",
   "gesture_ready", "gesture_touch_begin", "pan_motion_started", "pan_finalized", "long_press_begin", "long_press_active", "long_press_end", "long_press_finalized",
   "contextmenu_requested", "contextmenu_rejected", "contextmenu_queued", "contextmenu_discarded", "contextmenu_sent", "contextmenu_acknowledged", "contextmenu_not_applied", "contextmenu_unknown", "contextmenu_failed"] as const;
 const diagnosticReasons = ["multitouch", "no_point", "outside", "no_gesture", "moved", "dragging", "inactive", "accepted", "no_request", "no_control", "loading", "no_viewer", "background", "disconnected", "queue_full", "control_changed", "view_invalidated", "suspended", "terminal", "request_failed", "not_applied", "unknown_status", "input_unknown", "no_display", "no_controller"] as const;
 type BrowserControlDiagnosticReason = typeof diagnosticReasons[number];
-type BrowserControlDiagnosticDetails = { reason?: BrowserControlDiagnosticReason; success?: boolean; hadGesture?: boolean; ready?: boolean; inside?: boolean; hasPoint?: boolean; state?: number; durationMs?: number; pointers?: number; sequence?: number };
+type BrowserControlDiagnosticDetails = { reason?: BrowserControlDiagnosticReason; status?: BrowserControlStatus; success?: boolean; hadGesture?: boolean; ready?: boolean; inside?: boolean; hasPoint?: boolean; retry?: boolean; resuming?: boolean; state?: number; durationMs?: number; pointers?: number; sequence?: number; attempts?: number; generation?: number };
 const terminal = new Set<BrowserControlStatus>(["completed", "cancelled", "expired", "invalidated", "failed", "control_status_unknown"]);
 
 function parseCard(value: unknown): BrowserControlRequest | null {
@@ -47,8 +47,9 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
       if (!diagnosticPhases.includes(phase)) return;
       const payload: Record<string, unknown> = { requestId, phase };
       if (details.reason && diagnosticReasons.includes(details.reason)) payload.reason = details.reason;
-      for (const key of ["success", "hadGesture", "ready", "inside", "hasPoint"] as const) if (typeof details[key] === "boolean") payload[key] = details[key];
-      for (const [key, max] of [["state", 5], ["durationMs", 60000], ["pointers", 10], ["sequence", 1_000_000_000]] as const) {
+      if (details.status && ["pending", "starting", "active", ...terminal].includes(details.status)) payload.status = details.status;
+      for (const key of ["success", "hadGesture", "ready", "inside", "hasPoint", "retry", "resuming"] as const) if (typeof details[key] === "boolean") payload[key] = details[key];
+      for (const [key, max] of [["state", 5], ["durationMs", 60000], ["pointers", 10], ["sequence", 1_000_000_000], ["attempts", 3], ["generation", 1_000_000_000]] as const) {
         const value = details[key]; if (typeof value === "number" && Number.isFinite(value)) payload[key] = Math.max(0, Math.min(max, Math.floor(value)));
       }
       diagnostic.current?.("browser_control", payload);
@@ -78,6 +79,7 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
     const entry = entries.current.get(requestId); if (!entry || terminal.has(entry.status)) return;
     const controlId = controls.current.get(requestId), queue = queues.current.get(requestId);
     if (entry.target.kind === "computer" && !retry) {
+      diagnose(requestId, "recovery_suspended", { status: entry.status, retry, resuming: false, attempts: recoveries.current.get(requestId)?.attempts || 0 });
       try { manager.send({ channel: "control", op: "browser.control.command", payload: { requestId, action: "cancel" } }); } catch {}
       update({ ...entry, status: "cancelled", viewState: undefined, inputStatusUnknown: entry.inputStatusUnknown || uncertain && (queue?.sequence || 0) > 0 });
       return;
@@ -87,6 +89,7 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
     if (queue) { diagnoseDiscarded(requestId, queue.pending, "suspended"); queue.pending = []; } queues.current.delete(requestId);
     const recovery = recoveries.current.get(requestId);
     const resume = retry && recovery && viewers.current.has(requestId) && AppState.currentState === "active";
+    diagnose(requestId, "recovery_suspended", { status: entry.status, retry, resuming: !!resume && (recovery?.attempts || 0) < 3, attempts: recovery?.attempts || 0 });
     clearTimeout(recovery?.timer);
     if (!resume) recoveries.current.delete(requestId);
     const viewState = resume ? recovery.attempts < 3 ? "reconnecting" : "retry" : undefined;
@@ -96,7 +99,7 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
       recovery.timer = setTimeout(() => { recovery.timer = undefined; void startAgain.current(requestId); }, delay);
     }
     if (controlId) { try { manager.send({ channel: "control", op: "browser.control.command", payload: { requestId, controlId, action: "pause" } }); } catch {} }
-  }, [clearDisplay, diagnoseDiscarded, manager, update]);
+  }, [clearDisplay, diagnose, diagnoseDiscarded, manager, update]);
   const requestDesktop = useCallback(async () => {
     if (AppState.currentState !== "active") throw new Error("desktop_request_unavailable");
     const requestId = randomUUID(), scope = manager.getSnapshot().connectionOptionsGeneration, intent = ++desktopIntent.current;
@@ -292,15 +295,20 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
     const offResolved = manager.subscribe({ channel: "control", op: "browser.control.resolved" }, (message) => {
       const result = message.payload as { requestId?: string; controlId?: string; status?: BrowserControlStatus; failureCode?: BrowserControlRequest["failureCode"] }, entry = entries.current.get(result?.requestId || "");
       if (result.controlId && controls.current.get(result.requestId || "") !== result.controlId) return;
-      if (entry && result.controlId && result.status === "pending") { suspend(entry.requestId, true); return; }
-      if (entry && result.status && terminal.has(result.status) && !terminal.has(entry.status)) update({ ...entry, status: result.status,
-        ...(result.failureCode && desktopFailures.includes(result.failureCode) ? { failureCode: result.failureCode } : {}) });
+      if (entry && result.controlId && result.status === "pending") { diagnose(entry.requestId, "server_resolved", { status: result.status }); suspend(entry.requestId, true); return; }
+      if (entry && result.status && terminal.has(result.status) && !terminal.has(entry.status)) {
+        diagnose(entry.requestId, "server_resolved", { status: result.status });
+        update({ ...entry, status: result.status, ...(result.failureCode && desktopFailures.includes(result.failureCode) ? { failureCode: result.failureCode } : {}) });
+      }
     });
     const changed = () => {
       const snapshot = manager.getSnapshot();
       if (snapshot.connectionOptionsGeneration !== scope) {
         ++desktopIntent.current;
-        for (const entry of entries.current.values()) suspend(entry.requestId, true, false);
+        for (const entry of entries.current.values()) {
+          if (!terminal.has(entry.status)) diagnose(entry.requestId, "scope_changed", { status: entry.status, generation: snapshot.connectionOptionsGeneration });
+          suspend(entry.requestId, true, false);
+        }
         scope = snapshot.connectionOptionsGeneration; entries.current.clear(); setRequests([]);
       }
       if (!snapshot.connected) { for (const id of [...controls.current.keys()]) suspend(id, true); socketGeneration = -1; }
