@@ -69,6 +69,7 @@ final class BrowserKeyboardController: UIViewController {
     NotificationCenter.default.post(name: UIPasteboard.changedNotification, object: nil)
     try? await Task.sleep(nanoseconds: 100_000_000)
     check(!button.isEnabled, "clipboard notification enabled an unfocused paste button")
+    keyboard.keyboardOpen = true
     keyboard.nextRevision = "first"
     keyboard.updateFocus()
     try? await Task.sleep(nanoseconds: 300_000_000)
@@ -130,7 +131,8 @@ final class BrowserKeyboardController: UIViewController {
     }
     button.sendActions(for: .touchUpInside)
     keyboard.updateFocus()
-    check(events.isEmpty && button.isEnabled, "local focus loss during acquisition left an owned paste pending")
+    try? await Task.sleep(nanoseconds: 100_000_000)
+    check(text() == "lost local focus" && button.isEnabled, "paste unnecessarily depended on the local keyboard responder")
     keyboard.nextRevision = "local-focus-restored"
     keyboard.updateFocus()
 
@@ -198,7 +200,36 @@ final class BrowserKeyboardController: UIViewController {
     await waitForPaste()
     check(text() == "later\nfirst", "item-provider completion reordered pasted fragments")
 
-    let result = failure.map { "FAIL: \($0)" } ?? "PASS: icon row paste, disabled gating, Unicode/chunking, newline/Return, IME order, focus/close cancellation, secure fields, provider order"
+    keyboard.keyboardOpen = false
+    keyboard.nextRevision = "keyboard-closed"
+    keyboard.updateFocus()
+    events = []
+    check(!input.isFirstResponder && button.isEnabled, "closing the keyboard disabled focused paste")
+    paste([NSItemProvider(object: "without keyboard" as NSString)])
+    await waitForPaste()
+    check(text() == "without keyboard" && !input.isFirstResponder, "paste opened or depended on the keyboard")
+
+    events = []
+    paste([delayedProvider("after permission")])
+    keyboard.applicationState = { .inactive }
+    try? await Task.sleep(nanoseconds: 400_000_000)
+    check(events.isEmpty && !button.isEnabled, "paste escaped while an iOS permission prompt was active")
+    keyboard.applicationState = { .active }
+    NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+    await waitForPaste()
+    check(text() == "after permission" && !input.isFirstResponder, "permission prompt lost the pending paste")
+
+    events = []
+    paste([delayedProvider("background paste")])
+    keyboard.applicationState = { .background }
+    NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    try? await Task.sleep(nanoseconds: 400_000_000)
+    keyboard.applicationState = { .active }
+    NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+    try? await Task.sleep(nanoseconds: 100_000_000)
+    check(events.isEmpty && !button.isEnabled && input.text.isEmpty, "backgrounding retained or replayed clipboard input")
+
+    let result = failure.map { "FAIL: \($0)" } ?? "PASS: icon row paste, disabled gating, Unicode/chunking, newline/Return, IME order, focus/close cancellation, secure fields, provider order, keyboard-closed paste, inactive permission deferral, background cancellation"
     let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("result.txt")
     try! result.write(to: url, atomically: true, encoding: .utf8)
   }

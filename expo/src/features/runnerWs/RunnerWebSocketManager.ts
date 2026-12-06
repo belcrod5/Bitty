@@ -195,6 +195,7 @@ export class RunnerWebSocketManager {
   private generation = 0;
   private supportedControlEvents: string[] = [];
   private connectionOptionsGeneration = 0;
+  private connectionScopeGeneration = 0;
   private blockedAuthGeneration: number | null = null;
   private consecutiveAuthFailureCount = 0;
   private reconnectCount = 0;
@@ -289,6 +290,11 @@ export class RunnerWebSocketManager {
         nextCloudflareAccessClientId !== this.cloudflareAccessClientId ||
         nextCloudflareAccessClientSecret !== this.cloudflareAccessClientSecret,
     };
+    if (nextBootstrapReady !== this.bootstrapReady || nextToken !== this.token || nextLocalRunnerUrl !== this.localRunnerUrl
+      || nextCloudflareRunnerUrl !== this.cloudflareRunnerUrl || nextCloudflareAccessClientId !== this.cloudflareAccessClientId
+      || nextCloudflareAccessClientSecret !== this.cloudflareAccessClientSecret
+      || runnerConnectionIdentity(nextUrl, nextToken, nextLocalRunnerUrl, nextCloudflareRunnerUrl)
+        !== runnerConnectionIdentity(this.url, this.token, this.localRunnerUrl, this.cloudflareRunnerUrl)) this.connectionScopeGeneration += 1;
     this.bootstrapReady = nextBootstrapReady;
     this.url = nextUrl;
     this.token = nextToken;
@@ -1038,6 +1044,7 @@ export class RunnerWebSocketManager {
       generation: this.generation,
       connectionOptionsGeneration: this.connectionOptionsGeneration,
       pendingRequestCount: this.pendingRequests.size,
+      connectionScopeGeneration: this.connectionScopeGeneration,
       subscriptionCount: this.subscribers.size,
       bufferedAmount: this.ws?.bufferedAmount || 0,
       lastPongAt: this.lastPongAt,

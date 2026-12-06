@@ -399,3 +399,32 @@ test("a remote voice command interrupts idle observation before executing or ret
   unsubscribe();
   f.stop();
 });
+
+
+test("a transient inactive system prompt stops voice work without replacing the desktop registration", async () => {
+  const f = fixture(); await f.begin();
+  f.control.setComputerVisible(true);
+  const registrations = jest.mocked(f.manager.request).mock.calls.length;
+  const oldOrigin = f.control.origin(undefined, a)!;
+  f.sent.length = 0;
+  f.updateConnection({ appState: "inactive" });
+  await settle(100);
+  expect(f.source.value.disarm).toHaveBeenCalled();
+  expect(f.source.state.snapshot.observed).toBe("stopped");
+  expect(f.sent.filter((m) => m.op === "app.control.update")).toEqual([]);
+  expect(await f.control.acquire("source")).toBe(false);
+  f.updateConnection({ appState: "active" });
+  await settle();
+  expect(f.manager.request).toHaveBeenCalledTimes(registrations);
+  expect(f.sent.filter((m) => m.op === "app.control.update").at(-1)?.payload).toMatchObject({
+    connectionGeneration: "connection-1", foreground: true, computerVisible: true,
+  });
+  const nextOrigin = f.control.origin(undefined, a)!;
+  expect(nextOrigin.connectionGeneration).toBe(oldOrigin.connectionGeneration);
+  expect(nextOrigin.ownerGeneration).not.toBe(oldOrigin.ownerGeneration);
+  f.updateConnection({ appState: "background", connected: false });
+  f.updateConnection({ appState: "active", connected: true, generation: 2 });
+  await settle();
+  expect(f.manager.request).toHaveBeenCalledTimes(registrations + 1);
+  f.stop();
+});

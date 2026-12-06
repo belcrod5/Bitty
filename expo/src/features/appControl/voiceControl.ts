@@ -97,13 +97,19 @@ export class VoiceControl {
     const changed = () => {
       const snapshot = this.manager.getSnapshot();
       const ready = snapshot.connected && snapshot.appState === "active";
+      const wasForeground = this.foreground;
       this.foreground = snapshot.appState === "active";
+      // A system prompt must stop microphone work without replacing the socket's registration.
+      if (snapshot.connected && snapshot.appState === "inactive" && snapshot.generation === this.socketGeneration) {
+        if (wasForeground) this.invalidate();
+        return;
+      }
       if (!ready || snapshot.generation !== this.socketGeneration) {
         if (this.connection) this.invalidate();
         this.connection = "";
       }
       if (!ready) { this.socketGeneration = -1; return; }
-      if (snapshot.generation === this.socketGeneration) return;
+      if (snapshot.generation === this.socketGeneration) { if (!wasForeground) this.publish(true); return; }
       this.socketGeneration = snapshot.generation;
       const generation = snapshot.generation;
       void this.manager.request({ channel: "control", op: "app.control.register", payload: {
@@ -256,7 +262,7 @@ export class VoiceControl {
     return !!entry && entry.surface.panelId === panelId && (!target || sameVoiceTarget(entry.surface.target(), target));
   }
   private publish(force = false) {
-    if (!this.connection) return;
+    if (!this.connection || !this.foreground) return;
     for (const e of this.entries.values()) this.refresh(e);
     for (const chat of this.chats.values()) this.refreshChat(chat);
     const payload = { connectionGeneration: this.connection, foreground: this.foreground, computerVisible: this.computerVisible,

@@ -258,3 +258,37 @@ test("opens the selected spaced Markdown filename without changing its identity"
   await fireEvent.press(screen.getByLabelText("memo.md を開く"));
   expect(mockEditorProps.target).toMatchObject({ name: "memo.md ", path: "/Users/me/memo.md ", rootDirectory: "/" });
 });
+
+
+test("a configured route change preserves the remote viewer; hook scope removal closes it", async () => {
+  const remote = remoteController();
+  const content = () => <BrowserControlContext.Provider value={remote}><ComputerScreen /></BrowserControlContext.Provider>;
+  const screen = await render(content());
+  await fireEvent.press(screen.getByLabelText("リモート接続"));
+  expect(screen.getByText("Remote viewer")).toBeTruthy();
+  mockSettings.runnerUrl = "https://configured-cloud.example";
+  await screen.rerender(content());
+  expect(screen.getByText("Remote viewer")).toBeTruthy();
+  expect(remote.requestDesktop).toHaveBeenCalledTimes(1);
+  remote.requests = [];
+  mockSettings.runnerToken = "changed-token";
+  await screen.rerender(content());
+  expect(screen.queryByText("Remote viewer")).toBeNull();
+  await screen.unmount();
+});
+
+test("a pending remote Open survives a transport route change without creating a second reservation", async () => {
+  const remote = remoteController();
+  let finish: (id: string) => void = () => {};
+  jest.mocked(remote.requestDesktop).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  const content = () => <BrowserControlContext.Provider value={remote}><ComputerScreen /></BrowserControlContext.Provider>;
+  const screen = await render(content());
+  await fireEvent.press(screen.getByLabelText("リモート接続"));
+  mockSettings.runnerUrl = "https://configured-cloud.example";
+  await screen.rerender(content());
+  await act(async () => finish("direct"));
+  expect(screen.getByText("Remote viewer")).toBeTruthy();
+  expect(remote.command).not.toHaveBeenCalled();
+  expect(remote.requestDesktop).toHaveBeenCalledTimes(1);
+  await screen.unmount();
+});
