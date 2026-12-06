@@ -45,6 +45,7 @@ import {
   withTiming,
   withSequence,
   type SharedValue,
+  type WithTimingConfig,
 } from "react-native-reanimated";
 import { useRunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketContext";
 import { parseOptionalSessionId } from "../utils/llmSession";
@@ -127,9 +128,13 @@ import {
   type SkiaBoardSectionRect,
 } from "../utils/skiaBoardSectionGeometry";
 
-const ZOOM_ANIMATION = {
+const WHEEL_ZOOM_ANIMATION = {
   duration: 100,
   easing: Easing.out(Easing.cubic),
+};
+const DOUBLE_TAP_ZOOM_ANIMATION = {
+  duration: 300,
+  easing: Easing.inOut(Easing.cubic),
 };
 // 指を止めてから離した場合など、この時間より古いピンチ速度では慣性を開始しない。
 const PINCH_MOMENTUM_MAX_AGE_MS = 120;
@@ -888,6 +893,7 @@ export function SkiaMiniBoardScreen({
   const boardX = useSharedValue(0);
   const boardY = useSharedValue(0);
   const scale = useSharedValue(1);
+  const doubleTapZoomTargets = useSharedValue<{ nextScale: number; alternateScale: number } | null>(null);
   const { markViewportInteraction, persistViewport } = useSkiaBoardViewportPersistence({
     x: boardX, y: boardY, scale,
   });
@@ -923,14 +929,15 @@ export function SkiaMiniBoardScreen({
   const remainingTouchStartX = useSharedValue(0);
   const remainingTouchStartY = useSharedValue(0);
 
-  const stopCameraInertia = useCallback(() => {
+  const stopCameraMotion = useCallback(() => {
     "worklet";
-    if (cameraInertiaCount.value === 0) return;
     cameraInertiaCount.value = 0;
     cancelAnimation(cameraFocalX);
     cancelAnimation(cameraFocalY);
+    cancelAnimation(boardX);
+    cancelAnimation(boardY);
     cancelAnimation(scale);
-  }, [cameraFocalX, cameraFocalY, cameraInertiaCount, scale]);
+  }, [boardX, boardY, cameraFocalX, cameraFocalY, cameraInertiaCount, scale]);
 
   const startCameraInertia = useCallback(
     (focalX: number, focalY: number, velocityX: number, velocityY: number, scaleVelocity: number) => {
@@ -1127,7 +1134,7 @@ export function SkiaMiniBoardScreen({
         && item.backendId === backendId && item.sessionId === sessionId);
       const host = canvasHostRef.current;
       if (findSessionIndex() < 0 || !host) return null;
-      stopCameraInertia();
+      stopCameraMotion();
       const bounds = await new Promise<{ x: number; y: number; width: number; height: number }>((resolve) => {
         host.measureInWindow((x, y, width, height) => resolve({ x, y, width, height }));
       });
@@ -1166,7 +1173,7 @@ export function SkiaMiniBoardScreen({
       };
     },
   }), [activeScreen, boardX, boardY, cardWidth, positions, reduceMotion, scale,
-    selectedCardIndex, selectedSectionIndex, selectionOpacity, stopCameraInertia, theme, toolMode]);
+    selectedCardIndex, selectedSectionIndex, selectionOpacity, stopCameraMotion, theme, toolMode]);
 
   const selectTool = useCallback((next: "select" | "section") => {
     toolMode.value = next;
@@ -1494,7 +1501,7 @@ export function SkiaMiniBoardScreen({
       .onTouchesDown((event) => {
         runOnJS(markViewportInteraction)();
         // 慣性中に画面へ触れたら、その場でカメラを止める。
-        stopCameraInertia();
+        stopCameraMotion();
         remainingTouchTracked.value = false;
         if (event.numberOfTouches === 1) {
           touchSequenceHadMultiplePointers.value = false;
@@ -1713,29 +1720,72 @@ export function SkiaMiniBoardScreen({
         }
       });
 
+    const targetAtPoint = (screenX: number, screenY: number) => {
+      "worklet";
+      const x = (screenX - boardX.value) / scale.value;
+      const y = (screenY - boardY.value) / scale.value;
+      for (let index = cardIds.length - 1; index >= 0; index -= 1) {
+        if (pointIsInsideCard(positions.value[index], cardWidth, cardHeights[index], x, y)) {
+          return { kind: "card" as const, index };
+        }
+      }
+      for (let index = sectionRects.value.length - 1; index >= 0; index -= 1) {
+        const section = sectionRects.value[index];
+        if (section && pointIsInsideSection(section, x, y)) {
+          return { kind: "section" as const, index };
+        }
+      }
+      return null;
+    };
+
+    const animateViewport = (x: number, y: number, nextScale: number, animation: WithTimingConfig) => {
+      "worklet";
+      scale.value = withTiming(nextScale, animation, (finished) => {
+        if (finished) runOnJS(persistViewport)(x, y, nextScale);
+      });
+      boardX.value = withTiming(x, animation);
+      boardY.value = withTiming(y, animation);
+    };
+
     const tap = Gesture.Tap()
       .maxDistance(8)
       .onEnd((event, success) => {
         if (!success || touchSequenceHadMultiplePointers.value) return;
         if (toolMode.value === "section") return;
+        const target = targetAtPoint(event.x, event.y);
+        if (target?.kind === "card") {
+          runOnJS(handleCardTap)(target.index);
+        } else if (target?.kind === "section") {
+          runOnJS(handleSectionTap)(target.index);
+        } else {
+          runOnJS(handleSectionTap)(-1);
+          runOnJS(handleCardTap)(-1);
+        }
+      });
+
+    // 両方のタップが空白で始まる場合だけ認識する。single tapを待たせず、カード操作を保つ。
+    const doubleTap = Gesture.Tap()
+      .numberOfTaps(2)
+      .maxDistance(8)
+      .onTouchesDown((event, manager) => {
+        const touch = event.allTouches[0];
+        if (
+          event.numberOfTouches !== 1 || !touch || toolMode.value === "section"
+          || targetAtPoint(touch.x, touch.y)
+        ) manager.fail();
+      })
+      .onEnd((event, success) => {
+        if (!success || touchSequenceHadMultiplePointers.value || toolMode.value === "section") return;
+        releaseGestureFrameLoop();
+        stopCameraMotion();
+        const targets = doubleTapZoomTargets.value ?? (scale.value > MIN_SCALE
+          ? { nextScale: Math.max(MIN_SCALE, scale.value / 2), alternateScale: Math.min(MAX_SCALE, scale.value * 2) }
+          : { nextScale: Math.min(MAX_SCALE, scale.value * 2), alternateScale: scale.value });
+        const nextScale = targets.nextScale;
+        doubleTapZoomTargets.value = { nextScale: targets.alternateScale, alternateScale: nextScale };
         const x = (event.x - boardX.value) / scale.value;
         const y = (event.y - boardY.value) / scale.value;
-        for (let index = cardIds.length - 1; index >= 0; index -= 1) {
-          const position = positions.value[index];
-          if (pointIsInsideCard(position, cardWidth, cardHeights[index], x, y)) {
-            runOnJS(handleCardTap)(index);
-            return;
-          }
-        }
-        for (let index = sectionRects.value.length - 1; index >= 0; index -= 1) {
-          const section = sectionRects.value[index];
-          if (section && pointIsInsideSection(section, x, y)) {
-            runOnJS(handleSectionTap)(index);
-            return;
-          }
-        }
-        runOnJS(handleSectionTap)(-1);
-        runOnJS(handleCardTap)(-1);
+        animateViewport(event.x - x * nextScale, event.y - y * nextScale, nextScale, DOUBLE_TAP_ZOOM_ANIMATION);
       });
 
     // 長押しの移動許容内ではpanがactiveにならないため、選択状態に関係なく
@@ -1744,21 +1794,11 @@ export function SkiaMiniBoardScreen({
       .minDuration(500)
       .onStart((event) => {
         if (touchSequenceHadMultiplePointers.value || toolMode.value === "section") return;
-        const x = (event.x - boardX.value) / scale.value;
-        const y = (event.y - boardY.value) / scale.value;
-        for (let index = cardIds.length - 1; index >= 0; index -= 1) {
-          const position = positions.value[index];
-          if (pointIsInsideCard(position, cardWidth, cardHeights[index], x, y)) {
-            runOnJS(openCardContextMenu)(index);
-            return;
-          }
-        }
-        for (let index = sectionRects.value.length - 1; index >= 0; index -= 1) {
-          const section = sectionRects.value[index];
-          if (section && pointIsInsideSection(section, x, y)) {
-            runOnJS(openSectionContextMenu)(index);
-            return;
-          }
+        const target = targetAtPoint(event.x, event.y);
+        if (target?.kind === "card") {
+          runOnJS(openCardContextMenu)(target.index);
+        } else if (target?.kind === "section") {
+          runOnJS(openSectionContextMenu)(target.index);
         }
       });
 
@@ -1766,13 +1806,14 @@ export function SkiaMiniBoardScreen({
       .onBegin(() => {
         // macOSのホイールズーム(1ポインタ)はPanのタッチイベントを発生させないため、
         // ここでも慣性を止める(タッチ端末ではonTouchesDown済みで冪等)。
-        stopCameraInertia();
+        stopCameraMotion();
         runOnJS(markViewportInteraction)();
         touchSequenceHadMultiplePointers.value = true;
       })
       .onStart((event) => {
         // 直前のパンの未反映目標値を適用してから、現在のカメラ値を基準にする。
         flushGestureTargets();
+        doubleTapZoomTargets.value = null;
         gestureStartScale.value = scale.value;
         pinchBoardX.value = (event.focalX - boardX.value) / scale.value;
         pinchBoardY.value = (event.focalY - boardY.value) / scale.value;
@@ -1842,11 +1883,7 @@ export function SkiaMiniBoardScreen({
           requestGestureFrameLoop();
           return;
         }
-        scale.value = withTiming(nextScale, ZOOM_ANIMATION, (finished) => {
-          if (finished) runOnJS(persistViewport)(nextBoardX, nextBoardY, nextScale);
-        });
-        boardX.value = withTiming(nextBoardX, ZOOM_ANIMATION);
-        boardY.value = withTiming(nextBoardY, ZOOM_ANIMATION);
+        animateViewport(nextBoardX, nextBoardY, nextScale, WHEEL_ZOOM_ANIMATION);
       })
       .onFinalize(() => {
         // パンより先にピンチだけが終わる系列(3本指等)でもループを止め、常駐を防ぐ。
@@ -1855,7 +1892,7 @@ export function SkiaMiniBoardScreen({
         releaseGestureFrameLoop();
       });
 
-    return Gesture.Simultaneous(drag, pinch, tap, longPress);
+    return Gesture.Simultaneous(drag, pinch, tap, doubleTap, longPress);
   }, [
     activeCardIndex,
     activeCardId,
@@ -1869,6 +1906,7 @@ export function SkiaMiniBoardScreen({
     commitNewSection,
     commitSectionRect,
     draftSection,
+    doubleTapZoomTargets,
     gestureStartScale,
     gestureStartX,
     gestureStartY,
@@ -1898,7 +1936,7 @@ export function SkiaMiniBoardScreen({
     remainingTouchStartY,
     scale,
     startCameraInertia,
-    stopCameraInertia,
+    stopCameraMotion,
     selectedCardIndex,
     selectedSectionIndex,
     sectionRects,
@@ -1910,7 +1948,8 @@ export function SkiaMiniBoardScreen({
 
   // カード位置には触らず、パン・ズームだけを初期化する(整頓ボタンとの差別化)。
   const resetViewport = () => {
-    stopCameraInertia();
+    stopCameraMotion();
+    doubleTapZoomTargets.value = null;
     boardX.value = 0;
     boardY.value = 0;
     scale.value = 1;
