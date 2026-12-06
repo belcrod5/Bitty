@@ -114,8 +114,12 @@ export function BrowserControlCard({ request, initiallyOpened = false }: { reque
   }, [clear, request.status, request.viewState]);
   const send = (input: BrowserControlInput) => {
     const drawn = displayed.current;
-    if (request.status !== "active" || request.viewState || !displayedId || !drawn || !controller) return;
+    if (request.status !== "active" || request.viewState || !displayedId || !drawn || !controller) {
+      if (input.type === "contextmenu") controller?.diagnose?.(request.requestId, "contextmenu_rejected", { reason: request.status !== "active" ? "inactive" : request.viewState ? "loading" : !displayedId || !drawn ? "no_display" : "no_controller" });
+      return;
+    }
     if (input.type === "down" || input.type === "contextmenu") closeDesktopKeyboard();
+    if (input.type === "contextmenu") controller?.diagnose?.(request.requestId, "contextmenu_requested");
     return controller.input(request.requestId, input, drawn.frameId);
   };
   const aspectRatio = frame ? frame.width / frame.height : 4 / 3;
@@ -134,8 +138,8 @@ export function BrowserControlCard({ request, initiallyOpened = false }: { reque
       distance: count >= 2 ? Math.hypot(touches[0].x - touches[1].x, touches[0].y - touches[1].y) : 0,
       inside: remoteX >= 0 && remoteX <= 1 && remoteY >= 0 && remoteY <= 1 };
   };
-  const current = useRef({ send, point, status: request.status, geometry });
-  current.current = { send, point, status: request.status, geometry };
+  const current = useRef({ send, point, status: request.status, geometry, diagnose: controller?.diagnose });
+  current.current = { send, point, status: request.status, geometry, diagnose: controller?.diagnose };
   const keepCursorVisible = (g: ReturnType<typeof browserViewGeometry>, view: ViewZoom) => {
     const previous = cursorRef.current;
     const width = g.fittedWidth * view.scale, height = g.fittedHeight * view.scale;
@@ -171,12 +175,15 @@ export function BrowserControlCard({ request, initiallyOpened = false }: { reque
     updateZoom({ scale: 1, x: 0, y: 0 }); setViewport({ width: 0, height: 0 }); setFullscreen(next);
   };
   const ready = request.status === "active" && !request.viewState && displayedId > 0;
+  useEffect(() => { controller?.diagnose?.(request.requestId, "gesture_ready", { ready }); }, [controller?.diagnose, ready, request.requestId]);
   const keyboardRevision = ready && desktopKeyboardOpen ? `desktop:${keyboardGeneration.current}` : null;
   const touchGesture = useMemo(() => {
     // A native recognizer owns the touch before the enclosing chat ScrollView starts scrolling.
     const pan = Gesture.Pan().enabled(ready).minDistance(0).runOnJS(true).withTestId(`browser-control-pan-${request.requestId}`)
     .onTouchesDown((event) => {
-      const p = current.current.point(event.allTouches); if (!p || current.current.status !== "active") return;
+      const p = current.current.point(event.allTouches);
+      if (event.numberOfTouches === event.changedTouches.length) current.current.diagnose?.(request.requestId, "gesture_touch_begin", { ready, hasPoint: !!p, inside: !!p?.inside, pointers: event.numberOfTouches });
+      if (!p || current.current.status !== "active") return;
       if (gesture.current) { changeTouches(p); return; }
       if (event.numberOfTouches !== event.changedTouches.length) { canTap.current = false; return; }
       if (!p.inside) { canTap.current = false; return; }
@@ -192,6 +199,7 @@ export function BrowserControlCard({ request, initiallyOpened = false }: { reque
       if (!previous || previous.twoFinger && p.touches !== 2) return;
       const drawn = displayed.current!;
       if (!previous.moved && Math.hypot(p.localX - previous.localX, p.localY - previous.localY) < 5) return;
+      if (!previous.moved) current.current.diagnose?.(request.requestId, "pan_motion_started");
       canTap.current = false;
       if (!previous.twoFinger) {
         const g = current.current.geometry, view = zoomRef.current;
@@ -243,7 +251,9 @@ export function BrowserControlCard({ request, initiallyOpened = false }: { reque
       gesture.current = null;
       if (previous?.dragging) { current.current.send({ type: "up", ...cursorRef.current }); }
     })
-    .onFinalize(() => { const previous = gesture.current; gesture.current = null; if (previous?.dragging) current.current.send({ type: "up", ...cursorRef.current }); });
+    .onFinalize((event) => { const previous = gesture.current;
+      current.current.diagnose?.(request.requestId, "pan_finalized", { state: event.state, hadGesture: !!previous });
+      gesture.current = null; if (previous?.dragging) current.current.send({ type: "up", ...cursorRef.current }); });
     // A stationary pan can fail before its raw UP arrives; native Tap owns click recognition.
     const tap = Gesture.Tap().enabled(ready).maxDistance(5).runOnJS(true).withTestId(`browser-control-tap-${request.requestId}`)
       .onEnd((event, success) => {
@@ -255,12 +265,18 @@ export function BrowserControlCard({ request, initiallyOpened = false }: { reque
       }).onFinalize((_event, success) => { canTap.current = false; if (!success) lastTap.current = null; });
     const longPress = Gesture.LongPress().enabled(ready).minDuration(500).maxDistance(5).numberOfPointers(1)
       .runOnJS(true).withTestId(`browser-control-long-press-${request.requestId}`)
+      .onBegin((event) => { current.current.diagnose?.(request.requestId, "long_press_begin", { state: event.state, pointers: event.numberOfPointers }); })
       .onStart((event) => {
-        const previous = gesture.current;
-        if (!current.current.point([event])?.inside || !previous || previous.moved || previous.twoFinger || previous.dragArmed || previous.dragging || current.current.status !== "active") return;
-        canTap.current = false; lastTap.current = null; gesture.current = null;
+        const previous = gesture.current, p = current.current.point([event]);
+        const rejection = !p ? "no_point" : !p.inside ? "outside" : !previous ? "no_gesture" : previous.moved ? "moved" : previous.twoFinger ? "multitouch" : previous.dragging ? "dragging" : current.current.status !== "active" ? "inactive" : null;
+        current.current.diagnose?.(request.requestId, "long_press_active", { reason: rejection || "accepted", state: event.state, durationMs: event.duration, pointers: event.numberOfPointers, hadGesture: !!previous });
+        if (rejection) return;
+        canTap.current = false; lastTap.current = null;
+        gesture.current = { ...previous!, ...p!, moved: true, dragArmed: false };
         current.current.send({ type: "contextmenu", ...cursorRef.current });
-      });
+      }).onEnd((event, success) => {
+        current.current.diagnose?.(request.requestId, "long_press_end", { success, state: event.state, durationMs: event.duration, pointers: event.numberOfPointers });
+      }).onFinalize((event, success) => { current.current.diagnose?.(request.requestId, "long_press_finalized", { state: event.state, success, durationMs: event.duration, pointers: event.numberOfPointers }); });
     return Gesture.Simultaneous(pan, tap, longPress);
   }, [ready, request.requestId]);
   if (!controller) return null;
