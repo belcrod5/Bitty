@@ -39,7 +39,8 @@ function buildRestoredResult(overrides: Partial<RunnerSessionMessagesResult> = {
 describe("buildRestoredPanelConversation", () => {
   const restoredMessages: RunnerSessionMessage[] = [
     { role: "user", content: "hello", at: "2026-01-01T00:00:01.000Z", itemId: "item-1" },
-    { role: "assistant", content: "hi", at: "2026-01-01T00:00:02.000Z", itemId: "item-2", kind: "internal_context" },
+    { role: "assistant", content: "hi", at: "2026-01-01T00:00:02.000Z", itemId: "item-2", kind: "internal_context",
+      questions: [{ title: "Which?", options: ["A", "B"] }] },
     { role: "assistant", content: "", at: "2026-01-01T00:00:03.000Z", itemId: "item-3", commandExecution },
   ];
 
@@ -55,6 +56,7 @@ describe("buildRestoredPanelConversation", () => {
       sessionId: "thread-1",
     });
 
+    expect(first[1].questions).toEqual(restoredMessages[1].questions);
     expect(first.map((item) => item.id)).toEqual([
       codexItemMessageId("thread-1", "item-1"),
       codexItemMessageId("thread-1", "item-2"),

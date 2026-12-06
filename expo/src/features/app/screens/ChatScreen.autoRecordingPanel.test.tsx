@@ -34,6 +34,7 @@ let mockRunnerStatusRenderCount = 0;
 const mockStreamingSttOptions: { current: Record<string, any> | null } = { current: null };
 let mockUseActualStreamingStt = false;
 let mockUseActualLegendList = false;
+let mockRenderMessageRows = false;
 let mockActualLegendListRef: React.RefObject<import("@legendapp/list").LegendListRef | null> | null = null;
 const mockSttSessions: Array<{ callbacks: { onMessage: (message: string) => void }; abort: jest.Mock }> = [];
 const mockLogSessionDiag = jest.fn();
@@ -69,6 +70,7 @@ let mockServiceTiers = ["fast", "ultrafast"];
 const mockUpdatePanelSettings = jest.fn();
 let mockPanelBackendId = "codex";
 let mockPanelSessionId = "session-1";
+let mockPanelResponding = false;
 let mockPanelSessionMaterialized: boolean | undefined = true;
 let mockSelectedLlmSessionMaterialized = true;
 let mockScheduledThreadIds = new Set<string>();
@@ -111,7 +113,9 @@ jest.mock("@legendapp/list", () => {
         scrollToOffset: mockScrollToOffset,
         scrollItemIntoView: mockScrollItemIntoView,
       }));
-      return ReactModule.createElement(View, { testID: "legend-list" });
+      return ReactModule.createElement(View, { testID: "legend-list" }, mockRenderMessageRows
+        ? props.data.map((item: any, index: number) => ReactModule.createElement(ReactModule.Fragment,
+          { key: item.id }, props.renderItem({ item, index }))) : null);
     }),
   };
 });
@@ -333,7 +337,7 @@ jest.mock("../contexts/PanelRuntimeStoreContext", () => ({
       reasoningEffort: "high",
       serviceTier: mockPanelServiceTier,
       contextUsedPct: 0,
-      isResponding: false,
+      isResponding: mockPanelResponding,
       inheritedConversationMessages: [],
       conversationMessages: mockPanelConversationMessages,
     }),
@@ -536,6 +540,7 @@ describe("ChatScreen voice input", () => {
     mockSkiaBoardSessionIds = new Set();
     mockUseActualStreamingStt = false;
     mockUseActualLegendList = false;
+    mockRenderMessageRows = false;
     mockActualLegendListRef = null;
     mockSessionNotesById = {};
     mockSaveSessionNote.mockReset().mockResolvedValue(undefined);
@@ -553,6 +558,7 @@ describe("ChatScreen voice input", () => {
     mockServiceTiers = ["fast", "ultrafast"];
     mockPanelBackendId = "codex";
     mockPanelSessionId = "session-1";
+    mockPanelResponding = false;
     mockPanelSessionMaterialized = true;
     mockSelectedLlmSessionMaterialized = true;
     configureCloudflareAccessFetch({ runnerUrl: "", cloudflareRunnerUrl: "", credentials: { clientId: "", clientSecret: "" } });
@@ -1275,6 +1281,50 @@ describe("ChatScreen voice input", () => {
       await screen.unmount();
       mockUseActualStreamingStt = false;
     }
+  });
+
+  it("keeps async choices usable across chat switches, appends to the current draft and leaves sending explicit", async () => {
+    const question: ConversationMessage = { id: "question", role: "assistant", content: "Which?\n- A\n- B",
+      questions: [{ title: "Which?", options: ["A", "B"] }, { title: "Anything else?" }] };
+    mockRenderMessageRows = true;
+    mockPanelConversationMessages = [question];
+    mockPanelResponding = true;
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    expect(screen.queryByText("Which?\n- A\n- B")).toBeNull();
+    expect(screen.getAllByText("Which?")).toHaveLength(1);
+    expect(screen.getByText("Anything else?")).toBeTruthy();
+    await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "My own answer");
+    expect(screen.getByTestId("chat-composer-input").props.value).toBe("My own answer");
+    await fireEvent.press(screen.getByLabelText("Which?: B"));
+    expect(screen.getByTestId("chat-composer-input").props.value).toBe("My own answer\nWhich?: B");
+    expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
+    mockPanelSessionId = "other-session";
+    mockPanelConversationMessages = [];
+    await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "Other chat draft");
+    expect(screen.queryByLabelText("Which?: A")).toBeNull();
+    expect(screen.getByTestId("chat-composer-input").props.value).toBe("Other chat draft");
+    mockPanelSessionId = "session-1";
+    mockPanelConversationMessages = [question];
+    mockPanelResponding = false;
+    await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "I prefer");
+    await fireEvent.press(screen.getByLabelText("Which?: A"));
+    expect(screen.getByTestId("chat-composer-input").props.value).toBe("I prefer\nWhich?: A");
+    await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "A different free-form answer");
+    await fireEvent.press(screen.getByTestId("chat-composer-action"));
+    expect(mockSendReplyTranscriptForPanel).toHaveBeenCalledWith("panel-a", "A different free-form answer", undefined);
+    await screen.unmount();
+  });
+
+  it("keeps inherited async question text visible without interactive choices", async () => {
+    mockRenderMessageRows = true;
+    mockPanelConversationMessages = [{ id: "inherited", role: "assistant", inheritedFromParent: true,
+      content: "Parent question\n- A\n- B", questions: [{ title: "Parent question", options: ["A", "B"] }] }];
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    expect(screen.getByTestId("local-file-link")).toBeTruthy();
+    expect(screen.queryByLabelText("Parent question: A")).toBeNull();
+    await screen.unmount();
   });
 
   it("shows only send with an existing draft", async () => {

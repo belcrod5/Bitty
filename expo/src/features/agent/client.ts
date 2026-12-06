@@ -191,6 +191,7 @@ function agentItemAsCodexItem(payload: Record<string, unknown>) {
     id: String(payload.itemId || ""),
     type: itemType === "assistant" ? "agentMessage" : itemType,
     ...(Array.isArray(payload.content) ? { content: payload.content } : {}),
+    ...(Array.isArray(payload.questions) ? { questions: payload.questions } : {}),
     ...(typeof payload.storeId === "string" && typeof payload.subjectId === "string" ? {
       storeId: payload.storeId, subjectId: payload.subjectId, mediaSnapshotRevision: payload.mediaSnapshotRevision,
     } : {}),
@@ -688,7 +689,7 @@ export function startAgentTurnWithRawFallback(
         options.onEvent?.(compatible.method, compatible.params);
       },
       onDelta: options.onDelta,
-      onAgentMessageCompleted: options.onAgentMessageCompleted,
+      onAgentMessageCompleted: (text, payload) => options.onAgentMessageCompleted?.(text, { item: agentItemAsCodexItem(payload) }),
       onTerminal: (type, payload) => {
         if (type === "turn.completed") finish();
         else if (type === "turn.interrupted") finish(interruptedError());

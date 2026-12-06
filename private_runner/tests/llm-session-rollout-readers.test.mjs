@@ -1039,3 +1039,48 @@ test("compound archive history expands once and keeps cursors reusable across re
   ));
   assert.equal(older.messages.length, 5);
 });
+
+for (const paired of [false, true]) test(`async questions survive saved rollout history and message pairing (paired=${paired})`, async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "bitty-async-questions-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const filePath = path.join(directory, "rollout.jsonl");
+  const questions = [{ title: "Which?", options: ["A", "B"] }, { title: "Anything else?" }];
+  const records = [
+    { type: "session_meta", payload: { id: "questions", cwd: directory } },
+    ...(paired ? [{ type: "response_item", payload: { type: "message", id: "async-question", role: "assistant",
+      content: [{ type: "output_text", text: "Which?" }] } }] : []),
+    { type: "event_msg", payload: { type: "item_completed", item: { type: "AgentMessage", id: "async-question",
+      content: [{ type: "Text", text: "Which?" }], delivery: "async", questions } } },
+    { type: "response_item", payload: { type: "message", id: "plain", role: "assistant",
+      content: [{ type: "output_text", text: "Just text: A or B?" }] } },
+  ];
+  await fs.writeFile(filePath, records.map((record) => JSON.stringify({ timestamp: "2026-12-06T00:00:00Z", ...record })).join("\n") + "\n");
+  const readers = createReaders();
+  const page = await readers.readSessionMessagesFromRolloutFile(filePath, { sessionId: "questions", limit: 20 });
+  assert.equal(page.messages.length, 2);
+  assert.deepEqual(page.messages[0].questions, questions);
+  assert.equal(page.messages[0].itemId, "async-question");
+  assert.equal(page.messages[1].questions, undefined);
+  const reopened = await readers.readSessionMessagesFromRolloutFile(filePath, { sessionId: "questions", limit: 20 });
+  assert.deepEqual(reopened.messages, page.messages);
+});
+
+for (const eventFirst of [false, true]) test(`async question metadata crosses a saved delta cursor (eventFirst=${eventFirst})`, async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "bitty-question-delta-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const filePath = path.join(directory, "rollout.jsonl");
+  const questions = [{ title: "Which?", options: ["A", "B"] }];
+  const response = { type: "response_item", payload: { type: "message", id: "question", role: "assistant", content: [{ type: "output_text", text: "Which?" }] } };
+  const event = { type: "event_msg", payload: { type: "item_completed", item: { type: "AgentMessage", id: "question", content: [{ type: "Text", text: "Which?" }], questions } } };
+  const line = (record) => JSON.stringify({ timestamp: "2026-12-06T00:00:00Z", ...record }) + "\n";
+  await fs.writeFile(filePath, line({ type: "session_meta", payload: { id: "questions", cwd: directory } }) + line(eventFirst ? event : response));
+  const readers = createReaders();
+  const first = await readers.readSessionMessagesFromRolloutFile(filePath, { sessionId: "questions", limit: 20 });
+  await fs.appendFile(filePath, line(eventFirst ? response : event));
+  const delta = await readers.readSessionMessagesFromRolloutFile(filePath, { sessionId: "questions", limit: 20, sinceCursor: first.latestCursor });
+  assert.equal(delta.messages.length, 1);
+  assert.deepEqual(delta.messages[0].questions, questions);
+  const full = await readers.readSessionMessagesFromRolloutFile(filePath, { sessionId: "questions", limit: 20 });
+  assert.equal(full.messages.length, 1);
+  assert.deepEqual(full.messages[0].questions, questions);
+});

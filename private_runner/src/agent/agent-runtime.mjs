@@ -260,6 +260,7 @@ export function createPrivateRunnerAgentRuntime({
           id: String(message.itemId || `${sessionRef.nativeSessionId}:${index}`),
           role: String(message.role || "assistant"),
           content: historyContent(message),
+          ...(message.questions?.length ? { questions: message.questions } : {}),
           ...(message.at ? { createdAt: String(message.at) } : {}),
           ...(message.kind && message.kind !== "image" ? { itemType: String(message.kind) } : {}),
           ...(message.clientOperationId ? { clientOperationId: message.clientOperationId } : {}),

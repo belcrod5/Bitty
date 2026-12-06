@@ -242,6 +242,7 @@ async function createLiveTurn(options: {
   onUserInputRequest?: import("../codex/client/types").CodexAppServerTurnOptions["onUserInputRequest"];
   onUserInputRequestResolved?: import("../codex/client/types").CodexAppServerTurnOptions["onUserInputRequestResolved"];
   onEvent?: (method: string, params: unknown) => void;
+  onAgentMessageCompleted?: (text: string, params?: unknown) => void;
   onThreadIdResolved?: (threadId: string) => void;
   actionResponse?: { channel: string; op: string; payload?: Record<string, unknown> } | Promise<{
     channel: string; op: string; payload?: Record<string, unknown>;
@@ -316,6 +317,7 @@ async function createLiveTurn(options: {
     onUserInputRequest: options.onUserInputRequest,
     onUserInputRequestResolved: options.onUserInputRequestResolved,
     onEvent: options.onEvent,
+    onAgentMessageCompleted: options.onAgentMessageCompleted,
     onThreadIdResolved: options.onThreadIdResolved,
   }, jest.fn());
   for (let index = 0; index < 20 && request.mock.calls.every(([message]) => message.op !== "turn.start"); index += 1) {
@@ -348,6 +350,22 @@ async function createLiveTurn(options: {
     },
   };
 }
+
+test("async questions retain structured choices in both events and completed message callbacks", async () => {
+  const onEvent = jest.fn(), completed = jest.fn(), ask = jest.fn();
+  const questions = [{ title: "Which?", options: ["A", "B"] }];
+  const turn = await createLiveTurn({ onApprovalRequest: jest.fn(), onEvent,
+    onAgentMessageCompleted: completed, onUserInputRequest: ask });
+  turn.emit("item.started", { itemId: "async-question", itemType: "assistant" });
+  turn.emit("item.completed", { itemId: "async-question", itemType: "assistant", questions,
+    content: [{ type: "text", text: "Which?" }] });
+  turn.emit("turn.completed");
+  await turn.session.promise;
+  expect(onEvent).toHaveBeenCalledWith("item/completed", expect.objectContaining({ item: expect.objectContaining({ questions }) }));
+  expect(completed).toHaveBeenCalledWith("Which?", expect.objectContaining({ item: expect.objectContaining({ id: "async-question", questions }) }));
+  expect(ask).not.toHaveBeenCalled();
+  expect(turn.request.mock.calls.some(([message]) => message.op === "action.respond")).toBe(false);
+});
 
 test("question answers use action.respond without entering approval or tool claims", async () => {
   const onApprovalRequest = jest.fn(async () => "decline");

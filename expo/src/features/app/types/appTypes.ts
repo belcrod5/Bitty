@@ -1,3 +1,4 @@
+import type { ReplyQuestion } from "../../agent/questions";
 import type { MediaImage, MediaIdentity } from "../../agent/media";
 import type { CodexCommandExecutionInfo } from "../../codex/client/types";
 import type { LlmUiStatus } from "../hooks/useLlmRequestStatus";
@@ -26,6 +27,7 @@ export type SttMessageMeta = {
 };
 
 export type ConversationMessage = {
+  questions?: ReplyQuestion[];
   images?: MediaImage[];
   mediaIdentity?: MediaIdentity;
   mediaSnapshotRevision?: number;

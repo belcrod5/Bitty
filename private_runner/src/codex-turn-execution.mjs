@@ -575,6 +575,7 @@ export function createCodexBackend({
           itemType,
           snapshotRevision: 1,
           ...(text ? { content: [{ type: "text", text }] } : {}),
+          ...(nativeItemType === "agentMessage" && params.item.questions?.length ? { questions: params.item.questions } : {}),
         });
       }
     };

@@ -184,6 +184,11 @@ export function createLlmSessionRolloutReaders(deps) {
           ...(payload.saved_path ? { savedPath: payload.saved_path } : {}),
           ...(payload.file_id ? { fileId: payload.file_id } : {}) } };
     }
+    if (eventType === "item_completed" && payload.item?.type === "AgentMessage" && payload.item.questions?.length) {
+      const item = payload.item;
+      return { role: "assistant", content: extractSessionMessageTextChunksFromContent(item.content).join("\n\n"),
+        at: normalizeSessionUpdatedAt(parsed.timestamp) || "", itemId: item.id, questions: item.questions };
+    }
     if (eventType !== "user_message" && eventType !== "agent_message") return null;
     const role = eventType === "user_message" ? "user" : "assistant";
     const content = String(payload?.message || "").trim();

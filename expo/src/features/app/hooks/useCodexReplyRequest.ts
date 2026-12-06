@@ -1,3 +1,4 @@
+import { parseReplyQuestions, type ReplyQuestion } from "../../agent/questions";
 import { parseMediaImages } from "../../agent/media";
 import type { MediaSend } from "../../agent/media";
 import { getVoiceControl } from "../../appControl/voiceControl";
@@ -836,12 +837,13 @@ export function useCodexReplyRequest<
         return;
       }
       const latestConversation = getConversationMessagesForRequest();
-      const previousMessage = latestConversation.find((message) => message.id === messageId) as TMessage & { images?: unknown; mediaIdentity?: unknown; mediaSnapshotRevision?: number; itemId?: string } | undefined;
+      const previousMessage = latestConversation.find((message) => message.id === messageId) as TMessage & { images?: unknown; mediaIdentity?: unknown; mediaSnapshotRevision?: number; itemId?: string; questions?: ReplyQuestion[] } | undefined;
       const content = String(contentRaw || (Array.isArray(extra.images) ? previousMessage?.content : "") || "");
       const nextMessage = current.buildConversationMessage("assistant", content, {
         id: messageId,
         ...(previousMessage?.images ? { images: previousMessage.images, mediaIdentity: previousMessage.mediaIdentity,
           mediaSnapshotRevision: previousMessage.mediaSnapshotRevision, itemId: previousMessage.itemId } : {}),
+        ...(previousMessage?.questions ? { questions: previousMessage.questions } : {}),
         ...extra,
       });
       let replaced = false;
@@ -1361,6 +1363,7 @@ export function useCodexReplyRequest<
             llmStatus: "completed",
             llmStatusDetail: "",
             youtubeVideoIds: youtubeIds,
+            questions: parseReplyQuestions((params as any)?.item?.questions),
             llmElapsedMs: Math.max(0, Date.now() - replyRequestStartedAt),
           }, {
             isResponding: true,

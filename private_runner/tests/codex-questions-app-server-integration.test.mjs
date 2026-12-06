@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { promises as fs } from "node:fs";
+import { createServer } from "node:http";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { createCodexAppServerClient } from "../src/codex-app-server-client.mjs";
+import { createCodexBackend } from "../src/codex-turn-execution.mjs";
+import { createLlmSessionRolloutReaders } from "../src/llm-session-rollout-readers.mjs";
+
+const enabled = process.env.RUN_CODEX_QUESTIONS_INTEGRATION === "1";
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function freePort() {
+  const server = net.createServer();
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const result = server.address().port;
+  await new Promise((resolve) => server.close(resolve));
+  return result;
+}
+
+test("isolated Codex async questions retain choices in new/resumed live turns and saved history",
+  { skip: !enabled, timeout: 40000 }, async (t) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "bitty-questions-provider-"));
+    const codexHome = path.join(root, "codex-home");
+    await fs.mkdir(codexHome, { mode: 0o700 });
+    const modelRequests = [];
+    const provider = createServer(async (request, response) => {
+      if (request.url !== "/v1/responses") { response.writeHead(404).end(); return; }
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      modelRequests.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+
+      const item = modelRequests.length % 2 === 1
+        ? { id: `fc_${modelRequests.length}`, type: "function_call", call_id: `call_${modelRequests.length}`,
+          name: "request_user_input_async", arguments: JSON.stringify({ questions: [{ title: "Which?", options: ["A", "B"] }] }) }
+        : { id: `msg_${modelRequests.length}`, type: "message", role: "assistant", status: "completed",
+          content: [{ type: "output_text", text: "MOCK_REPLY" }] };
+      const completed = { id: `response_${modelRequests.length}`, object: "response", created_at: Math.floor(Date.now() / 1000),
+        model: "gpt-6-luna", status: "completed", output: [item], usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } };
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(`data: ${JSON.stringify({ type: "response.output_item.done", output_index: 0, item })}\n\n`);
+      response.write(`data: ${JSON.stringify({ type: "response.completed", response: completed })}\n\n`);
+      response.end();
+    });
+    await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
+    t.after(() => { provider.closeAllConnections(); return new Promise((resolve) => provider.close(resolve)); });
+    const appPort = await freePort();
+    const child = spawn("codex", ["app-server", "--listen", `ws://127.0.0.1:${appPort}`,
+      "-c", 'model_provider="bitty_mock"', "-c", 'model="gpt-6-luna"',
+      "-c", 'model_providers.bitty_mock.name="Bitty Mock"',
+      "-c", `model_providers.bitty_mock.base_url="http://127.0.0.1:${provider.address().port}/v1"`,
+      "-c", 'model_providers.bitty_mock.wire_api="responses"',
+      "-c", "model_providers.bitty_mock.requires_openai_auth=false",
+      "-c", "model_providers.bitty_mock.request_max_retries=0",
+      "-c", "model_providers.bitty_mock.stream_max_retries=0",
+      "-c", "analytics.enabled=false", "-c", "feedback.enabled=false"], {
+      cwd: root,
+      env: { PATH: process.env.PATH || "/usr/bin:/bin", HOME: root, CODEX_HOME: codexHome,
+        TMPDIR: root, NO_PROXY: "127.0.0.1,localhost", HTTP_PROXY: "http://127.0.0.1:9",
+        HTTPS_PROXY: "http://127.0.0.1:9", ALL_PROXY: "http://127.0.0.1:9" },
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    t.after(async () => {
+      child.kill();
+      if (child.exitCode === null) await Promise.race([new Promise((resolve) => child.once("exit", resolve)), delay(2000)]);
+      await fs.rm(root, { recursive: true, force: true, maxRetries: 3 });
+    });
+    let ready = false;
+    for (let attempt = 0; attempt < 100 && !ready; attempt++) {
+      if (child.exitCode !== null) throw new Error("Isolated Codex exited before listening");
+      ready = await new Promise((resolve) => {
+        const socket = net.connect(appPort, "127.0.0.1");
+        socket.once("connect", () => { socket.destroy(); resolve(true); });
+        socket.once("error", () => resolve(false));
+      });
+      if (!ready) await delay(100);
+    }
+    assert.equal(ready, true, "isolated Codex must listen");
+    const client = createCodexAppServerClient({ upstreamUrl: `ws://127.0.0.1:${appPort}`, turnCompletionTimeoutMs: 10000 });
+    t.after(() => client.close());
+    const backend = createCodexBackend({ createClient: () => client, resolveSessionCwd: async () => root });
+    t.after(() => backend.close());
+    const readers = createLlmSessionRolloutReaders({
+      makeApiError: (_status, _code, message) => new Error(message),
+      normalizeReasoningEffort: (value) => String(value || ""), normalizeSessionUpdatedAt: (value) => String(value || ""),
+      normalizeTokenCount: (value) => Number(value || 0), parseOpenAICodexModelRef: (value) => ({ modelRef: String(value || "") }),
+      sessionMessagesPageSize: 20, sessionRolloutMaxReadBytes: 1024 * 1024,
+      sessionSummaryHeadMaxReadBytes: 128 * 1024, sessionSummaryTailMaxReadBytes: 128 * 1024,
+    });
+    const questions = [{ title: "Which?", options: ["A", "B"] }];
+    let sessionRef;
+    for (const runId of ["new-chat", "resumed-chat"]) {
+      const events = [];
+      const result = await backend.startTurn({ runId, sessionRef, cwd: root,
+        policyProfileId: "codex-never", input: { blocks: [{ type: "text", text: runId === "new-chat" ? "ASK_ME" : "Which?: B" }] },
+        resolveSession: (ref) => { sessionRef = ref; }, emit: (type, payload) => events.push({ type, payload }) });
+      assert.equal(result.outcome, "completed");
+      assert.equal(events.some((event) => event.type.startsWith("action.")), false, "async questions do not block or create timed actions");
+      const questionItem = events.find((event) => event.type === "item.completed" && event.payload.questions)?.payload;
+      assert.deepEqual(questionItem?.questions, questions, `live choices survive ${runId}`);
+      const native = await client.request("thread/read", { threadId: sessionRef.nativeSessionId, includeTurns: true });
+      assert.deepEqual(native.thread.turns.flatMap((turn) => turn.items).find((item) => item.id === questionItem.itemId)?.questions, questions);
+      const rollout = (await fs.readdir(codexHome, { recursive: true })).find((file) => file.endsWith(`${sessionRef.nativeSessionId}.jsonl`));
+      assert.ok(rollout);
+      const saved = await readers.readSessionMessagesFromRolloutFile(path.join(codexHome, rollout), { sessionId: sessionRef.nativeSessionId, limit: 20 });
+      assert.deepEqual(saved.messages.find((message) => message.itemId === questionItem.itemId)?.questions, questions, `saved choices survive ${runId}`);
+    }
+    assert.equal(modelRequests.length, 4);
+    assert.equal(modelRequests[2].input.filter((item) => item.role === "user").at(-1).content[0].text, "Which?: B",
+      "a later async answer reaches the model as an ordinary user message");
+  });

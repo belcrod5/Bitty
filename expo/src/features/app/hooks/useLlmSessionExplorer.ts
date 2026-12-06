@@ -1,3 +1,4 @@
+import { parseReplyQuestions, type ReplyQuestion } from "../../agent/questions";
 import { parseMediaImages, type MediaImage, type MediaIdentity } from "../../agent/media";
 import { useCallback, useRef, useState } from "react";
 import {
@@ -89,6 +90,7 @@ export type RunnerDirectoryReadResult = {
 
 export type RunnerSessionMessageRole = "user" | "assistant";
 export type RunnerSessionMessage = {
+  questions?: ReplyQuestion[];
   images?: MediaImage[];
   mediaIdentity?: MediaIdentity;
   mediaSnapshotRevision?: number;
@@ -624,6 +626,7 @@ export function useLlmSessionExplorer(options: UseLlmSessionExplorerOptions) {
           return [{
             role,
             content,
+            questions: role === "assistant" ? parseReplyQuestions(item.questions) : undefined,
             ...(images.length ? { images } : {}),
             ...(mediaIdentity ? { mediaIdentity, mediaSnapshotRevision: Number(item.mediaSnapshotRevision ?? item.snapshotRevision ?? neutral.mediaRevision ?? 0) } : {}),
             ...(item.replacesItemId ? { replacesItemId: String(item.replacesItemId) } : {}),
@@ -750,6 +753,7 @@ export function useLlmSessionExplorer(options: UseLlmSessionExplorerOptions) {
         } : undefined;
         if (commandRaw && !commandExecution?.command) return [];
         return [{
+          questions: role === "assistant" ? parseReplyQuestions(item.questions) : undefined,
           role: role as RunnerSessionMessageRole,
           ...(parseMediaImages(item.images).length ? { images: parseMediaImages(item.images) } : {}),
           content,

@@ -638,3 +638,19 @@ describe("useCodexRelayObserverStartController message ids", () => {
     expect(rehydrated.ttsPlaybackMessageId).toBe(ttsTargetId);
   });
 });
+
+test("a restored live observer retains async choices through subsequent text and turn settlement", async () => {
+  const harness = createHarness([]);
+  const questions = [{ title: "Which?", options: ["A", "B"] }];
+  const { result } = await renderHook(() => useCodexRelayObserverStartController(harness.options as any));
+  await act(async () => {
+    result.current.startCodexRelayObserverForSession("thread-1", { reason: "session_restored_running_turn", directory: "/workspace" });
+    harness.getObserverOptions().onAgentMessageCompleted("Which?", { item: { id: "question", questions } });
+    harness.getObserverOptions().onAgentMessageCompleted("Continued work", { item: { id: "followup" } });
+    harness.getObserverOptions().onTurnCompleted({ outcome: "completed" });
+  });
+  expect(harness.getSessionConversation()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ content: "Which?", questions }),
+    expect.objectContaining({ content: "Continued work" }),
+  ]));
+});

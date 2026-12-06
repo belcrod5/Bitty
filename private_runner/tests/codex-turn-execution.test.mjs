@@ -155,6 +155,21 @@ for (const foreignIdentity of [{ threadId: "other-thread" }, { turnId: "other-tu
   });
 }
 
+test("async question metadata remains on the assistant item after the turn completes", async () => {
+  const questions = [{ title: "Which?", options: ["A", "B"] }, { title: "Anything else?" }];
+  const client = fakeClient([
+    { method: "item/completed", params: { item: { id: "async-question", type: "agentMessage", text: "Which?", delivery: "async", questions } } },
+    { method: "turn/completed", params: { turn: { status: "completed" } } },
+  ]);
+  const events = [];
+  const backend = createCodexBackend({ createClient: () => client, resolveSessionCwd: async () => "/workspace" });
+  await backend.startTurn({ runId: "async", cwd: "/workspace", input: { blocks: [{ type: "text", text: "ask" }] },
+    policyProfileId: "codex-never", resolveSession() {}, emit: (type, payload) => events.push({ type, payload }) });
+  assert.deepEqual(events.find((event) => event.type === "item.completed").payload.questions, questions);
+  assert.equal(events.some((event) => event.type.startsWith("action.")), false);
+  await backend.close();
+});
+
 test("Codex questions use the existing result action and preserve the native request", async () => {
   const run = startCodexActionRun({ method: "item/tool/requestUserInput", decision: "result", requestParams: questionParams });
   const result = { answers: { q1: { answers: ["B"] } } };
