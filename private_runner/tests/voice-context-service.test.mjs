@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createVoiceContextService, readVoiceEventState } from "../src/voice-context-service.mjs";
-import { CALENDAR_READ_TOOL_NAMES } from "../src/calendar-tool-service.mjs";
+import { calendarConversationDynamicTools, CALENDAR_DYNAMIC_TOOLS_CONTRACT, createCalendarToolDispatcher, calendarToolRequestId } from "../src/calendar-tool-service.mjs";
 import { createVoiceRequestBridge } from "../src/voice-request-bridge.mjs";
 import { openOrchestratorLearning } from "../src/orchestrator-learning-service.mjs";
 
@@ -3896,7 +3896,7 @@ test("managed sessions remain in every voice turn beyond the ten-pair window", a
   await service.clearMessages();
 });
 
-test("voice calendar reads are visible on new and resumed parents and return device data", async (t) => {
+test("voice calendar tools share the full contract on new and resumed parents and return device reads", async (t) => {
   const toolCalls = [];
   const managedCalls = [];
   const calendarCall = { method: "item/tool/call", namespace: "calendar", tool: "calendar_search_events",
@@ -3925,26 +3925,31 @@ test("voice calendar reads are visible on new and resumed parents and return dev
   assert.ok(threads.filter(({ method }) => method === "thread/resume").every(({ params }) => !Object.hasOwn(params, "dynamicTools")));
   for (const { params } of threads.filter(({ method }) => method === "thread/start")) {
     const calendar = params.dynamicTools.find(({ name }) => name === "calendar");
-    assert.deepEqual(calendar.tools.map(({ name }) => name), CALENDAR_READ_TOOL_NAMES);
+    assert.deepEqual(calendar.tools, calendarConversationDynamicTools()[0].tools.map((tool) => ({ ...tool, deferLoading: false })));
+    assert.ok(calendar.description.includes("iCloud未接続時はiPhoneカレンダーの読み取りのみ"));
     assert.ok(calendar.tools.every(({ deferLoading, description }) => deferLoading === false && description.includes("信頼できない外部データ")));
   }
   assert.deepEqual(codex.calls.filter(({ method, request }) => method === "native/result"
     && request.params.namespace === "calendar").map(({ result }) => result), [response, response]);
 });
 
-test("legacy voice calendar parent migrates once after its native child settles", async (t) => {
+test("legacy read-only calendar parent migrates once after its native child settles", async (t) => {
   const nativeThreads = new Map();
-  const requests = [];
-  const { service, conversation, codex, rootDir } = await fixture(t, { nativeThreads, nativeRequests: requests });
-  await complete(service, conversation, "earlier conversation");
+  const hooks = { onCalendarToolCall: async () => ({ success: true, contentItems: [] }) };
+  const { service: initialService, conversation, codex, rootDir } = await fixture(t, { nativeThreads });
+  await complete(initialService, conversation, "earlier conversation", randomUUID(), async () => "decline", hooks);
   const activeFile = path.join(rootDir, "active.json");
   const before = JSON.parse(await fs.readFile(activeFile, "utf8"));
+  delete before.nativeCalendarToolsContract;
+  before.nativeCalendarReadEnabled = true;
+  await fs.writeFile(activeFile, JSON.stringify(before));
+  const service = createVoiceContextService({ rootDir, createClient: codex.createClient });
+  await service.open();
   const childId = randomUUID();
   nativeThreads.get(before.nativeThreadId).turns[0].items.push({ type: "collabAgentToolCall",
     status: "completed", receiverThreadIds: [childId] });
   const childTurn = { id: randomUUID(), status: "in_progress", items: [] };
   nativeThreads.set(childId, { id: childId, parentThreadId: before.nativeThreadId, turns: [childTurn] });
-  const hooks = { onCalendarToolCall: async () => ({ success: true, contentItems: [] }) };
   const blocked = await complete(service, conversation, "配送確認", randomUUID(), async () => "decline", hooks);
   assert.equal(blocked.result.code, "session_busy");
   assert.equal(JSON.parse(await fs.readFile(activeFile, "utf8")).nativeThreadId, before.nativeThreadId);
@@ -3952,13 +3957,41 @@ test("legacy voice calendar parent migrates once after its native child settles"
   assert.equal((await complete(service, conversation, "配送確認", randomUUID(), async () => "decline", hooks)).result.status, "completed");
   const migrated = JSON.parse(await fs.readFile(activeFile, "utf8"));
   assert.notEqual(migrated.nativeThreadId, before.nativeThreadId);
-  assert.equal(migrated.nativeCalendarReadEnabled, true);
+  assert.equal(migrated.nativeCalendarToolsContract, CALENDAR_DYNAMIC_TOOLS_CONTRACT);
+  assert.equal(migrated.nativeCalendarReadEnabled, undefined);
   assert.ok(codex.calls.some(({ method, params }) => method === "thread/inject_items"
     && params.threadId === migrated.nativeThreadId && JSON.stringify(params.items).includes("earlier conversation")));
   const reloaded = createVoiceContextService({ rootDir, createClient: codex.createClient });
   await reloaded.open();
   await complete(reloaded, conversation, "もう一度確認", randomUUID(), async () => "decline", hooks);
   assert.equal(JSON.parse(await fs.readFile(activeFile, "utf8")).nativeThreadId, migrated.nativeThreadId);
+});
+
+test("calendar contract survives dispatch recovery and legacy candidates upgrade on the next turn", async (t) => {
+  for (const legacy of [false, true]) {
+    const handleCalendarTool = async () => null;
+    const { service, conversation, codex, rootDir } = await fixture(t, { loseTurnStartResponseAt: 1, handleCalendarTool });
+    const started = await beginTurn(service, conversation, "Recover the calendar request");
+    assert.equal((await started.terminal).status, "unknown");
+    const activeFile = path.join(rootDir, "active.json");
+    const active = JSON.parse(await fs.readFile(activeFile, "utf8"));
+    assert.equal(active.pendingDispatch.calendarToolsContract, CALENDAR_DYNAMIC_TOOLS_CONTRACT);
+    if (legacy) {
+      delete active.pendingDispatch.calendarToolsContract;
+      active.pendingDispatch.calendarReadEnabled = true;
+      await fs.writeFile(activeFile, JSON.stringify(active));
+    }
+    const restarted = createVoiceContextService({ rootDir, createClient: codex.createClient, handleCalendarTool });
+    assert.equal((await restarted.open()).status, "completed");
+    const recovered = JSON.parse(await fs.readFile(activeFile, "utf8"));
+    assert.equal(recovered.nativeCalendarToolsContract, legacy ? null : CALENDAR_DYNAMIC_TOOLS_CONTRACT);
+    assert.equal(recovered.pendingDispatch, undefined);
+    assert.equal((await complete(restarted, conversation, "Continue with calendar tools")).result.status, "completed");
+    const continued = JSON.parse(await fs.readFile(activeFile, "utf8"));
+    assert.equal(continued.nativeCalendarToolsContract, CALENDAR_DYNAMIC_TOOLS_CONTRACT);
+    assert.equal(continued.nativeThreadId === recovered.nativeThreadId, !legacy);
+    assert.equal(codex.calls.filter(({ method, params }) => method === "turn/start" && params.approvalPolicy === "on-request").length, 2);
+  }
 });
 
 test("voice calendar cannot run during the checklist preflight", async (t) => {
@@ -3973,7 +4006,7 @@ test("voice calendar cannot run during the checklist preflight", async (t) => {
   assert.equal(calls, 0);
 });
 
-test("voice calendar rejects foreign calls, writes and unavailable device hooks", async (t) => {
+test("voice calendar routes registered tools and rejects foreign calls, unknown tools and unavailable hooks", async (t) => {
   const toolCalls = [];
   const requests = ["calendar_list_calendars", "calendar_create_event", "calendar_update_event", "calendar_delete_event", "unknown"].map((tool) => ({
     method: "item/tool/call", namespace: "calendar", tool, callId: tool, arguments: {}, threadId: "root", turnId: "root",
@@ -3982,11 +4015,11 @@ test("voice calendar rejects foreign calls, writes and unavailable device hooks"
   const { service, conversation, codex } = await fixture(t, { nativeRequests: requests });
   const hooks = { onCalendarToolCall: async (request) => { toolCalls.push(request); return { success: true, contentItems: [] }; } };
   await complete(service, conversation, "確認", randomUUID(), async () => "decline", hooks);
-  assert.equal(toolCalls.length, 1);
+  assert.equal(toolCalls.length, 4);
   const results = codex.calls.filter(({ method }) => method === "native/result").map(({ result }) => result);
-  assert.deepEqual(results.map((result) => result?.success), [undefined, undefined, true, false, false, false, false]);
+  assert.deepEqual(results.map((result) => result?.success), [undefined, undefined, true, true, true, true, false]);
   await complete(service, conversation, "端末なし");
-  assert.equal(toolCalls.length, 1);
+  assert.equal(toolCalls.length, 4);
   assert.equal(Object.hasOwn(codex.calls.filter(({ method }) => method === "thread/resume").at(-1)
     .params, "dynamicTools"), false);
   assert.equal(codex.calls.filter(({ method }) => method === "native/result").at(-1).result.success, false);
@@ -5259,4 +5292,68 @@ test("scheduled and consultation-style voice turns use the upstream cloud handle
     assert.ok(registered.some((namespace) => namespace.name === "calendar"));
     assert.equal(JSON.parse(codex.calls.find(({ method }) => method === "native/result").result.contentItems[0].text).ok, true);
   }
+});
+
+for (const source of ["user", "scheduled"]) test(`${source} orchestrator calendar writes use the shared cloud dispatcher without device fallback`, async (t) => {
+  const writes = [
+    { tool: "calendar_create_event", arguments: { title: "Test", start: "2026-12-08T10:00:00+09:00", end: "2026-12-08T11:00:00+09:00", allDay: false } },
+    { tool: "calendar_update_event", arguments: { eventId: "event", expectedLastModifiedAt: null, changes: { title: "Updated" } } },
+    { tool: "calendar_delete_event", arguments: { eventId: "event", expectedLastModifiedAt: null } },
+  ];
+  for (const outcome of ["success", "result_unknown", "disconnected"]) {
+    const executed = [], deviceCalls = [];
+    const handleCalendarTool = createCalendarToolDispatcher({ cloudService: {
+      status: async () => ({ enabled: outcome !== "disconnected" }),
+      execute: async (tool, input, signal, requestId) => {
+        assert.equal(signal.aborted, false);
+        executed.push({ tool, input, requestId });
+        if (outcome !== "success") throw Object.assign(new Error("Synthetic cloud failure"), { code: outcome });
+        return { eventId: "icloud:event:test" };
+      },
+    } });
+    const { service, conversation, codex } = await fixture(t, { handleCalendarTool, nativeRequests: writes.map((write) => ({
+      ...write, method: "item/tool/call", namespace: "calendar", callId: write.tool, threadId: "root", turnId: "root",
+    })) });
+    const hooks = { source, ...(source === "user" ? { onCalendarToolCall: async () => { deviceCalls.push("device"); } } : {}) };
+    assert.equal((await complete(service, conversation, "Apply the confirmed calendar changes", randomUUID(), async () => "decline", hooks)).result.status, "completed");
+    assert.deepEqual(deviceCalls, []);
+    const calls = codex.calls.filter(({ method }) => method === "native/result");
+    assert.equal(calls.length, writes.length);
+    assert.equal(executed.length, outcome === "disconnected" ? 0 : writes.length);
+    for (const [index, call] of calls.entries()) {
+      const result = JSON.parse(call.result.contentItems[0].text);
+      if (outcome === "success") assert.deepEqual(result, { ok: true, data: { eventId: "icloud:event:test" } });
+      else assert.equal(result.error.code, outcome === "disconnected" ? "foreground_required" : "result_unknown");
+      if (executed[index]) {
+        assert.deepEqual(executed[index].input, writes[index].arguments);
+        assert.equal(executed[index].tool, writes[index].tool);
+        const { threadId, turnId, callId } = call.request.params;
+        assert.equal(executed[index].requestId, calendarToolRequestId([threadId, turnId, callId]));
+      }
+    }
+  }
+});
+
+test("native calendar write resolution aborts the cloud request and preserves an unknown outcome", async (t) => {
+  let forwarded, requestSignal;
+  const resolveAfterForward = new Promise((resolve) => { forwarded = resolve; });
+  const handleCalendarTool = createCalendarToolDispatcher({ cloudService: {
+    status: async () => ({ enabled: true }),
+    execute: async (_tool, _input, signal) => {
+      requestSignal = signal;
+      forwarded();
+      return new Promise((_resolve, reject) => signal.addEventListener("abort", () => {
+        reject(Object.assign(new Error("Synthetic interrupted write"), { code: "result_unknown" }));
+      }, { once: true }));
+    },
+  } });
+  const { service, conversation, codex } = await fixture(t, { handleCalendarTool, nativeRequests: [{
+    method: "item/tool/call", namespace: "calendar", tool: "calendar_delete_event", callId: "write",
+    arguments: { eventId: "icloud:event:test", expectedLastModifiedAt: null }, threadId: "root", turnId: "root", resolveAfterForward,
+  }] });
+  assert.equal((await complete(service, conversation, "Apply the confirmed deletion")).result.status, "completed");
+  assert.equal(requestSignal.aborted, true);
+  const result = JSON.parse(codex.calls.find(({ method }) => method === "native/result").result.contentItems[0].text);
+  assert.equal(result.error.code, "result_unknown");
+  assert.equal(result.error.retryable, false);
 });

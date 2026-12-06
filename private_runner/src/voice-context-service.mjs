@@ -6,13 +6,12 @@ import { promisify } from "node:util";
 import { APP_CONTROL_UNAVAILABLE_INSTRUCTION, codexTurnEventMatches, extractCodexAgentMessageText, listCodexModelsFromAppServer } from "./codex-turn-execution.mjs";
 import { openVoiceMemoryStore } from "./voice-memory-store.mjs";
 import { voiceSubagentTools } from "./voice-subagents.mjs";
-import { calendarConversationDynamicTools, CALENDAR_READ_TOOL_NAMES } from "./calendar-tool-service.mjs";
+import { calendarConversationDynamicTools, CALENDAR_DYNAMIC_TOOLS_CONTRACT, CALENDAR_READ_TOOL_NAMES } from "./calendar-tool-service.mjs";
 
-const CALENDAR_READ_TOOLS = calendarConversationDynamicTools().map((namespace) => ({
+const CALENDAR_TOOLS = calendarConversationDynamicTools().map((namespace) => ({
   ...namespace,
-  description: "iPhoneカレンダーの予定を読み取るツール",
-  tools: namespace.tools.filter((tool) => CALENDAR_READ_TOOL_NAMES.includes(tool.name))
-    .map((tool) => ({ ...tool, deferLoading: false })),
+  description: "iCloudカレンダーの予定を取得・作成・更新・削除する。変更前にユーザーへ確認する。iCloud未接続時はiPhoneカレンダーの読み取りのみ対応する",
+  tools: namespace.tools.map((tool) => ({ ...tool, deferLoading: false })),
 }));
 
 // App Server retains the original developer instructions on resume. Refresh old parents
@@ -877,6 +876,8 @@ export function createVoiceContextService({ rootDir, createClient, createLegacyC
           || Object.entries(active.pendingDispatch.messagePhases).some(([id, phase]) => !id || id.length > 200 || !["commentary", "final_answer"].includes(phase))))
         || (active.pendingDispatch.calendarReadEnabled !== undefined
           && typeof active.pendingDispatch.calendarReadEnabled !== "boolean")
+        || (active.pendingDispatch.calendarToolsContract != null
+          && typeof active.pendingDispatch.calendarToolsContract !== "string")
         || (active.pendingDispatch.learningToolsVersion !== undefined
           && (!Number.isSafeInteger(active.pendingDispatch.learningToolsVersion) || active.pendingDispatch.learningToolsVersion < 1))
         || (active.pendingDispatch.nativeRuntime !== undefined && active.pendingDispatch.nativeRuntime !== "shared")
@@ -898,6 +899,7 @@ export function createVoiceContextService({ rootDir, createClient, createLegacyC
         || !active.systemInstruction.trim() || bytes(active.systemInstruction) > 16_000))
       || (active.checklistReadPending !== undefined && typeof active.checklistReadPending !== "boolean")
       || (active.nativeCalendarReadEnabled !== undefined && typeof active.nativeCalendarReadEnabled !== "boolean")
+      || (active.nativeCalendarToolsContract != null && typeof active.nativeCalendarToolsContract !== "string")
       || (active.nativeLearningToolsVersion !== undefined
         && (!Number.isSafeInteger(active.nativeLearningToolsVersion) || active.nativeLearningToolsVersion < 1))
       || (active.checklistCompletion !== undefined
@@ -1274,7 +1276,7 @@ export function createVoiceContextService({ rootDir, createClient, createLegacyC
       throw invalid("session_busy", "Voice parent switch changed before commit");
     }
     const next = { ...active, nativeThreadId: candidate.threadId,
-      nativeCalendarReadEnabled: candidate.calendarReadEnabled === true,
+      nativeCalendarToolsContract: candidate.calendarToolsContract || null,
       nativeRuntime: candidate.nativeRuntime,
       ...(candidate.conversationToolsVersion ? { nativeConversationToolsVersion: candidate.conversationToolsVersion } : {}),
       ...(candidate.learningToolsVersion ? { nativeLearningToolsVersion: candidate.learningToolsVersion } : {}),
@@ -1286,6 +1288,7 @@ export function createVoiceContextService({ rootDir, createClient, createLegacyC
       ...(candidate.turnId ? { nativeTurnId: candidate.turnId } : {}) };
     delete next.nativeChecklistCompletionEnabled;
     delete next.nativeLearningEnabled;
+    delete next.nativeCalendarReadEnabled;
     if (switching) {
       next.parentGeneration = candidate.parentGeneration + 1;
       next.completedOnParent = 0;
@@ -1491,7 +1494,7 @@ export function createVoiceContextService({ rootDir, createClient, createLegacyC
           ...(taskChecklistPath ? readOnlyPreflight ? CHECKLIST_TOOLS.map((namespace) => ({ ...namespace,
             tools: namespace.tools.filter((tool) => tool.name === "read_task_checklist") })) : CHECKLIST_TOOLS : []),
           ...(managedSessions && !readOnlyPreflight ? voiceSubagentTools : []),
-          ...(onCalendarToolCall && !readOnlyPreflight ? CALENDAR_READ_TOOLS : []),
+          ...(onCalendarToolCall && !readOnlyPreflight ? CALENDAR_TOOLS : []),
           ...(learningContext && !readOnlyPreflight ? LEARNING_TOOLS : []),
           ...(!readOnlyPreflight ? conversationTools?.definitions || [] : []),
         ] } : {}),
@@ -2015,8 +2018,8 @@ export function createVoiceContextService({ rootDir, createClient, createLegacyC
             await identityReady;
             if (!identity || signal?.aborted || controller.signal.aborted
               || !await ownsRequest(request.params) || signal?.aborted || terminal || controller.signal.aborted) return undefined;
-            if (!onCalendarToolCall || !CALENDAR_READ_TOOL_NAMES.includes(request.params.tool)) {
-              return { success: false, contentItems: [{ type: "inputText", text: "Calendar read tool unavailable" }] };
+            if (!onCalendarToolCall || !CALENDAR_TOOLS.some(({ tools }) => tools.some(({ name }) => name === request.params.tool))) {
+              return { success: false, contentItems: [{ type: "inputText", text: "Calendar tool unavailable" }] };
             }
             return await onCalendarToolCall({ ...request, startedAtMs }, controller.signal);
           } finally {
@@ -2345,9 +2348,11 @@ export function createVoiceContextService({ rootDir, createClient, createLegacyC
       hooks = { ...hooks, onCalendarToolCall: async (request, requestSignal) => {
         const handled = await handleCalendarTool(request, requestSignal);
         if (handled != null) return handled;
-        if (fallback) return fallback(request, requestSignal);
+        const read = CALENDAR_READ_TOOL_NAMES.includes(request.params.tool);
+        if (read && fallback) return fallback(request, requestSignal);
         return { success: true, contentItems: [{ type: "inputText", text: JSON.stringify({ ok: false,
-          error: { code: "device_unavailable", message: "カレンダー端末に接続できません。", retryable: false } }) }] };
+          error: { code: read ? "device_unavailable" : "foreground_required",
+            message: read ? "カレンダー端末に接続できません。" : "予定の変更はアプリを開いているときだけ実行できます。", retryable: false } }) }] };
       } };
     }
     let stage = "preflight";
@@ -2375,7 +2380,7 @@ export function createVoiceContextService({ rootDir, createClient, createLegacyC
             || active.nativeChecklistWriteEnabled !== true || active.nativeChecklistCompletionVersion !== CHECKLIST_COMPLETION_VERSION));
         // Dynamic tools are fixed at thread/start; thread/resume cannot add them.
         const legacyCalendarParent = Boolean(hooks.onCalendarToolCall && active.nativeThreadId
-          && active.nativeCalendarReadEnabled !== true);
+          && active.nativeCalendarToolsContract !== CALENDAR_DYNAMIC_TOOLS_CONTRACT);
         const changedRuntimeInstruction = Boolean(orchestratorId && active.nativeThreadId
           && (active.nativeRuntime !== "shared" || active.nativeRuntimeInstructionHash !== ORCHESTRATOR_RUNTIME_INSTRUCTION_HASH));
         const changedConversationTools = Boolean(hooks.conversationTools && active.nativeThreadId
@@ -2511,7 +2516,7 @@ export function createVoiceContextService({ rootDir, createClient, createLegacyC
           if (active.pendingDispatch) throw invalid("session_busy", "Voice dispatch already exists");
           const candidate = { clientOperationId, threadId, parentGeneration: prepared.generation,
             turnSeq, newParent: prepared.newParent,
-            calendarReadEnabled: Boolean(hooks.onCalendarToolCall),
+            calendarToolsContract: hooks.onCalendarToolCall ? CALENDAR_DYNAMIC_TOOLS_CONTRACT : null,
             ...(hooks.conversationTools ? { conversationToolsVersion: hooks.conversationTools.version } : {}),
             ...(learningContext ? { learningToolsVersion: LEARNING_TOOLS_VERSION } : {}),
             ...(orchestratorId ? { nativeRuntime: "shared", runtimeInstructionHash: ORCHESTRATOR_RUNTIME_INSTRUCTION_HASH } : {}),
