@@ -11,6 +11,12 @@ export type BrowserControlFrame = { frameId: number; data: string; width: number
 export type BrowserControlFocus = { editable: boolean; multiline: boolean; kind: "text" | "password" | "email" | "number" | "tel" | "url" | "search"; focusRevision: string };
 export type BrowserControlInput = { type: "text"; text: string; focusRevision?: string } | { type: "key"; key: string; focusRevision?: string }
   | { type: "down" | "move" | "up" | "contextmenu"; x: number; y: number } | { type: "scroll"; x: number; y: number; deltaX: number; deltaY: number };
+const diagnosticPhases = ["start", "frame_received", "frame_rendered", "frame_timeout", "render_failed", "command_failed",
+  "gesture_ready", "gesture_touch_begin", "pan_motion_started", "pan_finalized", "long_press_begin", "long_press_active", "long_press_end", "long_press_finalized", "long_press_candidate_cleared",
+  "contextmenu_requested", "contextmenu_rejected", "contextmenu_queued", "contextmenu_discarded", "contextmenu_sent", "contextmenu_acknowledged", "contextmenu_not_applied", "contextmenu_unknown", "contextmenu_failed"] as const;
+const diagnosticReasons = ["clear", "invalidate", "frame_resize", "multitouch", "cancel", "new_touch", "motion", "pan_cancelled", "native_end", "no_point", "outside", "no_gesture", "moved", "dragging", "inactive", "accepted", "native_failed", "no_candidate", "no_request", "no_control", "loading", "no_viewer", "background", "disconnected", "queue_full", "control_changed", "view_invalidated", "suspended", "terminal", "request_failed", "not_applied", "unknown_status", "input_unknown", "no_display", "no_controller"] as const;
+export type BrowserControlDiagnosticReason = typeof diagnosticReasons[number];
+export type BrowserControlDiagnosticDetails = { reason?: BrowserControlDiagnosticReason; success?: boolean; pending?: boolean; hadGesture?: boolean; ready?: boolean; inside?: boolean; hasPoint?: boolean; state?: number; durationMs?: number; pointers?: number; sequence?: number };
 const terminal = new Set<BrowserControlStatus>(["completed", "cancelled", "expired", "invalidated", "failed", "control_status_unknown"]);
 
 function parseCard(value: unknown): BrowserControlRequest | null {
@@ -36,12 +42,24 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
   const displays = useRef(new Map<string, { received: boolean; rendered: boolean; timer?: ReturnType<typeof setTimeout> }>());
   const diagnostic = useRef(onDiagnostic); diagnostic.current = onDiagnostic;
   const desktopIntent = useRef(0);
-  const diagnose = useCallback((requestId: string, phase: "start" | "frame_received" | "frame_rendered" | "frame_timeout" | "render_failed" | "command_failed") => {
-    try { diagnostic.current?.("browser_control", { requestId, phase }); } catch {}
+  const diagnose = useCallback((requestId: string, phase: typeof diagnosticPhases[number], details: BrowserControlDiagnosticDetails = {}) => {
+    try {
+      if (!diagnosticPhases.includes(phase)) return;
+      const payload: Record<string, unknown> = { requestId, phase };
+      if (details.reason && diagnosticReasons.includes(details.reason)) payload.reason = details.reason;
+      for (const key of ["success", "pending", "hadGesture", "ready", "inside", "hasPoint"] as const) if (typeof details[key] === "boolean") payload[key] = details[key];
+      for (const [key, max] of [["state", 5], ["durationMs", 60000], ["pointers", 10], ["sequence", 1_000_000_000]] as const) {
+        const value = details[key]; if (typeof value === "number" && Number.isFinite(value)) payload[key] = Math.max(0, Math.min(max, Math.floor(value)));
+      }
+      diagnostic.current?.("browser_control", payload);
+    } catch {}
   }, []);
   const clearDisplay = useCallback((requestId: string) => { clearTimeout(displays.current.get(requestId)?.timer); displays.current.delete(requestId); }, []);
   type QueuedInput = { input: BrowserControlInput; frameId: number };
   const queues = useRef(new Map<string, { tail: Promise<void>; pending: QueuedInput[]; running: boolean; sequence: number }>());
+  const diagnoseDiscarded = useCallback((requestId: string, pending: readonly QueuedInput[], reason: BrowserControlDiagnosticReason) => {
+    for (const next of pending) if (next.input.type === "contextmenu") diagnose(requestId, "contextmenu_discarded", { reason });
+  }, [diagnose]);
   const update = useCallback((entry: BrowserControlRequest) => {
     entries.current.set(entry.requestId, entry); setRequests([...entries.current.values()]);
     if (terminal.has(entry.status) || entry.status === "pending") {
@@ -53,9 +71,9 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
     if (terminal.has(entry.status)) {
       clearTimeout(recoveries.current.get(entry.requestId)?.timer); recoveries.current.delete(entry.requestId);
       clearDisplay(entry.requestId); controls.current.delete(entry.requestId); commandGenerations.current.delete(entry.requestId);
-      const queue = queues.current.get(entry.requestId); if (queue) queue.pending = []; queues.current.delete(entry.requestId);
+      const queue = queues.current.get(entry.requestId); if (queue) { diagnoseDiscarded(entry.requestId, queue.pending, "terminal"); queue.pending = []; } queues.current.delete(entry.requestId);
     }
-  }, [clearDisplay]);
+  }, [clearDisplay, diagnoseDiscarded]);
   const suspend = useCallback((requestId: string, uncertain = false, retry = true) => {
     const entry = entries.current.get(requestId); if (!entry || terminal.has(entry.status)) return;
     const controlId = controls.current.get(requestId), queue = queues.current.get(requestId);
@@ -66,7 +84,7 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
     }
     commandGenerations.current.set(requestId, (commandGenerations.current.get(requestId) || 0) + 1);
     controls.current.delete(requestId); clearDisplay(requestId);
-    if (queue) queue.pending = []; queues.current.delete(requestId);
+    if (queue) { diagnoseDiscarded(requestId, queue.pending, "suspended"); queue.pending = []; } queues.current.delete(requestId);
     const recovery = recoveries.current.get(requestId);
     const resume = retry && recovery && viewers.current.has(requestId) && AppState.currentState === "active";
     clearTimeout(recovery?.timer);
@@ -78,7 +96,7 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
       recovery.timer = setTimeout(() => { recovery.timer = undefined; void startAgain.current(requestId); }, delay);
     }
     if (controlId) { try { manager.send({ channel: "control", op: "browser.control.command", payload: { requestId, controlId, action: "pause" } }); } catch {} }
-  }, [clearDisplay, manager, update]);
+  }, [clearDisplay, diagnoseDiscarded, manager, update]);
   const requestDesktop = useCallback(async () => {
     if (AppState.currentState !== "active") throw new Error("desktop_request_unavailable");
     const requestId = randomUUID(), scope = manager.getSnapshot().connectionOptionsGeneration, intent = ++desktopIntent.current;
@@ -160,7 +178,8 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
   startAgain.current = (requestId) => command(requestId, "start");
   const input = useCallback((requestId: string, input: BrowserControlInput, frameId: number) => {
     const entry = entries.current.get(requestId), controlId = controls.current.get(requestId);
-    if (!entry || !controlId || entry.status !== "active" || entry.viewState || !viewers.current.has(requestId) || AppState.currentState !== "active" || !manager.getSnapshot().connected) return;
+    const rejection = !entry ? "no_request" : !controlId ? "no_control" : entry.status !== "active" ? "inactive" : entry.viewState ? "loading" : !viewers.current.has(requestId) ? "no_viewer" : AppState.currentState !== "active" ? "background" : !manager.getSnapshot().connected ? "disconnected" : null;
+    if (rejection) { if (input.type === "contextmenu") diagnose(requestId, "contextmenu_rejected", { reason: rejection }); return; }
     let queue = queues.current.get(requestId);
     if (!queue) { queue = { tail: Promise.resolve(), pending: [], running: false, sequence: 0 }; queues.current.set(requestId, queue); }
     const last = queue.pending.at(-1);
@@ -169,8 +188,9 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
     else if (last?.input.type === "scroll" && input.type === "scroll") {
       last.input = { ...input, deltaX: Math.max(-2000, Math.min(2000, last.input.deltaX + input.deltaX)), deltaY: Math.max(-2000, Math.min(2000, last.input.deltaY + input.deltaY)) }; last.frameId = frameId;
     } else {
-      if (queue.pending.length >= 32) { suspend(requestId, true); return; }
+      if (queue.pending.length >= 32) { if (input.type === "contextmenu") diagnose(requestId, "contextmenu_rejected", { reason: "queue_full" }); suspend(requestId, true); return; }
       queue.pending.push({ input, frameId });
+      if (input.type === "contextmenu") diagnose(requestId, "contextmenu_queued");
     }
     const currentQueue = queue;
     if (!queue.running) {
@@ -178,23 +198,35 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
       queue.tail = (async () => {
         while (currentQueue.pending.length) {
           const next = currentQueue.pending.shift()!;
-          if (controls.current.get(requestId) !== controlId || entries.current.get(requestId)?.status !== "active" || !viewers.current.has(requestId)) { currentQueue.pending = []; break; }
-          const response = await manager.request({ channel: "control", op: "browser.control.command", payload: { requestId, controlId, action: "input", frameId: next.frameId, sequence: ++currentQueue.sequence, input: next.input } }, { timeoutMs: 10_000 });
-          if (controls.current.get(requestId) !== controlId) return;
+          const rejection = controls.current.get(requestId) !== controlId ? "control_changed" : entries.current.get(requestId)?.status !== "active" ? "inactive" : !viewers.current.has(requestId) ? "no_viewer" : null;
+          if (rejection) {
+            diagnoseDiscarded(requestId, [next, ...currentQueue.pending], rejection); currentQueue.pending = []; break;
+          }
+          if (next.input.type === "contextmenu") diagnose(requestId, "contextmenu_sent", { sequence: currentQueue.sequence + 1 });
+          let response;
+          try { response = await manager.request({ channel: "control", op: "browser.control.command", payload: { requestId, controlId, action: "input", frameId: next.frameId, sequence: ++currentQueue.sequence, input: next.input } }, { timeoutMs: 10_000 }); }
+          catch (error) { if (next.input.type === "contextmenu") diagnose(requestId, "contextmenu_failed", { reason: "request_failed", sequence: currentQueue.sequence }); throw error; }
+          if (controls.current.get(requestId) !== controlId) { if (next.input.type === "contextmenu") diagnose(requestId, "contextmenu_unknown", { reason: "control_changed", sequence: currentQueue.sequence }); return; }
           const { status, inputStatus, inputStatusUnknown } = response.payload as { status?: BrowserControlStatus; inputStatus?: string; inputStatusUnknown?: boolean };
+          if (next.input.type === "contextmenu") {
+            // Confirms a server reply, not native execution or an OS menu opening.
+            if (inputStatus === "not_applied") diagnose(requestId, "contextmenu_not_applied", { reason: "not_applied", sequence: currentQueue.sequence });
+            else if (status === "active" && inputStatusUnknown !== true && inputStatus == null) diagnose(requestId, "contextmenu_acknowledged", { sequence: currentQueue.sequence });
+            else diagnose(requestId, "contextmenu_unknown", { reason: inputStatusUnknown === true ? "input_unknown" : "unknown_status", sequence: currentQueue.sequence });
+          }
           const current = entries.current.get(requestId);
           if (current?.status === "active" && status === "active" && (next.input.type === "text" || next.input.type === "key")) update({ ...current, inputNotApplied: current.inputNotApplied && !!current.viewState || inputStatus === "not_applied" });
           if (current?.status === "active" && status !== "active") {
             if (status === "pending") suspend(requestId, true);
             else update({ ...current, status: status && terminal.has(status) ? status : "control_status_unknown", inputStatusUnknown: current.inputStatusUnknown || inputStatusUnknown === true });
-            currentQueue.pending = [];
+            diagnoseDiscarded(requestId, currentQueue.pending, "inactive"); currentQueue.pending = [];
           }
         }
       })().catch(() => { if (controls.current.get(requestId) === controlId) suspend(requestId, true); })
         .finally(() => { currentQueue.running = false; });
     }
     return currentQueue.tail;
-  }, [manager, suspend, update]);
+  }, [diagnose, diagnoseDiscarded, manager, suspend, update]);
   const ack = useCallback((requestId: string, frameId: number) => {
     const controlId = controls.current.get(requestId);
     if (!controlId || !viewers.current.has(requestId) || !["active", "starting"].includes(entries.current.get(requestId)?.status || "")) return;
@@ -250,7 +282,7 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
       const entry = currentRun(message.payload as { requestId?: string; controlId?: string }); if (!entry) return;
       const queue = queues.current.get(entry.requestId);
       const droppedText = queue?.pending.some(({ input }) => input.type === "text" || input.type === "key");
-      if (queue) queue.pending = [];
+      if (queue) { diagnoseDiscarded(entry.requestId, queue.pending, "view_invalidated"); queue.pending = []; }
       update({ ...entry, viewState: "loading", inputNotApplied: entry.inputNotApplied || droppedText });
       const viewer = viewers.current.get(entry.requestId);
       if (viewer?.invalidate) viewer.invalidate(); else viewer?.frame(null);
@@ -285,6 +317,6 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
       for (const entry of entries.current.values()) suspend(entry.requestId, true, false);
       offRequest(); offSync(); offRegistered(); offFrame(); offFocus(); offViewInvalidated(); offResolved(); offSnapshot(); subscription.remove(); viewers.current.clear(); queues.current.clear();
     };
-  }, [diagnose, failDisplay, manager, suspend, update]);
-  return { requests, typingRequestId, requestDesktop, command, input, ack, watch, failDisplay };
+  }, [diagnose, diagnoseDiscarded, failDisplay, manager, suspend, update]);
+  return { requests, typingRequestId, requestDesktop, command, input, ack, watch, failDisplay, diagnose };
 }

@@ -1086,7 +1086,7 @@ test("browser status and layout changes preserve the history position until the 
   const card: BrowserControlRequest = { scope: "desktop", requestId: "browser", status: "pending", label: "Browser",
     createdAt: "2026-11-26T00:01:00Z", origin: "https://example.com",
     target: { kind: "orchestrator", orchestratorId: "main" } };
-  const controller = { requests: [card], typingRequestId: null as string | null, requestDesktop: jest.fn(async () => "direct"), command: jest.fn(async () => {}), input: jest.fn(async () => {}), ack: jest.fn(), failDisplay: jest.fn(), watch: jest.fn(() => () => {}) };
+  const controller = { requests: [card], typingRequestId: null as string | null, requestDesktop: jest.fn(async () => "direct"), command: jest.fn(async () => {}), input: jest.fn(async () => {}), ack: jest.fn(), diagnose: jest.fn(), failDisplay: jest.fn(), watch: jest.fn(() => () => {}) };
   const content = () => <BrowserControlContext.Provider value={controller}><VoiceConversationScreen {...playback} onClose={mockOnClose} /></BrowserControlContext.Provider>;
   const screen = await render(content());
   await act(async () => { screen.getByTestId("voice-history-swipe-area").props.onMockGestureEnd({ translationY: -80 }); });
@@ -1121,7 +1121,7 @@ test("browser typing hides only the matching orchestrator footer and restores it
   const card = (id: string, orchestratorId: string): BrowserControlRequest => ({ scope: "desktop", requestId: id, status: "active", label: "Browser",
     createdAt: "2026-11-26T00:01:00Z", origin: "https://example.com", target: { kind: "orchestrator", orchestratorId } });
   const controller = { requests: [card("one", "main"), card("two", "other")], typingRequestId: null as string | null, requestDesktop: jest.fn(async () => "direct"),
-    command: jest.fn(async () => {}), input: jest.fn(async () => {}), ack: jest.fn(), failDisplay: jest.fn(), watch: jest.fn(() => () => {}) };
+    command: jest.fn(async () => {}), input: jest.fn(async () => {}), ack: jest.fn(), diagnose: jest.fn(), failDisplay: jest.fn(), watch: jest.fn(() => () => {}) };
   const content = () => <BrowserControlContext.Provider value={{ ...controller }}><VoiceConversationScreen {...playback} onClose={mockOnClose} /></BrowserControlContext.Provider>;
   const screen = await render(content());
   await act(async () => mockFooterProps?.onChangeText?.("既存の下書き"));

@@ -277,6 +277,116 @@ test("an absent frame pauses safely while diagnostics contain only fixed phases 
   expect(diagnostic.mock.calls).toEqual([["browser_control", { requestId: "one", phase: "start" }], ["browser_control", { requestId: "one", phase: "frame_timeout" }]]);
   await view.unmount(); jest.useRealTimers();
 });
+
+test("gesture diagnostics project only fixed metadata and bound native numbers", async () => {
+  const diagnostic = jest.fn(); const view = await renderHook(() => useBrowserControl(manager, diagnostic));
+  view.result.current.diagnose("one", "long_press_active", {
+    reason: "accepted", state: 99, durationMs: -1, pointers: Infinity, sequence: 1e12, success: true,
+    x: 0.123456789, text: "PRIVATE_TEXT", url: "https://PRIVATE_URL", event: { private: "PRIVATE_EVENT" },
+  } as never);
+  view.result.current.diagnose("one", "long_press_end", { reason: "PRIVATE_REASON", state: NaN, ready: "PRIVATE_READY" } as never);
+  view.result.current.diagnose("one", "PRIVATE_PHASE" as never);
+  expect(diagnostic.mock.calls).toEqual([
+    ["browser_control", { requestId: "one", phase: "long_press_active", reason: "accepted", state: 5, durationMs: 0, sequence: 1_000_000_000, success: true }],
+    ["browser_control", { requestId: "one", phase: "long_press_end" }],
+  ]);
+  expect(JSON.stringify(diagnostic.mock.calls)).not.toMatch(/PRIVATE|0\.123456789/);
+  await view.unmount();
+});
+
+test.each([
+  [{ status: "active" }, "contextmenu_acknowledged", undefined],
+  [{ status: "active", inputStatus: "not_applied" }, "contextmenu_not_applied", "not_applied"],
+  [{ status: "active", inputStatusUnknown: true }, "contextmenu_unknown", "input_unknown"],
+  [{ status: "PRIVATE_STATUS", inputStatus: "PRIVATE_INPUT_STATUS" }, "contextmenu_unknown", "unknown_status"],
+] as const)("context-menu diagnostics classify a reply without private input or server fields: %s", async (payload, phase, reason) => {
+  const diagnostic = jest.fn(); const view = await renderHook(() => useBrowserControl(manager, diagnostic));
+  await act(async () => emit("request", card())); view.result.current.watch("one", jest.fn());
+  await act(async () => view.result.current.command("one", "start")); diagnostic.mockClear();
+  request.mockResolvedValueOnce({ payload: { ...payload, private: "PRIVATE_SERVER_VALUE" } } as never);
+  await act(async () => view.result.current.input("one", { type: "contextmenu", x: 0.123456789, y: 0.987654321 }, 1));
+  expect(diagnostic.mock.calls).toEqual([
+    ["browser_control", { requestId: "one", phase: "contextmenu_queued" }],
+    ["browser_control", { requestId: "one", phase: "contextmenu_sent", sequence: 1 }],
+    ["browser_control", { requestId: "one", phase, sequence: 1, ...(reason ? { reason } : {}) }],
+  ]);
+  expect(JSON.stringify(diagnostic.mock.calls)).not.toMatch(/PRIVATE|0\.123456789|0\.987654321/);
+  await view.unmount();
+});
+
+test.each(["invalidate", "pause", "terminal"] as const)("queued context-menu diagnostics identify cancellation before sending on %s", async (end) => {
+  const diagnostic = jest.fn(); const view = await renderHook(() => useBrowserControl(manager, diagnostic));
+  await act(async () => emit("request", card())); view.result.current.watch("one", jest.fn());
+  await act(async () => view.result.current.command("one", "start")); diagnostic.mockClear();
+  let reply: ((value: unknown) => void) | undefined;
+  request.mockImplementationOnce(() => new Promise((resolve) => { reply = resolve as (value: unknown) => void; }));
+  let pending: Promise<void> | undefined;
+  await act(async () => {
+    pending = view.result.current.input("one", { type: "move", x: 0.5, y: 0.5 }, 1);
+    view.result.current.input("one", { type: "contextmenu", x: 0.5, y: 0.5 }, 1);
+    if (end === "invalidate") emit("view_invalidated", { requestId: "one" });
+    if (end === "pause") await view.result.current.command("one", "pause");
+    if (end === "terminal") emit("resolved", { requestId: "one", status: "cancelled" });
+  });
+  await act(async () => { reply?.({ payload: { status: "active" } }); await pending; });
+  expect(diagnostic.mock.calls).toEqual([
+    ["browser_control", { requestId: "one", phase: "contextmenu_queued" }],
+    ["browser_control", { requestId: "one", phase: "contextmenu_discarded", reason: end === "invalidate" ? "view_invalidated" : end === "pause" ? "suspended" : "terminal" }],
+  ]);
+  expect(request.mock.calls.filter(([message]) => message.payload.input?.type === "contextmenu")).toEqual([]);
+  await view.unmount();
+});
+
+test("a context-menu reply after losing control remains uncertain instead of being acknowledged", async () => {
+  const diagnostic = jest.fn(); const view = await renderHook(() => useBrowserControl(manager, diagnostic));
+  await act(async () => emit("request", card())); view.result.current.watch("one", jest.fn());
+  await act(async () => view.result.current.command("one", "start")); diagnostic.mockClear();
+  let reply: ((value: unknown) => void) | undefined;
+  request.mockImplementationOnce(() => new Promise((resolve) => { reply = resolve as (value: unknown) => void; }));
+  let pending: Promise<void> | undefined;
+  await act(async () => { pending = view.result.current.input("one", { type: "contextmenu", x: 0.5, y: 0.5 }, 1); });
+  await act(async () => view.result.current.command("one", "pause"));
+  await act(async () => { reply?.({ payload: { status: "active" } }); await pending; });
+  expect(diagnostic).toHaveBeenLastCalledWith("browser_control", { requestId: "one", phase: "contextmenu_unknown", reason: "control_changed", sequence: 1 });
+  expect(diagnostic.mock.calls.some(([, payload]) => payload.phase === "contextmenu_acknowledged")).toBe(false);
+  await view.unmount();
+});
+
+test.each(["PRIVATE_REQUEST_FAILURE", "runner_ws_request_timeout: PRIVATE_REQUEST_ID"])("diagnostic sink failures cannot change input ordering or recovery from %s", async (failure) => {
+  const diagnostic = jest.fn(() => { throw new Error("PRIVATE_LOG_FAILURE"); });
+  const view = await renderHook(() => useBrowserControl(manager, diagnostic));
+  await act(async () => emit("request", card())); view.result.current.watch("one", jest.fn());
+  await act(async () => view.result.current.command("one", "start"));
+  await act(async () => {
+    view.result.current.input("one", { type: "down", x: 0.5, y: 0.5 }, 1);
+    view.result.current.input("one", { type: "contextmenu", x: 0.5, y: 0.5 }, 1);
+    await view.result.current.input("one", { type: "up", x: 0.5, y: 0.5 }, 1);
+  });
+  expect(request.mock.calls.filter(([message]) => message.payload.action === "input").map(([message]) => message.payload.input.type)).toEqual(["down", "contextmenu", "up"]);
+  expect(view.result.current.requests[0].status).toBe("active");
+  request.mockRejectedValueOnce(new Error(failure));
+  await act(async () => view.result.current.input("one", { type: "contextmenu", x: 0.5, y: 0.5 }, 1));
+  expect(view.result.current.requests[0].status).toBe("pending");
+  expect(diagnostic).toHaveBeenLastCalledWith("browser_control", { requestId: "one", phase: "contextmenu_failed", reason: "request_failed", sequence: 4 });
+  expect(JSON.stringify(diagnostic.mock.calls)).not.toContain("PRIVATE");
+  await view.unmount();
+});
+
+test("ordinary mouse movement, typing and keys do not produce input diagnostic records", async () => {
+  const diagnostic = jest.fn(); const view = await renderHook(() => useBrowserControl(manager, diagnostic));
+  await act(async () => emit("request", card())); view.result.current.watch("one", jest.fn());
+  await act(async () => view.result.current.command("one", "start")); diagnostic.mockClear();
+  await act(async () => {
+    view.result.current.input("one", { type: "down", x: 0.123456789, y: 0.5 }, 1);
+    view.result.current.input("one", { type: "move", x: 0.123456789, y: 0.5 }, 1);
+    view.result.current.input("one", { type: "text", text: "PRIVATE_TEXT" }, 1);
+    view.result.current.input("one", { type: "key", key: "PRIVATE_KEY" }, 1);
+    await view.result.current.input("one", { type: "up", x: 0.123456789, y: 0.5 }, 1);
+  });
+  expect(diagnostic).not.toHaveBeenCalled();
+  expect(request.mock.calls.filter(([message]) => message.payload.action === "input")).toHaveLength(5);
+  await view.unmount();
+});
 test("first receipt and rendering are logged once without private content, and stop the missing-frame timer", async () => {
   jest.useFakeTimers(); const diagnostic = jest.fn();
   const view = await renderHook(() => useBrowserControl(manager, diagnostic)); await act(async () => emit("request", card()));

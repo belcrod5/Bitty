@@ -26,7 +26,7 @@ function fixture() {
   let listener: ((frame: BrowserControlFrame | null) => void) | undefined;
   let invalidate: (() => void) | undefined;
   let keyboard: ((focus: BrowserControlFocus | null) => void) | undefined;
-  const controller = { requests: [card], typingRequestId: null as string | null, requestDesktop: jest.fn(async () => "direct"), command: jest.fn(async (_requestId: string, _action: string) => {}), input: jest.fn(async (_requestId: string, _input: BrowserControlInput, _frameId: number) => {}), ack: jest.fn(), failDisplay: jest.fn(), watch: jest.fn((_id: string, handler: (frame: BrowserControlFrame | null) => void, onFocus?: (focus: BrowserControlFocus | null) => void, onInvalidate?: () => void) => { listener = handler; keyboard = onFocus; invalidate = onInvalidate; return () => { handler(null); keyboard?.(null); }; }) };
+  const controller = { requests: [card], typingRequestId: null as string | null, requestDesktop: jest.fn(async () => "direct"), command: jest.fn(async (_requestId: string, _action: string) => {}), input: jest.fn(async (_requestId: string, _input: BrowserControlInput, _frameId: number) => {}), ack: jest.fn(), diagnose: jest.fn(), failDisplay: jest.fn(), watch: jest.fn((_id: string, handler: (frame: BrowserControlFrame | null) => void, onFocus?: (focus: BrowserControlFocus | null) => void, onInvalidate?: () => void) => { listener = handler; keyboard = onFocus; invalidate = onInvalidate; return () => { handler(null); keyboard?.(null); }; }) };
   return { controller, invalidate: () => invalidate?.(), emit: (next: BrowserControlFrame | null) => listener?.(next), emitFocus: (next: BrowserControlFocus | null) => keyboard?.(next) };
 }
 afterEach(() => jest.restoreAllMocks());
@@ -200,6 +200,65 @@ async function touchFixture(request = card) {
   return { ...f, view, pan, tap, longPress, state, touch, click };
 }
 const finger = (id: number, x: number, y: number): TouchData => ({ id, x, y, absoluteX: x + 100, absoluteY: y + 200 });
+test("gesture diagnostics trace native recognition and commit without coordinates or replacing its handler", async () => {
+  const f = await touchFixture();
+  expect(f.controller.diagnose.mock.calls.filter(([, phase]) => phase === "gesture_ready")).toEqual([
+    ["one", "gesture_ready", { ready: false }], ["one", "gesture_ready", { ready: true }],
+  ]);
+  const handler = f.pan().handlerTag; f.controller.diagnose.mockClear();
+  await act(async () => f.emit({ ...frame, frameId: 2 }));
+  expect(f.pan().handlerTag).toBe(handler); expect(f.controller.watch).toHaveBeenCalledTimes(1);
+  expect(f.controller.diagnose).not.toHaveBeenCalled();
+  await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75)]);
+  await f.state("longPress", State.BEGAN, State.UNDETERMINED);
+  await f.state("tap", State.FAILED, State.BEGAN);
+  await f.state("longPress", State.ACTIVE, State.BEGAN);
+  await f.touch(TouchEventType.TOUCHES_UP, [finger(0, 50, 75)], undefined, 0);
+  await f.state("longPress", State.END, State.ACTIVE);
+  expect(f.controller.diagnose.mock.calls.map(([, phase]) => phase)).toEqual([
+    "gesture_touch_begin", "long_press_begin", "long_press_active", "long_press_candidate_cleared", "long_press_end", "contextmenu_requested", "long_press_finalized",
+  ]);
+  expect(f.controller.diagnose).toHaveBeenCalledWith("one", "long_press_active", expect.objectContaining({ reason: "accepted", hadGesture: true }));
+  expect(f.controller.diagnose).toHaveBeenCalledWith("one", "long_press_candidate_cleared", { reason: "native_end" });
+  expect(f.controller.input.mock.calls).toEqual([["one", { type: "contextmenu", x: 0.5, y: 0.5 }, 2]]);
+  expect(JSON.stringify(f.controller.diagnose.mock.calls)).not.toMatch(/"(?:absoluteX|absoluteY|localX|localY|x|y|data|text|url)"/i);
+  await f.view.unmount();
+});
+
+test("native failure before activation and pan state loss have distinct diagnostic traces", async () => {
+  const f = await touchFixture(); f.controller.diagnose.mockClear();
+  await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75)]);
+  await f.state("longPress", State.BEGAN, State.UNDETERMINED);
+  await f.state("longPress", State.FAILED, State.BEGAN);
+  expect(f.controller.diagnose.mock.calls.map(([, phase]) => phase)).toEqual(["gesture_touch_begin", "long_press_begin", "long_press_finalized"]);
+  expect(f.controller.diagnose).toHaveBeenLastCalledWith("one", "long_press_finalized", expect.objectContaining({ state: State.FAILED, success: false, pending: false }));
+  f.controller.diagnose.mockClear();
+  await f.state("pan", State.FAILED, State.BEGAN);
+  await f.state("longPress", State.ACTIVE, State.BEGAN);
+  expect(f.controller.diagnose.mock.calls).toEqual([
+    ["one", "pan_finalized", { state: State.FAILED, hadGesture: true, pending: false }],
+    ["one", "long_press_active", { reason: "no_gesture", state: State.ACTIVE, durationMs: undefined, pointers: 1, hadGesture: false }],
+  ]);
+  expect(f.controller.input).not.toHaveBeenCalled();
+  await f.view.unmount();
+});
+
+test("cursor motion diagnoses its first threshold and candidate cancellation once", async () => {
+  const f = await touchFixture(); f.controller.diagnose.mockClear();
+  await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75)]);
+  await f.state("longPress", State.ACTIVE, State.BEGAN);
+  await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 53, 75)]);
+  await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 60, 75)]);
+  await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 70, 75)]);
+  await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 80, 75)]);
+  await f.state("longPress", State.CANCELLED, State.ACTIVE);
+  expect(f.controller.diagnose.mock.calls.filter(([, phase]) => phase === "gesture_touch_begin")).toHaveLength(1);
+  expect(f.controller.diagnose.mock.calls.filter(([, phase]) => phase === "pan_motion_started")).toHaveLength(1);
+  expect(f.controller.diagnose.mock.calls.filter(([, phase]) => phase === "long_press_candidate_cleared")).toEqual([["one", "long_press_candidate_cleared", { reason: "motion" }]]);
+  expect(f.controller.input.mock.calls.map(([, input]) => input.type)).toEqual(["move", "move", "move"]);
+  await f.view.unmount();
+});
+
 test("a desktop click discards the open keyboard draft before changing the OS focus", async () => {
   const f = await touchFixture({ ...card, scope: "desktop", origin: "Mac全体" });
   await act(async () => f.emitFocus({ editable: true, multiline: false, kind: "text", focusRevision: "os-1" }));

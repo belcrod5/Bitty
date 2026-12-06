@@ -637,7 +637,7 @@ describe("ChatScreen voice input", () => {
     const card = (id: string, session: string): BrowserControlRequest => ({ scope: "desktop", requestId: id, status: "pending", label: "Private field",
       createdAt: "2026-11-26T00:01:00Z", origin: "https://example.com",
       target: { kind: "session", sessionRef: { backendId: "codex", nativeSessionId: session }, cwd: "/workspace" } });
-    const controller = { requests: [card("one", "session-1"), card("two", "session-2")], typingRequestId: null as string | null, requestDesktop: jest.fn(async () => "direct"), command: jest.fn(async () => {}), input: jest.fn(async () => {}), ack: jest.fn(), failDisplay: jest.fn(), watch: jest.fn(() => () => {}) };
+    const controller = { requests: [card("one", "session-1"), card("two", "session-2")], typingRequestId: null as string | null, requestDesktop: jest.fn(async () => "direct"), command: jest.fn(async () => {}), input: jest.fn(async () => {}), ack: jest.fn(), diagnose: jest.fn(), failDisplay: jest.fn(), watch: jest.fn(() => () => {}) };
     const chat = () => <BrowserControlContext.Provider value={controller}><ChatScreen mode="mini_board_popup" panelId="panel-a" /></BrowserControlContext.Provider>;
     const screen = await render(chat());
     expect(mockLegendListProps.current?.data.map((item: { id: string }) => item.id)).toEqual(["before", "browser-control:one", "after"]);
@@ -661,7 +661,7 @@ describe("ChatScreen voice input", () => {
       createdAt: "2026-11-26T00:01:00Z", origin: "https://example.com",
       target: { kind: "session", sessionRef: { backendId: mode === "main" ? "claude" : "codex", nativeSessionId: session }, cwd: "/workspace" } });
     const controller = { requests: [card("one", "session-1"), card("two", "session-2")], typingRequestId: null as string | null, requestDesktop: jest.fn(async () => "direct"),
-      command: jest.fn(async () => {}), input: jest.fn(async () => {}), ack: jest.fn(), failDisplay: jest.fn(), watch: jest.fn(() => () => {}) };
+      command: jest.fn(async () => {}), input: jest.fn(async () => {}), ack: jest.fn(), diagnose: jest.fn(), failDisplay: jest.fn(), watch: jest.fn(() => () => {}) };
     mockTranscript = "既存の下書き";
     const content = () => <BrowserControlContext.Provider value={{ ...controller }}><ChatScreen mode={mode === "main" ? undefined : mode} panelId={mode === "main" ? undefined : "panel-a"} /></BrowserControlContext.Provider>;
     const screen = await render(content());
@@ -684,7 +684,7 @@ describe("ChatScreen voice input", () => {
     const card: BrowserControlRequest = { scope: "desktop", requestId: "browser", status: "pending", label: "Browser",
       createdAt: "2026-11-26T00:01:00Z", origin: "https://example.com",
       target: { kind: "session", sessionRef: { backendId: "codex", nativeSessionId: "session-1" }, cwd: "/workspace" } };
-    const controller = { requests: [card], typingRequestId: null as string | null, requestDesktop: jest.fn(async () => "direct"), command: jest.fn(async () => {}), input: jest.fn(async () => {}), ack: jest.fn(), failDisplay: jest.fn(), watch: jest.fn(() => () => {}) };
+    const controller = { requests: [card], typingRequestId: null as string | null, requestDesktop: jest.fn(async () => "direct"), command: jest.fn(async () => {}), input: jest.fn(async () => {}), ack: jest.fn(), diagnose: jest.fn(), failDisplay: jest.fn(), watch: jest.fn(() => () => {}) };
     const chat = () => <BrowserControlContext.Provider value={controller}><ChatScreen panelId="panel-a" /></BrowserControlContext.Provider>;
     const screen = await render(chat());
     try {
