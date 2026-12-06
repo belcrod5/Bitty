@@ -240,7 +240,7 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
   }, [diagnose, diagnoseDiscarded, manager, suspend, update]);
   const ack = useCallback((requestId: string, frameId: number) => {
     const controlId = controls.current.get(requestId);
-    if (AppState.currentState === "background" || !controlId || !viewers.current.has(requestId) || !["active", "starting"].includes(entries.current.get(requestId)?.status || "")) return;
+    if (!["active", "inactive"].includes(AppState.currentState) || !controlId || !viewers.current.has(requestId) || !["active", "starting"].includes(entries.current.get(requestId)?.status || "")) return;
     const entry = entries.current.get(requestId);
     if (entry?.viewState) update({ ...entry, viewState: undefined });
     const recovery = recoveries.current.get(requestId); if (recovery) recovery.attempts = 0;
@@ -284,7 +284,7 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
     const offRegistered = manager.subscribe({ channel: "control", op: "app.control.register.result" }, sync);
     const offFrame = manager.subscribe({ channel: "control", op: "browser.control.frame" }, (message) => {
       const frame = message.payload as BrowserControlFrame & { requestId: string; controlId: string }, entry = currentRun(frame);
-      if (!entry || !["starting", "active"].includes(entry.status) || AppState.currentState === "background" || !viewers.current.has(entry.requestId)) return;
+      if (!entry || !["starting", "active"].includes(entry.status) || !["active", "inactive"].includes(AppState.currentState) || !viewers.current.has(entry.requestId)) return;
       if (!Number.isSafeInteger(frame.frameId) || frame.frameId < 1 || typeof frame.data !== "string" || frame.data.length > 2 * 1024 * 1024
         || ![frame.width, frame.height].every((n) => Number.isFinite(n) && n > 0 && n <= 32768)) { failDisplay(entry.requestId, "render_failed"); return; }
       const display = displays.current.get(entry.requestId);
@@ -293,7 +293,7 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
     });
     const offFocus = manager.subscribe({ channel: "control", op: "browser.control.focus" }, (message) => {
       const focus = message.payload as BrowserControlFocus & { requestId: string; controlId: string }, entry = currentRun(focus);
-      if (!entry || !["starting", "active"].includes(entry.status) || AppState.currentState === "background" || !viewers.current.has(entry.requestId)) return;
+      if (!entry || !["starting", "active"].includes(entry.status) || !["active", "inactive"].includes(AppState.currentState) || !viewers.current.has(entry.requestId)) return;
       if (typeof focus.editable !== "boolean" || typeof focus.multiline !== "boolean" || !["text", "password", "email", "number", "tel", "url", "search"].includes(focus.kind)
         || typeof focus.focusRevision !== "string" || !focus.focusRevision.length || focus.focusRevision.length > 128) return;
       viewers.current.get(entry.requestId)?.focus?.({ editable: focus.editable, multiline: focus.multiline, kind: focus.kind, focusRevision: focus.focusRevision });
