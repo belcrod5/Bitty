@@ -599,6 +599,7 @@ export function createCodexBackend({
       });
     };
     const removeNotificationListener = client.addNotificationListener(applyNotification);
+    let completion;
     const removeServerRequestHandler = client.addServerRequestHandler((request) => {
       if (request?.method === "item/tool/requestUserInput") {
         const requestId = generateActionId();
@@ -613,13 +614,13 @@ export function createCodexBackend({
             finish(result, outcome) {
               if (state.actionById.get(requestId) !== action) return;
               state.actionById.delete(requestId);
-              clearTimeout(action.timer);
+              if (![...state.actionById.values()].some((pending) => pending.kind === "user_input")) completion?.resumeTimeout?.();
               resolve(result);
               if (action.announced) emit("action.resolved", { requestId, outcome });
             },
           };
           state.actionById.set(requestId, action);
-          action.timer = setTimeout(() => action.finish({ answers: {} }, "expired"), 60_000);
+          completion?.pauseTimeout?.();
           announceAction(requestId, action);
         });
       }
@@ -669,7 +670,7 @@ export function createCodexBackend({
     });
     let discardClient = false;
     try {
-      const completion = client.waitForTurnCompletion();
+      completion = client.waitForTurnCompletion();
       const started = await startCodexTurn({
         client,
         clientName,
@@ -937,12 +938,6 @@ export function createCodexBackend({
       const action = state?.actionById.get(requestId);
       if (!action) throw new Error("Codex approval expired");
       if (action.kind === "user_input") {
-        if (Date.now() >= action.startedAtMs + 60_000) {
-          action.finish({ answers: {} }, "expired");
-          const error = new Error("Codex question expired");
-          error.code = "action_expired";
-          throw error;
-        }
         if (decision !== "result" || !isValidUserInputResponse(action.request.params, result)) {
           throw new Error("Invalid Codex question answers");
         }

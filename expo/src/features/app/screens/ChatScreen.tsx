@@ -2,6 +2,8 @@ import { parseSlashCommandInput } from "../utils/statusText";
 import { useRunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketContext";
 import { useChatMediaDraft } from "../hooks/useChatMediaDraft";
 import { useChatMediaSnapshot } from "../hooks/useChatMediaSnapshot";
+import { useChatUserInput } from "../hooks/useChatUserInput";
+import { UserInputForm } from "../components/UserInputForm";
 import { ReplyQuestions } from "../components/ReplyQuestions";
 import { ChatMediaImages } from "../components/ChatMediaImages";
 import { ComposerCameraButton } from "../components/ComposerCameraButton";
@@ -578,6 +580,7 @@ export function ChatScreen({
   const miniBoardPrevSessionIdRef = useRef("");
   const usesPanelComposerState = isMiniBoardPopupMode && !!panelId;
   const runnerWebSocketManager = useRunnerWebSocketManager();
+  const userInput = useChatUserInput(runnerWebSocketManager, backendIdForView, selectedSessionIdForView);
   const transcriptForView = usesPanelComposerState ? panelTranscript : transcript;
   const setRawTranscriptForView = usesPanelComposerState ? setPanelTranscript : setTranscript;
   const mediaDraft = useChatMediaDraft({ runnerUrl, runnerToken, backendId: backendIdForView,
@@ -2323,7 +2326,17 @@ export function ChatScreen({
               ) : null}
               ListFooterComponent={(
                 <>
-                  {replyLoadingForView ? (
+                  {userInput.error ? <TouchableOpacity onPress={userInput.retry} accessibilityRole="button" accessibilityLabel="質問を再取得">
+                    <Text style={styles.errorText}>{userInput.error} · タップして再試行</Text>
+                  </TouchableOpacity> : null}
+                  {userInput.requests.map((request) => <View key={`${request.runId}:${request.requestId}`} style={styles.chatMessageGroup}>
+                    <View style={[styles.chatBubble, styles.chatBubbleAssistant]}>
+                      <Text style={[styles.chatBubbleLabel, styles.chatBubbleLabelAssistant]}>ASSISTANT</Text>
+                      <UserInputForm questions={request.questions} disabled={!userInput.connected}
+                        onDecide={(response) => userInput.respond(request, response)} />
+                    </View>
+                  </View>)}
+                  {replyLoadingForView && !userInput.requests.length ? (
                     <View style={styles.chatMessageGroup}>
                       <View style={[styles.chatBubble, styles.chatBubbleAssistant]}>
                         <Text style={[styles.chatBubbleLabel, styles.chatBubbleLabelAssistant]}>ASSISTANT</Text>

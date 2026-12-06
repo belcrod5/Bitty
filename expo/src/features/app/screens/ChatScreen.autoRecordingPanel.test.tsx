@@ -15,6 +15,9 @@ jest.mock("expo-image-picker", () => ({
   launchCameraAsync: jest.fn(async () => ({ canceled: false, assets: [{ uri: "file:///camera.jpg" }] })),
 }));
 jest.mock("../components/ChatMediaImages", () => ({ ChatMediaImages: () => null }));
+let mockChatInput: ReturnType<typeof import("../hooks/useChatUserInput").useChatUserInput> | undefined;
+jest.mock("../hooks/useChatUserInput", () => ({ useChatUserInput: (...args: unknown[]) =>
+  mockChatInput || jest.requireActual("../hooks/useChatUserInput").useChatUserInput(...args) }));
 let mockMediaDraft: ReturnType<typeof import("../hooks/useChatMediaDraft").useChatMediaDraft> | undefined;
 jest.mock("../hooks/useChatMediaDraft", () => ({ useChatMediaDraft: (...args: unknown[]) =>
   mockMediaDraft || jest.requireActual("../hooks/useChatMediaDraft").useChatMediaDraft(...args) }));
@@ -115,7 +118,8 @@ jest.mock("@legendapp/list", () => {
       }));
       return ReactModule.createElement(View, { testID: "legend-list" }, mockRenderMessageRows
         ? props.data.map((item: any, index: number) => ReactModule.createElement(ReactModule.Fragment,
-          { key: item.id }, props.renderItem({ item, index }))) : null);
+          { key: item.id }, props.renderItem({ item, index }))) : null,
+        mockRenderMessageRows ? props.ListFooterComponent : null);
     }),
   };
 });
@@ -166,7 +170,7 @@ jest.mock("../components/StreamingSttFooter", () => {
     }),
   };
 });
-const mockVoiceManager = {};
+const mockVoiceManager = { subscribeSnapshot: () => () => {}, getSnapshot: () => ({ connectionState: "disconnected", generation: 0 }) };
 jest.mock("../../runnerWs/RunnerWebSocketContext", () => ({
   useRunnerWebSocketManager: () => mockVoiceManager,
 }));
@@ -534,6 +538,7 @@ jest.mock("../contexts/ConversationContext", () => ({
 describe("ChatScreen voice input", () => {
   beforeEach(() => {
     mockMediaDraft = undefined;
+    mockChatInput = undefined;
     mockTranscript = "";
     mockRunningSessionCount = 3;
     mockScheduledThreadIds = new Set();
@@ -1281,6 +1286,22 @@ describe("ChatScreen voice input", () => {
       await screen.unmount();
       mockUseActualStreamingStt = false;
     }
+  });
+
+  it("answers a blocking question inline while ordinary chat sending is blocked by the active turn", async () => {
+    const respond = jest.fn(async () => {});
+    mockChatInput = { connected: true, error: undefined, retry: jest.fn(), respond, requests: [{ requestId: "input", runId: "run-1", subscriptionId: "sub-1",
+      threadId: "session-1", startedAtMs: 1, questions: [{ id: "q1", header: "Choice", question: "Which?", isOther: false,
+        isSecret: false, options: [{ label: "A", description: "First" }] }] }] };
+    mockRenderMessageRows = true; mockPanelResponding = true;
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    await fireEvent.press(screen.getByText("A"));
+    await fireEvent.changeText(screen.getByLabelText("Which?"), "free-form answer");
+    await fireEvent.press(screen.getByText("回答する"));
+    expect(respond).toHaveBeenCalledWith(mockChatInput.requests[0], { answers: { q1: { answers: ["free-form answer"] } } });
+    expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
+    expect(screen.getByTestId("chat-composer-input").props.value).toBe("");
+    await screen.unmount();
   });
 
   it("keeps async choices usable across chat switches, appends to the current draft and leaves sending explicit", async () => {

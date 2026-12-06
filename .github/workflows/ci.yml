@@ -55,7 +55,7 @@ jobs:
 
       - name: Test question choices and saved chat history
         working-directory: expo
-        run: npx jest --runInBand --silent src/features/app/hooks/useCodexReplyRequest.test.tsx src/features/app/hooks/useCodexRelayObserverStartController.test.tsx src/features/app/utils/sessionRestore.test.ts src/features/app/utils/sessionRestoreRuntimeSnapshot.test.ts src/features/app/components/UserInputModal.test.tsx src/features/app/hooks/useUserInputRequestController.test.tsx src/features/app/hooks/useVoiceUserInput.test.tsx
+        run: npx jest --runInBand --silent src/features/app/hooks/useCodexReplyRequest.test.tsx src/features/app/hooks/useCodexRelayObserverStartController.test.tsx src/features/app/utils/sessionRestore.test.ts src/features/app/utils/sessionRestoreRuntimeSnapshot.test.ts src/features/app/components/UserInputModal.test.tsx src/features/app/hooks/useUserInputRequestController.test.tsx src/features/app/hooks/useVoiceUserInput.test.tsx src/features/app/hooks/useChatUserInput.test.tsx src/features/app/components/UserInputForm.test.tsx src/features/app/components/PushNotificationRegistrar.test.tsx src/features/app/utils/pushNotifications.test.ts
 
       - name: Install private runner dependencies
         working-directory: private_runner
@@ -70,7 +70,7 @@ jobs:
         run: node --test private_runner/tests/chat-media-image.test.mjs private_runner/tests/chat-media-store.test.mjs private_runner/tests/chat-media-retention.test.mjs private_runner/tests/chat-media-http.test.mjs private_runner/tests/agent-media.test.mjs private_runner/tests/codex-media.test.mjs private_runner/tests/generated-image-retention.test.mjs private_runner/tests/runtime-log-writer.test.mjs private_runner/tests/runtime-storage-maintenance.test.mjs private_runner/tests/run-local-script.test.mjs
 
       - name: Test structured Codex questions and rollout history
-        run: node --test private_runner/tests/codex-questions.test.mjs private_runner/tests/llm-session-rollout-readers.test.mjs
+        run: node --test private_runner/tests/codex-questions.test.mjs private_runner/tests/llm-session-rollout-readers.test.mjs private_runner/tests/agent-transport.test.mjs private_runner/tests/approval-push-service.test.mjs
 
       - name: Test Runner authentication and local control
         run: node --test private_runner/tests/runner-login.test.mjs private_runner/tests/runner-login-cli.test.mjs private_runner/tests/runner-login-location.test.mjs private_runner/tests/runner-local-https.test.mjs private_runner/tests/runner-control-cli.test.mjs private_runner/tests/runner-websocket-upgrade.test.mjs

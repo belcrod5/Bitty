@@ -93,6 +93,47 @@ test("resumed question actions keep their timestamp and accept results only from
 });
 
 
+test("question subscribers share pending inputs across detach/resume without claiming tools or approvals", async () => {
+  let finish, nativeEmit;
+  const gate = new Promise((resolve) => { finish = resolve; });
+  const responses = [];
+  const service = createAgentService({ operationStore: operationStore(), sessionStore: sessionStore(), resolveCanonicalCwd: async (cwd) => cwd,
+    backends: [{ backendId: "test", getStatus: async () => status(), resolveSessionCwd: async () => "/workspace",
+      async startTurn({ emit, resolveSession }) {
+        nativeEmit = emit; await resolveSession({ backendId: "test", nativeSessionId: "session-1" }); emit("turn.started", {});
+        for (const kind of ["approval", "dynamic_tool", "user_input"]) emit("action.requested", { requestId: kind, kind,
+          decisions: kind === "approval" ? ["allow", "deny"] : ["result"], startedAtMs: 1, input: { params: { questions: [] } } });
+        await gate; return { outcome: "completed" };
+      },
+      async respondToAction(response) { responses.push(response); nativeEmit("action.resolved", { requestId: response.requestId, outcome: "completed" }); },
+    }] });
+  const run = await service.startTurn(startRequest(), { subjectId: "owner" });
+  await new Promise((resolve) => setImmediate(resolve));
+  const firstConsumer = {}, secondConsumer = {}, executingConsumer = {};
+  const events = [];
+  const first = service.subscribe(run.runId, { actionConsumerId: firstConsumer, actionScope: "user_input", onEvent: (event) => events.push(event) }, { subjectId: "owner" });
+  const executor = service.subscribe(run.runId, { actionConsumerId: executingConsumer, actionScope: "all", onEvent() {} }, { subjectId: "owner" });
+  assert.deepEqual(first.activeActions.map((action) => action.kind), ["user_input"]);
+  assert.deepEqual(executor.activeActions.map((action) => action.kind).sort(), ["approval", "dynamic_tool", "user_input"]);
+  const second = service.subscribe(run.runId, { actionConsumerId: secondConsumer, actionScope: "user_input", onEvent() {} }, { subjectId: "owner" });
+  assert.deepEqual(second.activeActions.map((action) => action.requestId), ["user_input"]);
+  nativeEmit("item.started", { itemId: "text", itemType: "assistant" });
+  nativeEmit("content.delta", { itemId: "text", delta: "ongoing" });
+  assert.equal(events.some((event) => event.type === "content.delta"), false);
+  first.unsubscribe();
+  const response = { runId: run.runId, requestId: "user_input", decision: "result", result: { answers: {} } };
+  await assert.rejects(service.respondToAction(response, { subjectId: "other", actionConsumerId: secondConsumer }));
+  await assert.rejects(service.respondToAction(response, { subjectId: "owner", actionConsumerId: firstConsumer }), (error) => error.code === "action_expired");
+  await assert.rejects(service.respondToAction({ ...response, requestId: "approval", decision: "allow" }, { subjectId: "owner", actionConsumerId: secondConsumer }));
+  const answered = await Promise.allSettled([service.respondToAction(response, { subjectId: "owner", actionConsumerId: secondConsumer }),
+    service.respondToAction(response, { subjectId: "owner", actionConsumerId: executingConsumer })]);
+  assert.equal(answered.filter((result) => result.status === "fulfilled").length, 1);
+  assert.equal(responses.length, 1);
+  assert.equal(service.subscribe(run.runId, { actionConsumerId: {}, actionScope: "user_input", onEvent() {} }, { subjectId: "owner" }).activeActions.length, 0);
+  second.unsubscribe(); executor.unsubscribe(); finish(); await run.completion;
+});
+
+
 test("emits one ordered lifecycle and resolves completion to the terminal payload", async () => {
   const activityCalls = [];
   const store = sessionStore();

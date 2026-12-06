@@ -143,8 +143,6 @@ type UseCodexReplyRequestOptions<
   rememberKnownCodexThreadId?: (value: unknown) => void;
   handleApprovalRequest: (request: ApprovalRequest) => Promise<ApprovalAction> | ApprovalAction;
   onApprovalRequestResolved?: (request: ApprovalRequest) => void;
-  onUserInputRequest?: import("../../codex/client/types").CodexAppServerTurnOptions["onUserInputRequest"];
-  onUserInputRequestResolved?: import("../../codex/client/types").CodexAppServerTurnOptions["onUserInputRequestResolved"];
   setSelectedThreadStatusType: (statusType: string) => void;
   appendLlmDelta: (source: "native", delta: string) => void;
   applyAssistantReply: (raw: string) => string;
@@ -1119,8 +1117,6 @@ export function useCodexReplyRequest<
         onCalendarToolCall: current.onCalendarToolCall,
         onCalendarRequestCancel: current.onCalendarRequestCancel,
         onApprovalRequest: (request) => current.handleApprovalRequest(projectApprovalRequest(request)),
-        onUserInputRequest: current.onUserInputRequest,
-        onUserInputRequestResolved: current.onUserInputRequestResolved,
         onApprovalRequestResolved: (request) => {
           current.onApprovalRequestResolved?.(projectApprovalRequest(request));
         },
@@ -1544,6 +1540,16 @@ export function useCodexReplyRequest<
         });
       }
     } catch (error) {
+      if ((error as { code?: string })?.code === "agent_observation_lost" && trackedThreadId
+        && isActiveRequest() && !isCancelledRequest()
+        && current.startCodexRelayObserverForSession?.(trackedThreadId, {
+          agentBackendId: requestBackendId, directory: requestDirectory, startedAtMs: replyRequestStartedAt,
+          reason: "session_restored_running_turn",
+        })) {
+        updateRuntimeRequest("suspended", "connecting", "再接続後の応答を取得しています");
+        finalUiSettled = true;
+        return;
+      }
       if (isCodexAppServerTurnInterruptedError(error) || isCancelledRequest()) {
         const interruptedAtMs = Date.now();
         updateRuntimeRequest(

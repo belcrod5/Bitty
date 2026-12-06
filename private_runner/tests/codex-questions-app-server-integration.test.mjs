@@ -21,7 +21,7 @@ async function freePort() {
   return result;
 }
 
-test("isolated Codex async questions retain choices in new/resumed live turns and saved history",
+for (const blocking of [false, true]) test(`isolated Codex ${blocking ? "blocking" : "async"} questions retain their correct answer contract`,
   { skip: !enabled, timeout: 40000 }, async (t) => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "bitty-questions-provider-"));
     const codexHome = path.join(root, "codex-home");
@@ -35,7 +35,9 @@ test("isolated Codex async questions retain choices in new/resumed live turns an
 
       const item = modelRequests.length % 2 === 1
         ? { id: `fc_${modelRequests.length}`, type: "function_call", call_id: `call_${modelRequests.length}`,
-          name: "request_user_input_async", arguments: JSON.stringify({ questions: [{ title: "Which?", options: ["A", "B"] }] }) }
+          name: blocking ? "request_user_input" : "request_user_input_async", arguments: JSON.stringify({ questions: blocking
+            ? [{ id: "choice", header: "Choice", question: "Which?", options: [{ label: "A", description: "First" }, { label: "B", description: "Second" }] }]
+            : [{ title: "Which?", options: ["A", "B"] }] }) }
         : { id: `msg_${modelRequests.length}`, type: "message", role: "assistant", status: "completed",
           content: [{ type: "output_text", text: "MOCK_REPLY" }] };
       const completed = { id: `response_${modelRequests.length}`, object: "response", created_at: Math.floor(Date.now() / 1000),
@@ -94,12 +96,33 @@ test("isolated Codex async questions retain choices in new/resumed live turns an
     let sessionRef;
     for (const runId of ["new-chat", "resumed-chat"]) {
       const events = [];
-      const result = await backend.startTurn({ runId, sessionRef, cwd: root,
+      let pendingQuestion, deliverQuestion;
+      const requested = new Promise((resolve) => { deliverQuestion = resolve; });
+      let completed = false;
+      const turn = backend.startTurn({ runId, sessionRef, cwd: root,
         policyProfileId: "codex-never", input: { blocks: [{ type: "text", text: runId === "new-chat" ? "ASK_ME" : "Which?: B" }] },
-        resolveSession: (ref) => { sessionRef = ref; }, emit: (type, payload) => events.push({ type, payload }) });
+        resolveSession: (ref) => { sessionRef = ref; }, emit(type, payload) {
+          events.push({ type, payload });
+          if (type === "action.requested") { pendingQuestion = payload; deliverQuestion(); }
+        } });
+      void turn.then(() => { completed = true; });
+      if (blocking) {
+        await requested;
+        await delay(100);
+        assert.equal(completed, false, "the model waits until the original question RPC is answered");
+        assert.equal(modelRequests.length % 2, 1, "no model continuation before the answer");
+        await backend.respondToAction({ runId, requestId: pendingQuestion.requestId, decision: "result",
+          result: { answers: { choice: { answers: ["B"] } } } });
+      }
+      const result = await turn;
       assert.equal(result.outcome, "completed");
-      assert.equal(events.some((event) => event.type.startsWith("action.")), false, "async questions do not block or create timed actions");
-      const questionItem = events.find((event) => event.type === "item.completed" && event.payload.questions)?.payload;
+      const questionItem = blocking ? null : events.find((event) => event.type === "item.completed" && event.payload.questions)?.payload;
+      if (blocking) {
+        const output = modelRequests.at(-1).input.filter((item) => item.type === "function_call_output").at(-1);
+        assert.match(output.output, /B/, "the original RPC answer is returned as the tool result");
+        continue;
+      }
+      assert.equal(events.some((event) => event.type.startsWith("action.")), false);
       assert.deepEqual(questionItem?.questions, questions, `live choices survive ${runId}`);
       const native = await client.request("thread/read", { threadId: sessionRef.nativeSessionId, includeTurns: true });
       assert.deepEqual(native.thread.turns.flatMap((turn) => turn.items).find((item) => item.id === questionItem.itemId)?.questions, questions);

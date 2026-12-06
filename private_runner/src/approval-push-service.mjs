@@ -40,7 +40,7 @@ export function createApprovalPushService({
   json,
   writeJsonRequestError,
 }) {
-  const pendingAgentApprovals = new Map();
+  const pendingAgentRequests = new Map();
 
   function isNeutralApprovalEvent(event) {
     const decisions = event?.payload?.decisions;
@@ -55,7 +55,7 @@ export function createApprovalPushService({
       && decisions.includes("deny"));
   }
 
-  async function send({ approvalId, backendId, sessionId, directory, title, body, isPending }) {
+  async function send({ approvalId, backendId, sessionId, directory, title, body, isPending, category = "APPROVAL_REQUEST" }) {
     if (!enabled || !apnsClient) return;
     let devices;
     try {
@@ -68,10 +68,10 @@ export function createApprovalPushService({
     const payload = {
       aps: {
         alert: { title, body },
-        ...pushNotificationPresentation("APPROVAL_REQUEST"),
+        ...pushNotificationPresentation(category),
         "interruption-level": "time-sensitive",
       },
-      approvalId,
+      ...(category === "APPROVAL_REQUEST" ? { approvalId } : {}),
       ...(backendId ? { backendId } : {}),
       sessionId,
       directory,
@@ -110,9 +110,10 @@ export function createApprovalPushService({
       backendId: String(entry.sessionRef.backendId),
       sessionId: String(entry.sessionRef.nativeSessionId),
       directory,
-      title: derivePushDirectoryTitle(directory) || "承認リクエスト",
-      body: compactLlmCompletionPreview(entry.title, 120) || "承認リクエスト",
-      isPending: () => pendingAgentApprovals.get(approvalId) === entry && entry.responding === false,
+      title: derivePushDirectoryTitle(directory) || (entry.kind === "user_input" ? "質問があります" : "承認リクエスト"),
+      body: compactLlmCompletionPreview(entry.title, 120) || (entry.kind === "user_input" ? "回答待ちの質問があります" : "承認リクエスト"),
+      category: entry.kind === "user_input" ? "USER_INPUT_REQUEST" : "APPROVAL_REQUEST",
+      isPending: () => pendingAgentRequests.get(approvalId) === entry && entry.responding === false,
     });
   }
 
@@ -120,30 +121,33 @@ export function createApprovalPushService({
     const runId = String(event?.runId || "").trim();
     const requestId = String(event?.payload?.requestId || "").trim();
     if (event?.type === "action.resolved") {
-      for (const [approvalId, entry] of pendingAgentApprovals) {
-        if (entry.runId === runId && entry.requestId === requestId) pendingAgentApprovals.delete(approvalId);
+      for (const [approvalId, entry] of pendingAgentRequests) {
+        if (entry.runId === runId && entry.requestId === requestId) pendingAgentRequests.delete(approvalId);
       }
       return;
     }
     if (AGENT_TERMINAL_EVENT_TYPES.has(event?.type)) {
-      for (const [approvalId, entry] of pendingAgentApprovals) {
-        if (entry.runId === runId) pendingAgentApprovals.delete(approvalId);
+      for (const [approvalId, entry] of pendingAgentRequests) {
+        if (entry.runId === runId) pendingAgentRequests.delete(approvalId);
       }
       return;
     }
-    if (!isNeutralApprovalEvent(event)) return;
-    if (Array.from(pendingAgentApprovals.values()).some((entry) => (
+    const question = event?.type === "action.requested" && event.payload?.kind === "user_input"
+      && runId && requestId && event.sessionRef?.backendId && event.sessionRef?.nativeSessionId;
+    if (!question && !isNeutralApprovalEvent(event)) return;
+    if (Array.from(pendingAgentRequests.values()).some((entry) => (
       entry.runId === runId && entry.requestId === requestId
     ))) return;
-    const approvalId = `agent-approval:${randomUUID()}`;
+    const approvalId = `${question ? "agent-question" : "agent-approval"}:${randomUUID()}`;
     const entry = {
       runId,
       requestId,
       sessionRef: event.sessionRef,
-      title: String(event.payload.title || ""),
+      kind: question ? "user_input" : "approval",
+      title: question ? String(event.payload.input?.params?.questions?.[0]?.question || "回答待ちの質問があります") : String(event.payload.title || ""),
       responding: false,
     };
-    pendingAgentApprovals.set(approvalId, entry);
+    pendingAgentRequests.set(approvalId, entry);
     void sendAgentApproval(approvalId, entry).catch((error) => {
       console.warn(`[push] agent approval send failed: ${errorMessage(error)}`);
     });
@@ -168,7 +172,7 @@ export function createApprovalPushService({
     if (!AGENT_APPROVAL_ID_PATTERN.test(approvalId)) {
       return json(res, 400, { error: "invalid_approval_id", message: "approval id is malformed" });
     }
-    const entry = pendingAgentApprovals.get(approvalId);
+    const entry = pendingAgentRequests.get(approvalId);
     if (!entry || entry.responding) return notPending(res);
     entry.responding = true;
     try {
@@ -179,9 +183,9 @@ export function createApprovalPushService({
       });
       return json(res, 200, { ok: true, enabled: true, approved });
     } catch (error) {
-      if (pendingAgentApprovals.get(approvalId) === entry) entry.responding = false;
+      if (pendingAgentRequests.get(approvalId) === entry) entry.responding = false;
       if (error?.code === "action_expired") {
-        pendingAgentApprovals.delete(approvalId);
+        pendingAgentRequests.delete(approvalId);
         return notPending(res);
       }
       return json(res, 500, { error: "push_approval_respond_failed", message: errorMessage(error) });

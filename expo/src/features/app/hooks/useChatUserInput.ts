@@ -1,0 +1,113 @@
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { randomUUID } from "expo-crypto";
+import type { UserInputRequest, UserInputResponse } from "../../codex/userInput";
+import type { RunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketManager";
+
+export type ChatUserInputRequest = UserInputRequest & { runId: string; subscriptionId: string };
+const object = (value: unknown): Record<string, any> => value && typeof value === "object" ? value as Record<string, any> : {};
+
+// The Runner owns pending requests. This subscription only projects the selected chat's snapshot and live changes.
+export function useChatUserInput(manager: RunnerWebSocketManager, backendId: string, sessionId: string) {
+  const scope = JSON.stringify([backendId, sessionId]);
+  const selected = useRef(scope); selected.current = scope;
+  const [retryVersion, setRetryVersion] = useState(0);
+  const generation = useSyncExternalStore(manager.subscribeSnapshot, () => {
+    const snapshot = manager.getSnapshot();
+    return snapshot.connectionState === "ready" ? snapshot.generation : null;
+  });
+  const [state, setState] = useState<{ scope: string; requests: ChatUserInputRequest[]; error?: string }>({ scope, requests: [] });
+  const current = useRef<{ scope: string; subscriptionId: string; runId: string; forget: (requestId: string) => void } | null>(null);
+
+  useEffect(() => {
+    if (generation === null || backendId !== "codex" || !sessionId) return;
+    const subscriptionId = `chat_questions_${randomUUID()}`;
+    let closed = false, runId = "", targetRunId = "", loading = false, refreshNeeded = false;
+    let requests: ChatUserInputRequest[] = [];
+    let buffered: Record<string, any>[] = [];
+    const publish = () => { if (!closed) setState({ scope, requests: [...requests] }); };
+    const parse = (payload: Record<string, any>): ChatUserInputRequest | null => {
+      const params = object(object(payload.input).params);
+      if (payload.kind !== "user_input" || !payload.requestId || !Array.isArray(params.questions)
+        || params.threadId && params.threadId !== sessionId) return null;
+      return { requestId: String(payload.requestId), threadId: sessionId, runId, subscriptionId,
+        startedAtMs: Number(payload.startedAtMs) || Date.now(), questions: params.questions };
+    };
+    const apply = (event: Record<string, any>) => {
+      if (event.runId !== runId) return;
+      const payload = object(event.payload);
+      if (event.type === "action.requested") {
+        const request = parse(payload);
+        if (request) requests = [...requests.filter((entry) => entry.requestId !== request.requestId), request];
+      } else if (event.type === "action.resolved") {
+        requests = requests.filter((entry) => entry.requestId !== payload.requestId);
+      } else if (["turn.completed", "turn.interrupted", "turn.failed"].includes(event.type)) requests = [];
+      else return;
+      publish();
+    };
+    const resume = async () => {
+      if (closed || loading) return;
+      loading = true;
+      buffered = [];
+      try {
+        const response = await manager.request({ channel: "agent", op: "events.resume", operationId: subscriptionId,
+          payload: { subscriptionId, actionConsumer: "user_input", sessionRef: { backendId, nativeSessionId: sessionId } } });
+        if (closed) return;
+        if (response.op === "error") throw new Error(String(object(response.payload).message || "質問を取得できませんでした"));
+        const payload = object(response.payload);
+        runId = String(response.streamId || payload.runId || "");
+        targetRunId = runId;
+        current.current = { scope, subscriptionId, runId, forget: (requestId) => {
+          requests = requests.filter((entry) => entry.requestId !== requestId); publish();
+        } };
+        requests = (Array.isArray(payload.activeActions) ? payload.activeActions : []).map(parse)
+          .filter((entry): entry is ChatUserInputRequest => !!entry);
+        loading = false;
+        publish();
+        for (const event of buffered) if (Number(event.sequence) > Number(payload.latestSequence || 0)) apply(event);
+        buffered = [];
+        if (refreshNeeded) { refreshNeeded = false; void resume(); }
+      } catch (failure) {
+        if (!closed) {
+          loading = false; targetRunId = "";
+          setState((previous) => ({ scope, requests: previous.scope === scope ? previous.requests : [],
+            error: failure instanceof Error ? failure.message : "質問を取得できませんでした" }));
+        }
+      }
+    };
+    const unsubscribe = manager.subscribe({ channel: "agent", op: "event" }, (message) => {
+      const event = object(message.payload), sessionRef = object(event.sessionRef);
+      if (message.operationId !== subscriptionId) {
+        if (sessionRef.backendId === backendId && sessionRef.nativeSessionId === sessionId && event.runId && event.runId !== targetRunId) {
+          if (loading) refreshNeeded = true;
+          else void resume();
+        }
+        return;
+      }
+      if (loading) buffered.push(event);
+      else apply(event);
+    });
+    void resume();
+    return () => {
+      closed = true;
+      if (current.current?.subscriptionId === subscriptionId) current.current = null;
+      unsubscribe();
+      void manager.request({ channel: "agent", op: "events.detach", operationId: subscriptionId,
+        payload: { subscriptionId, ...(runId ? { runId } : {}) } }).catch(() => {});
+    };
+  }, [manager, backendId, sessionId, generation, scope, retryVersion]);
+
+  const respond = async (request: ChatUserInputRequest, result: UserInputResponse) => {
+    const active = current.current;
+    if (generation === null || selected.current !== scope || request.threadId !== sessionId || !active
+      || active.scope !== scope || request.runId !== active.runId) throw new Error("接続を確認してからもう一度回答してください");
+    const response = await manager.request({ channel: "agent", op: "action.respond", operationId: active.subscriptionId,
+      streamId: request.runId, payload: { runId: request.runId, subscriptionId: active.subscriptionId,
+        requestId: request.requestId, decision: "result", result } });
+    const payload = object(response.payload);
+    if (response.op === "error" && payload.code !== "action_expired") throw new Error(String(payload.message || "回答を送信できませんでした"));
+    const latest = current.current;
+    if (latest?.scope === scope && latest.runId === request.runId) latest.forget(request.requestId);
+  };
+  return { requests: state.scope === scope ? state.requests : [], connected: generation !== null && current.current?.scope === scope,
+    error: state.scope === scope ? state.error : undefined, retry: () => setRetryVersion((value) => value + 1), respond };
+}

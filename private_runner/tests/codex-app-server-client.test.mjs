@@ -215,3 +215,20 @@ test("a resume completed during ancestry lookup still owns its approval request"
   assert.deepEqual(client.ws.sent.at(-1), { id: 100, result: { decision: "accept" } });
   client.close();
 });
+
+
+test("turn completion watchdog pauses for human input and resumes a full normal wait after answering", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const client = createCodexAppServerClient({ upstreamUrl: "ws://test", WebSocketImpl: FakeWebSocket, turnCompletionTimeoutMs: 1000 });
+  client.ws.open(); await client.openPromise;
+  const waiting = client.waitForTurnCompletion();
+  let completed = false; void waiting.promise.then(() => { completed = true; });
+  t.mock.timers.tick(999);
+  waiting.pauseTimeout();
+  t.mock.timers.tick(7 * 24 * 60 * 60 * 1000);
+  await Promise.resolve(); assert.equal(completed, false);
+  waiting.resumeTimeout();
+  t.mock.timers.tick(999); await Promise.resolve(); assert.equal(completed, false);
+  t.mock.timers.tick(1); await waiting.promise; assert.equal(completed, true);
+  client.close();
+});

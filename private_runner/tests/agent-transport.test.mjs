@@ -312,6 +312,7 @@ test("agent WebSocket resumes the authenticated active run by session identity",
       return {
         replayTruncated: true,
         replayFromSequence: 4,
+        latestSequence: 12,
         activeActions: [],
         unsubscribe() {},
       };
@@ -339,6 +340,7 @@ test("agent WebSocket resumes the authenticated active run by session identity",
     runChanged: false,
     replayTruncated: true,
     replayFromSequence: 4,
+    latestSequence: 12,
     activeActions: [],
   });
 });

@@ -191,8 +191,14 @@ export function createCodexAppServerClient({
     };
     const waiter = { finish, handle };
     completionWaiters.add(waiter);
-    timer = setTimeout(finish, turnCompletionTimeoutMs);
-    return { promise, expect };
+    const pauseTimeout = () => { clearTimeout(timer); timer = null; };
+    const resumeTimeout = () => {
+      if (!completionWaiters.has(waiter)) return;
+      pauseTimeout();
+      timer = setTimeout(finish, turnCompletionTimeoutMs);
+    };
+    resumeTimeout();
+    return { promise, expect, pauseTimeout, resumeTimeout };
   };
   if (signal) {
     const abort = () => close(1000, "aborted");
