@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createCodexAppServerClient } from "../src/codex-app-server-client.mjs";
-import { createCodexBackend } from "../src/codex-turn-execution.mjs";
+import { createCodexBackend, executeCodexTurn } from "../src/codex-turn-execution.mjs";
 import { createLlmSessionRolloutReaders } from "../src/llm-session-rollout-readers.mjs";
 
 const enabled = process.env.RUN_CODEX_QUESTIONS_INTEGRATION === "1";
@@ -21,34 +21,39 @@ async function freePort() {
   return result;
 }
 
-for (const blocking of [false, true]) test(`isolated Codex ${blocking ? "blocking" : "async"} questions retain their correct answer contract`,
-  { skip: !enabled, timeout: 40000 }, async (t) => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), "bitty-questions-provider-"));
-    const codexHome = path.join(root, "codex-home");
-    await fs.mkdir(codexHome, { mode: 0o700 });
-    const modelRequests = [];
-    const provider = createServer(async (request, response) => {
-      if (request.url !== "/v1/responses") { response.writeHead(404).end(); return; }
-      const chunks = [];
-      for await (const chunk of request) chunks.push(chunk);
-      modelRequests.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+async function createQuestionRuntime(t, { blocking, startupConfig } = {}) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bitty-questions-provider-"));
+  const codexHome = path.join(root, "codex-home");
+  await fs.mkdir(codexHome, { mode: 0o700 });
+  const modelRequests = [];
+  const provider = createServer(async (request, response) => {
+    if (request.url !== "/v1/responses") { response.writeHead(404).end(); return; }
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    modelRequests.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
 
-      const item = modelRequests.length % 2 === 1
-        ? { id: `fc_${modelRequests.length}`, type: "function_call", call_id: `call_${modelRequests.length}`,
-          name: blocking ? "request_user_input" : "request_user_input_async", arguments: JSON.stringify({ questions: blocking
-            ? [{ id: "choice", header: "Choice", question: "Which?", options: [{ label: "A", description: "First" }, { label: "B", description: "Second" }] }]
-            : [{ title: "Which?", options: ["A", "B"] }] }) }
-        : { id: `msg_${modelRequests.length}`, type: "message", role: "assistant", status: "completed",
-          content: [{ type: "output_text", text: "MOCK_REPLY" }] };
-      const completed = { id: `response_${modelRequests.length}`, object: "response", created_at: Math.floor(Date.now() / 1000),
-        model: "gpt-6-luna", status: "completed", output: [item], usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } };
-      response.writeHead(200, { "content-type": "text/event-stream" });
-      response.write(`data: ${JSON.stringify({ type: "response.output_item.done", output_index: 0, item })}\n\n`);
-      response.write(`data: ${JSON.stringify({ type: "response.completed", response: completed })}\n\n`);
-      response.end();
-    });
-    await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
-    t.after(() => { provider.closeAllConnections(); return new Promise((resolve) => provider.close(resolve)); });
+    const item = modelRequests.length % 2 === 1
+      ? { id: `fc_${modelRequests.length}`, type: "function_call", call_id: `call_${modelRequests.length}`,
+        name: blocking ? "request_user_input" : "request_user_input_async", arguments: JSON.stringify({ questions: blocking
+          ? [{ id: "choice", header: "Choice", question: "Which?", options: [{ label: "A", description: "First" }, { label: "B", description: "Second" }] }]
+          : [{ title: "Which?", options: ["A", "B"] }] }) }
+      : { id: `msg_${modelRequests.length}`, type: "message", role: "assistant", status: "completed",
+        content: [{ type: "output_text", text: "MOCK_REPLY" }] };
+    const completed = { id: `response_${modelRequests.length}`, object: "response", created_at: Math.floor(Date.now() / 1000),
+      model: "gpt-6-luna", status: "completed", output: [item], usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } };
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write(`data: ${JSON.stringify({ type: "response.output_item.done", output_index: 0, item })}\n\n`);
+    response.write(`data: ${JSON.stringify({ type: "response.completed", response: completed })}\n\n`);
+    response.end();
+  });
+  await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
+  t.after(() => { provider.closeAllConnections(); return new Promise((resolve) => provider.close(resolve)); });
+  const stopServers = [];
+  t.after(async () => {
+    for (const stop of stopServers) await stop();
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const startAppServer = async () => {
     const appPort = await freePort();
     const child = spawn("codex", ["app-server", "--listen", `ws://127.0.0.1:${appPort}`,
       "-c", 'model_provider="bitty_mock"', "-c", 'model="gpt-6-luna"',
@@ -58,18 +63,20 @@ for (const blocking of [false, true]) test(`isolated Codex ${blocking ? "blockin
       "-c", "model_providers.bitty_mock.requires_openai_auth=false",
       "-c", "model_providers.bitty_mock.request_max_retries=0",
       "-c", "model_providers.bitty_mock.stream_max_retries=0",
-      "-c", "analytics.enabled=false", "-c", "feedback.enabled=false"], {
+      "-c", "analytics.enabled=false", "-c", "feedback.enabled=false",
+      ...(startupConfig ? ["-c", startupConfig] : [])], {
       cwd: root,
       env: { PATH: process.env.PATH || "/usr/bin:/bin", HOME: root, CODEX_HOME: codexHome,
         TMPDIR: root, NO_PROXY: "127.0.0.1,localhost", HTTP_PROXY: "http://127.0.0.1:9",
         HTTPS_PROXY: "http://127.0.0.1:9", ALL_PROXY: "http://127.0.0.1:9" },
       stdio: ["ignore", "ignore", "ignore"],
     });
-    t.after(async () => {
+    const stop = async () => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
       child.kill();
       if (child.exitCode === null) await Promise.race([new Promise((resolve) => child.once("exit", resolve)), delay(2000)]);
-      await fs.rm(root, { recursive: true, force: true, maxRetries: 3 });
-    });
+    };
+    stopServers.push(stop);
     let ready = false;
     for (let attempt = 0; attempt < 100 && !ready; attempt++) {
       if (child.exitCode !== null) throw new Error("Isolated Codex exited before listening");
@@ -83,6 +90,15 @@ for (const blocking of [false, true]) test(`isolated Codex ${blocking ? "blockin
     assert.equal(ready, true, "isolated Codex must listen");
     const client = createCodexAppServerClient({ upstreamUrl: `ws://127.0.0.1:${appPort}`, turnCompletionTimeoutMs: 10000 });
     t.after(() => client.close());
+    return { client, stop, url: `ws://127.0.0.1:${appPort}` };
+  };
+  return { root, codexHome, modelRequests, startAppServer };
+}
+
+for (const blocking of [false, true]) test(`isolated Codex ${blocking ? "blocking" : "async"} questions retain their correct answer contract`,
+  { skip: !enabled, timeout: 40000 }, async (t) => {
+    const { root, codexHome, modelRequests, startAppServer } = await createQuestionRuntime(t, { blocking });
+    const { client } = await startAppServer();
     const backend = createCodexBackend({ createClient: () => client, resolveSessionCwd: async () => root });
     t.after(() => backend.close());
     const readers = createLlmSessionRolloutReaders({
@@ -134,4 +150,48 @@ for (const blocking of [false, true]) test(`isolated Codex ${blocking ? "blockin
     assert.equal(modelRequests.length, 4);
     assert.equal(modelRequests[2].input.filter((item) => item.role === "user").at(-1).content[0].text, "Which?: B",
       "a later async answer reaches the model as an ordinary user message");
+  });
+
+for (const configuredStartup of [false, true]) test(`Codex observer loads a persisted thread before its owner with ${configuredStartup ? "configured" : "default"} startup`,
+  { skip: !enabled, timeout: 40000 }, async (t) => {
+    const runLocal = await fs.readFile(new URL("../run-local.sh", import.meta.url), "utf8");
+    const startupConfig = configuredStartup
+      ? runLocal.match(/CODEX_CMD=\(codex app-server .* -c (features\.default_mode_request_user_input=(?:true|false))\)/)?.[1]
+      : undefined;
+    const { root, modelRequests, startAppServer } = await createQuestionRuntime(t, { blocking: true, startupConfig });
+    const initial = await startAppServer();
+    const saved = await executeCodexTurn({ client: initial.client, clientName: "seed", cwd: root,
+      inputText: "Persist this chat", enableUserInput: false });
+    assert.match(modelRequests.at(-1).input.find((item) => item.type === "function_call_output").output,
+      /request_user_input is unavailable in Default mode/, "explicit noninteractive threads remain disabled");
+    initial.client.close();
+    await initial.stop();
+
+    const observer = await startAppServer();
+    await observer.client.openPromise;
+    await observer.client.request("initialize", {
+      clientInfo: { name: "read-only-observer", version: "0.1.0" }, capabilities: { experimentalApi: true },
+    });
+    observer.client.notify("initialized", {});
+    await observer.client.request("thread/resume", { threadId: saved.threadId, excludeTurns: true });
+    // Keep this observer attached: later resumes cannot replace a loaded thread's feature flags.
+    const backend = createCodexBackend({ resolveSessionCwd: async () => root,
+      createClient: () => createCodexAppServerClient({ upstreamUrl: observer.url, turnCompletionTimeoutMs: 10000 }) });
+    t.after(() => backend.close());
+    let questionCount = 0;
+    const result = await backend.startTurn({ runId: "after-restart", cwd: root,
+      sessionRef: { backendId: "codex", nativeSessionId: saved.threadId },
+      policyProfileId: "codex-never", input: { blocks: [{ type: "text", text: "Ask again" }] },
+      resolveSession: () => {}, emit(type, payload) {
+        if (type === "action.requested") {
+          questionCount++;
+          void backend.respondToAction({ runId: "after-restart", requestId: payload.requestId, decision: "result",
+            result: { answers: { choice: { answers: ["B"] } } } });
+        }
+      } });
+    assert.equal(result.outcome, "completed");
+    assert.equal(questionCount, configuredStartup ? 1 : 0);
+    const output = modelRequests.at(-1).input.filter((item) => item.type === "function_call_output").at(-1).output;
+    if (configuredStartup) assert.deepEqual(JSON.parse(output), { answers: { choice: { answers: ["B"] } } });
+    else assert.equal(output, "request_user_input is unavailable in Default mode");
   });

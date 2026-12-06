@@ -897,7 +897,8 @@ if [ "$CLOUDFLARE_TUNNEL_ENABLE" = "1" ]; then
 fi
 
 if [ "$CODEX_ENABLE" = "1" ] && [ "$CODEX_REUSED" != "1" ]; then
-  CODEX_CMD=(codex app-server --listen "$CODEX_APP_SERVER_LISTEN")
+  # Read-only resumes can load a thread before its turn owner; feature flags are fixed at first load.
+  CODEX_CMD=(codex app-server --listen "$CODEX_APP_SERVER_LISTEN" -c features.default_mode_request_user_input=true)
   if [ -n "$CODEX_APP_SERVER_WS_AUTH" ]; then
     CODEX_CMD+=(--ws-auth "$CODEX_APP_SERVER_WS_AUTH")
   fi
