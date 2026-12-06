@@ -280,6 +280,7 @@ export function BrowserControlCard({ request, initiallyOpened = false }: { reque
     return Gesture.Simultaneous(pan, tap, longPress);
   }, [ready, request.requestId]);
   if (!controller) return null;
+  const viewing = opened && ["pending", "starting", "active"].includes(request.status);
   const text = { color: theme.colors.textPrimary };
   const button = (label: string, onPress: () => void, disabled = false, icon?: ComponentProps<typeof MaterialCommunityIcons>["name"]) => <TouchableOpacity key={label} accessibilityRole="button" accessibilityLabel={label}
     accessibilityState={{ disabled }} disabled={disabled} onPress={onPress} style={[styles.button, icon && styles.iconButton, disabled && { opacity: 0.4 }]}>
@@ -316,16 +317,19 @@ export function BrowserControlCard({ request, initiallyOpened = false }: { reque
           clear(); controller.failDisplay(request.requestId, "render_failed");
         }} /> : <Text style={text}>{request.status === "active" ? "画面を読み込み中…" : "Macに接続中…"}</Text>}
       {request.viewState && request.viewState !== "retry" && <View testID="browser-control-loading" pointerEvents="none" style={styles.loading}>
-        <ActivityIndicator size="small" color={theme.colors.controlAccent} /><Text style={[text, { fontSize: 12 }]}>{request.viewState === "reconnecting" ? "再接続中…" : "読み込み中…"}</Text>
+        <ActivityIndicator testID="browser-control-spinner" size="small" color={theme.colors.controlAccent} /><Text style={[text, { fontSize: 12 }]}>{request.viewState === "reconnecting" ? "再接続中…" : "読み込み中…"}</Text>
       </View>}
       {request.viewState === "retry" && <View style={styles.loading}>{button("再接続", () => { void controller.command(request.requestId, "start"); }, false, "refresh")}</View>}
       {ready && <View testID="browser-control-cursor" pointerEvents="none" accessible={false}
         style={{ position: "absolute", left: imageLeft + cursor.x * fittedWidth * zoom.scale, top: imageTop + cursor.y * fittedHeight * zoom.scale }}>
         <Svg width={20} height={26} viewBox="0 0 20 26"><Path d="M1 1 L1 20 L6 16 L10 24 L14 22 L10 14 L17 14 Z" fill="white" stroke="black" strokeWidth={1.5} strokeLinejoin="round" /></Svg>
       </View>}
+      {(request.inputNotApplied || request.inputStatusUnknown) && <View testID="browser-control-notice" pointerEvents="none"
+        style={[styles.loading, { top: "auto", bottom: 8, left: 8, flexDirection: "column", alignItems: "stretch" }]}>
+        {request.inputNotApplied && <Text style={text}>画面が変わったため文字・キーを送信しませんでした。画面を確認して再入力してください。</Text>}
+        {request.inputStatusUnknown && <Text style={text}>直前の操作が反映されたか確認してください。</Text>}
+      </View>}
     </View></GestureDetector>
-    {request.inputNotApplied && <Text style={text}>画面が変わったため文字・キーを送信しませんでした。画面を確認して再入力してください。</Text>}
-    {ready && NativeKeyboard && !focus?.editable && <Text style={text}>文字入力には、Mac上の入力欄を選んでください。</Text>}
     <View testID="browser-control-actions" style={styles.actions}>
       {button(desktopKeyboardOpen ? "文字入力を閉じる" : "文字入力", () => {
         if (desktopKeyboardOpen) closeDesktopKeyboard(); else { keyboardGeneration.current++; setDesktopKeyboardOpen(true); }
@@ -349,14 +353,14 @@ export function BrowserControlCard({ request, initiallyOpened = false }: { reque
   return <View testID={`browser-control-${request.requestId}`} style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.borderStrong }]}>
     <Text style={[styles.title, text]}>Macを操作 · {formatMessageTimestampLabel(request.createdAt)}</Text>
     <Text style={text}>Mac全体（メイン画面）</Text><Text style={text}>{request.label}</Text>
-    {request.inputStatusUnknown && !request.viewState && <Text style={text}>直前の操作が反映されたか確認してください。</Text>}
+    {request.inputStatusUnknown && !viewing && !request.viewState && <Text style={text}>直前の操作が反映されたか確認してください。</Text>}
     {request.status === "pending" && !opened && <>
       <Text style={text}>画面と入力はAIへの回答・会話履歴に送信しません。</Text>
       <Text style={text}>メイン画面を表示し、Mac全体を操作します。パネルを開いている間だけ接続します。</Text>
       <View style={styles.actions}>{button("キャンセル", () => { void controller.command(request.requestId, "cancel"); })}
         {button("Macを開く", () => { setOpened(true); })}</View>
     </>}
-    {opened && ["pending", "starting", "active"].includes(request.status) && (fullscreen
+    {viewing && (fullscreen
       ? <AppModal visible presentationStyle="fullScreen" animationType="none" onRequestClose={() => switchFullscreen(false)} testID="browser-control-fullscreen">
           <GestureHandlerRootView style={styles.fullscreenRoot}>
             <SafeAreaView style={[styles.fullscreenRoot, { backgroundColor: theme.colors.surface }]} accessibilityViewIsModal>
@@ -367,7 +371,7 @@ export function BrowserControlCard({ request, initiallyOpened = false }: { reque
             </SafeAreaView>
           </GestureHandlerRootView>
         </AppModal> : body)}
-    {request.status !== "pending" && request.status !== "active" && <Text style={text}>{request.failureCode
+    {!viewing && request.status !== "pending" && request.status !== "active" && <Text style={text}>{request.failureCode
       ? desktopFailureText[request.failureCode] : statusText[request.status]}</Text>}
   </View>;
 }
