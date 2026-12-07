@@ -14,6 +14,7 @@ type FileViewerHeaderAction = {
   disabled?: boolean;
   primary?: boolean;
   testID?: string;
+  checked?: boolean;
 };
 
 type FileViewerHeaderProps = {
@@ -117,13 +118,14 @@ export function FileViewerHeader({
             key={action.label}
             style={[
               styles.button,
+              action.checked !== undefined ? styles.toggle : null,
               (disabled || action.disabled) ? styles.disabled : null,
             ]}
             onPress={action.onPress}
             disabled={disabled || action.disabled}
-            accessibilityRole="button"
+            accessibilityRole={action.checked === undefined ? "button" : "switch"}
             accessibilityLabel={action.label}
-            accessibilityState={{ disabled: disabled || Boolean(action.disabled) }}
+            accessibilityState={{ disabled: disabled || Boolean(action.disabled), checked: action.checked }}
             testID={action.testID}
           >
             <Ionicons
@@ -205,6 +207,12 @@ function createHeaderStyles(theme: VisualTheme) {
       justifyContent: "center",
     },
     disabled: { opacity: 0.5 },
+    toggle: {
+      borderRadius: 22,
+      backgroundColor: theme.colors.surfaceMuted,
+      borderWidth: theme.borders.thin,
+      borderColor: theme.colors.borderSubtle,
+    },
   });
 }
 

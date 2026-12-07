@@ -1,10 +1,28 @@
-import { fireEvent, render, waitFor } from "@testing-library/react-native";
-import { Alert, Platform } from "react-native";
+import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
+import { Alert, Appearance, Platform } from "react-native";
 
 import { createRunnerFileTarget } from "../utils/runnerFileContextMenu";
 import { WorkspaceTextFileEditor } from "./WorkspaceTextFileEditor";
+import { VisualThemeProvider } from "../theme/VisualThemeContext";
+import { TEXT_FILE_COLOR_SCHEME_FIELD } from "../utils/persistedSettingsFile";
+
+const mockReadPersistedSettingsField = jest.fn();
+const mockMutatePersistedSettings = jest.fn();
+let mockSettings: Record<string, unknown> = {};
+
+jest.mock("../utils/persistedSettingsFile", () => ({
+  ...jest.requireActual("../utils/persistedSettingsFile"),
+  readPersistedSettingsField: (...args: unknown[]) => mockReadPersistedSettingsField(...args),
+  mutatePersistedSettings: (...args: unknown[]) => mockMutatePersistedSettings(...args),
+}));
 
 const mockFetchRunnerTextFileContent = jest.fn();
+async function editLoadedMarkdown(view: Awaited<ReturnType<typeof render>>) {
+  await waitFor(() => expect(view.getByTestId("markdown-preview")).toBeTruthy());
+  expect(view.queryByTestId("workspace-text-file-editor-input")).toBeNull();
+  await fireEvent.press(view.getByLabelText("編集モードに戻る"));
+}
+
 const platformOSDescriptor = Object.getOwnPropertyDescriptor(Platform, "OS");
 
 jest.mock("@expo/vector-icons", () => {
@@ -20,15 +38,21 @@ jest.mock("../utils/runnerFileContent", () => ({
 jest.mock("./MarkdownText", () => {
   const React = require("react");
   const { Text } = require("react-native");
+  const { useVisualTheme } = require("../theme/VisualThemeContext");
   return {
     MarkdownText: ({ content }: { content: string }) => (
-      React.createElement(Text, { testID: "markdown-preview" }, content)
+      React.createElement(Text, { testID: "markdown-preview", accessibilityLabel: useVisualTheme().theme.colorScheme }, content)
     ),
   };
 });
 
 beforeEach(() => {
   mockFetchRunnerTextFileContent.mockReset();
+  mockSettings = {};
+  mockReadPersistedSettingsField.mockReset().mockImplementation(async (field: string) => mockSettings[field]);
+  mockMutatePersistedSettings.mockReset().mockImplementation(async (mutate: (current: Record<string, unknown>) => Record<string, unknown>) => {
+    mockSettings = mutate(mockSettings);
+  });
 });
 
 afterEach(() => {
@@ -61,6 +85,7 @@ test("saves with the version returned when the file was opened", async () => {
     />
   );
 
+  await editLoadedMarkdown(view);
   const editor = view.getByTestId("workspace-text-file-editor-input");
   await waitFor(() => expect(editor.props.value).toBe("before"));
   await fireEvent.changeText(editor, "after");
@@ -103,9 +128,8 @@ test("starts a fresh macOS draft after loading a different target", async () => 
     />
   );
 
-  await waitFor(() => expect(
-    view.getByTestId("workspace-text-file-editor-input").props.value
-  ).toBe("first content"));
+  await editLoadedMarkdown(view);
+  expect(view.getByTestId("workspace-text-file-editor-input").props.value).toBe("first content");
   await fireEvent.changeText(
     view.getByTestId("workspace-text-file-editor-input"),
     "edited first content"
@@ -118,9 +142,8 @@ test("starts a fresh macOS draft after loading a different target", async () => 
     />
   );
 
-  await waitFor(() => expect(
-    view.getByTestId("workspace-text-file-editor-input").props.value
-  ).toBe("second content"));
+  await editLoadedMarkdown(view);
+  expect(view.getByTestId("workspace-text-file-editor-input").props.value).toBe("second content");
 });
 
 test("treats the current macOS draft as unsaved when closing", async () => {
@@ -144,9 +167,8 @@ test("treats the current macOS draft as unsaved when closing", async () => {
     />
   );
 
-  await waitFor(() => expect(
-    view.getByTestId("workspace-text-file-editor-input").props.value
-  ).toBe("before"));
+  await editLoadedMarkdown(view);
+  expect(view.getByTestId("workspace-text-file-editor-input").props.value).toBe("before");
   await fireEvent.changeText(view.getByTestId("workspace-text-file-editor-input"), "after");
   await fireEvent.press(view.getByLabelText("ファイルビューアーを閉じる"));
 
@@ -158,7 +180,7 @@ test("treats the current macOS draft as unsaved when closing", async () => {
   expect(onClose).not.toHaveBeenCalled();
 });
 
-test.each(["/external/note.md", String.raw`/external/project /note\copy.md `])("opens Markdown %s in edit mode and previews the current content", async (targetPath) => {
+test.each(["/external/note.md", String.raw`/external/project /note\copy.md `])("opens Markdown %s in preview and preserves edits across mode switches", async (targetPath) => {
   Object.defineProperty(Platform, "OS", { configurable: true, value: "macos" });
   mockFetchRunnerTextFileContent.mockResolvedValue({
     path: targetPath,
@@ -181,6 +203,7 @@ test.each(["/external/note.md", String.raw`/external/project /note\copy.md `])("
     />
   );
 
+  await editLoadedMarkdown(view);
   const editor = view.getByTestId("workspace-text-file-editor-input");
   await waitFor(() => expect(editor.props.value).toBe("# Before"));
   expect(mockFetchRunnerTextFileContent).toHaveBeenCalledWith(expect.objectContaining({
@@ -247,7 +270,8 @@ test("keeps a macOS draft while blocking rename and delete, and exposes file ope
     <WorkspaceTextFileEditor target={target} runnerUrl="http://runner.test" runnerToken="token"
       rootDirectory="/workspace" onClose={onClose} onSave={jest.fn()} />,
   );
-  await waitFor(() => expect(view.getByTestId("workspace-text-file-editor-input").props.value).toBe("before"));
+  await editLoadedMarkdown(view);
+  expect(view.getByTestId("workspace-text-file-editor-input").props.value).toBe("before");
   expect(view.queryByText("docs/note.md")).toBeNull();
   await fireEvent.changeText(view.getByTestId("workspace-text-file-editor-input"), "draft");
   await fireEvent.press(view.getByLabelText("プレビューを表示"));
@@ -265,4 +289,78 @@ test("keeps a macOS draft while blocking rename and delete, and exposes file ope
   expect(onClose).not.toHaveBeenCalled();
   await fireEvent.press(view.getByLabelText("編集モードに戻る"));
   expect(view.getByTestId("workspace-text-file-editor-input").props.value).toBe("draft");
+});
+
+test("reopens the same Markdown file in preview", async () => {
+  mockFetchRunnerTextFileContent.mockResolvedValue({ content: "# Note", version: "v1" });
+  const props = {
+    runnerUrl: "http://runner.test", runnerToken: "token", rootDirectory: "/workspace",
+    onClose: jest.fn(), onSave: jest.fn(),
+  };
+  const target = { path: "note.md", name: "note.md" };
+  const view = await render(<WorkspaceTextFileEditor {...props} target={target} />);
+  await editLoadedMarkdown(view);
+  await view.rerender(<WorkspaceTextFileEditor {...props} target={null} />);
+  await view.rerender(<WorkspaceTextFileEditor {...props} target={target} />);
+  await waitFor(() => expect(view.getByTestId("markdown-preview").props.children).toBe("# Note"));
+  expect(view.queryByTestId("workspace-text-file-editor-input")).toBeNull();
+});
+
+test("persists the viewer color scheme and restores it without changing the app theme or draft", async () => {
+  mockFetchRunnerTextFileContent.mockResolvedValue({ content: "# Note", version: "v1" });
+  const selectAppTheme = jest.fn();
+  const appearance = jest.spyOn(Appearance, "setColorScheme");
+  const editor = (
+    <VisualThemeProvider themeId="cyberpunk" onSelectTheme={selectAppTheme}>
+      <WorkspaceTextFileEditor target={{ path: "note.md", name: "note.md" }} runnerUrl="http://runner.test"
+        runnerToken="token" rootDirectory="/workspace" onClose={jest.fn()} onSave={jest.fn()} />
+    </VisualThemeProvider>
+  );
+  const view = await render(editor);
+  await editLoadedMarkdown(view);
+  await fireEvent.changeText(view.getByTestId("workspace-text-file-editor-input"), "edited");
+  const toggle = view.getByRole("switch", { name: "ダークモード" });
+  expect(toggle.props.accessibilityState.checked).toBe(true);
+  appearance.mockClear();
+  await fireEvent.press(toggle);
+  await waitFor(() => expect(mockSettings[TEXT_FILE_COLOR_SCHEME_FIELD]).toBe("light"));
+  expect(view.getByRole("switch", { name: "ダークモード" }).props.accessibilityState.checked).toBe(false);
+  expect(view.getByTestId("workspace-text-file-editor-input").props.value).toBe("edited");
+  expect(selectAppTheme).not.toHaveBeenCalled();
+  expect(appearance).not.toHaveBeenCalled();
+  await view.unmount();
+  const restored = await render(editor);
+  await waitFor(() => expect(restored.getByTestId("markdown-preview")).toBeTruthy());
+  expect(restored.getByRole("switch", { name: "ダークモード" }).props.accessibilityState.checked).toBe(false);
+  expect(restored.getByTestId("markdown-preview").props.accessibilityLabel).toBe("light");
+  await fireEvent.press(restored.getByRole("switch", { name: "ダークモード" }));
+  await waitFor(() => expect(mockSettings[TEXT_FILE_COLOR_SCHEME_FIELD]).toBe("dark"));
+});
+
+test("waits for the persisted color scheme before opening the viewer", async () => {
+  let resolveRead!: (value: unknown) => void;
+  mockReadPersistedSettingsField.mockImplementation(() => new Promise((resolve) => { resolveRead = resolve; }));
+  mockFetchRunnerTextFileContent.mockResolvedValue({ content: "# Note", version: "v1" });
+  const view = await render(
+    <WorkspaceTextFileEditor target={{ path: "note.md", name: "note.md" }} runnerUrl="http://runner.test"
+      runnerToken="token" rootDirectory="/workspace" onClose={jest.fn()} onSave={jest.fn()} />,
+  );
+  expect(view.queryByTestId("markdown-preview")).toBeNull();
+  await act(async () => { resolveRead("dark"); });
+  await waitFor(() => expect(view.getByTestId("markdown-preview")).toBeTruthy());
+  expect(view.getByRole("switch", { name: "ダークモード" }).props.accessibilityState.checked).toBe(true);
+});
+
+test("reverts the color scheme and reports a failed preference save", async () => {
+  mockFetchRunnerTextFileContent.mockResolvedValue({ content: "# Note", version: "v1" });
+  mockMutatePersistedSettings.mockRejectedValue(new Error("disk unavailable"));
+  const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  const view = await render(
+    <WorkspaceTextFileEditor target={{ path: "note.md", name: "note.md" }} runnerUrl="http://runner.test"
+      runnerToken="token" rootDirectory="/workspace" onClose={jest.fn()} onSave={jest.fn()} />,
+  );
+  await waitFor(() => expect(view.getByTestId("markdown-preview")).toBeTruthy());
+  await fireEvent.press(view.getByRole("switch", { name: "ダークモード" }));
+  await waitFor(() => expect(alert).toHaveBeenCalledWith("表示設定を保存できませんでした", expect.any(String)));
+  expect(view.getByRole("switch", { name: "ダークモード" }).props.accessibilityState.checked).toBe(false);
 });

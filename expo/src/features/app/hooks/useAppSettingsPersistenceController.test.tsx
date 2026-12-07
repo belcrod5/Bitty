@@ -21,7 +21,7 @@ jest.mock("../clipboard", () => ({
 jest.mock("../utils/localRunnerTls", () => ({ configureLocalRunnerTls: jest.fn() }));
 
 jest.mock("../utils/persistedSettingsFile", () => ({
-  PRESERVED_SETTINGS_FIELDS: ["skiaBoardCardTextScale"],
+  ...jest.requireActual("../utils/persistedSettingsFile"),
   mutatePersistedSettings: jest.fn(),
   readPersistedSettings: jest.fn(),
   readPersistedSettingsField: jest.fn(),
@@ -303,12 +303,14 @@ test("autosave preserves externally owned fields instead of rebuilding them", as
   const mutate = mockMutatePersistedSettings.mock.calls[0][0];
   const next = mutate({
     skiaBoardCardTextScale: 1.1,
+    textFileColorScheme: "light",
     skiaBoardState: { cards: [{ sessionId: "session-1", col: 0, row: 0 }] },
     runnerUrl: "stale-url",
   });
 
   // 所有者(Skiaボード等)が直接書いたフィールドは保持し、それ以外はReact stateから再構築。
   expect(next.skiaBoardCardTextScale).toBe(1.1);
+  expect(next.textFileColorScheme).toBe("light");
   // PRESERVED対象から外れた旧ボード保存(skiaBoardState)は自動保存で消える。
   expect(next).not.toHaveProperty("skiaBoardState");
   expect(next.runnerUrl).toBe("http://default-runner");
