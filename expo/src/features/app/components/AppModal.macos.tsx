@@ -20,6 +20,7 @@ import {
 } from "react-native";
 import type { KeyEvent } from "react-native-macos/Libraries/Types/CoreEventTypes";
 import type { AppModalHostProps, AppModalProps } from "./AppModal.contract";
+import { VisualThemeContext } from "../theme/VisualThemeContext";
 
 // React Native macOS 0.81.9の標準Modalは、表示時にFabricのcreateNode周辺で
 // Exception in HostFunctionが発生するため、同じReactツリー内のoverlayで代替する。
@@ -101,6 +102,7 @@ export function AppModal({
   visible = true,
 }: AppModalProps) {
   const host = useContext(ModalHostContext);
+  const visualTheme = useContext(VisualThemeContext);
   const id = useId();
   const { height } = useWindowDimensions();
   const progress = useRef(new Animated.Value(visible ? 1 : 0)).current;
@@ -146,7 +148,9 @@ export function AppModal({
       ]}
       testID={testID}
     >
-      {children}
+      <VisualThemeContext.Provider value={visualTheme}>
+        {children}
+      </VisualThemeContext.Provider>
     </Animated.View>
   ) : null;
 

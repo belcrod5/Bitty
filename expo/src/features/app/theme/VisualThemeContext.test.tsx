@@ -1,7 +1,8 @@
 import { fireEvent, render } from "@testing-library/react-native";
 import { Appearance, Pressable, Text } from "react-native";
 import { AppModal, AppModalHost } from "../components/AppModal.macos";
-import { VisualThemeProvider, useVisualTheme } from "./VisualThemeContext";
+import { VisualThemeContext, VisualThemeProvider, useVisualTheme } from "./VisualThemeContext";
+import { VISUAL_THEMES } from "./visualThemes";
 
 const setColorSchemeSpy = jest
   .spyOn(Appearance, "setColorScheme")
@@ -65,5 +66,25 @@ test("keeps the selected theme in content rehosted by the macOS modal", async ()
   );
 
   expect(screen.getByText("cyberpunk:#f2f7f7")).toBeTruthy();
+  await screen.unmount();
+});
+
+test("preserves a local theme across nested macOS modal rehosting", async () => {
+  const localTheme = { themeId: "standard" as const, theme: VISUAL_THEMES.standard, selectTheme: jest.fn() };
+  const screen = await render(
+    <VisualThemeProvider themeId="cyberpunk" onSelectTheme={jest.fn()}>
+      <AppModalHost>
+        <VisualThemeContext.Provider value={localTheme}>
+          <AppModal visible animationType="none">
+            <AppModal visible animationType="none"><ThemeProbe /></AppModal>
+          </AppModal>
+        </VisualThemeContext.Provider>
+      </AppModalHost>
+    </VisualThemeProvider>,
+  );
+  expect(screen.getByText("standard:#0f172a")).toBeTruthy();
+  expect(setColorSchemeSpy).toHaveBeenLastCalledWith("dark");
+  await fireEvent.press(screen.getByTestId("select-cyberpunk"));
+  expect(localTheme.selectTheme).toHaveBeenCalledWith("cyberpunk");
   await screen.unmount();
 });

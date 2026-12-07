@@ -19,7 +19,7 @@ type VisualThemeContextValue = {
   selectTheme: (themeId: VisualThemeId) => void;
 };
 
-const VisualThemeContext = createContext<VisualThemeContextValue>({
+export const VisualThemeContext = createContext<VisualThemeContextValue>({
   themeId: DEFAULT_VISUAL_THEME_ID,
   theme: VISUAL_THEMES[DEFAULT_VISUAL_THEME_ID],
   selectTheme: () => undefined,
