@@ -39,7 +39,7 @@ jobs:
 
       - name: Test iCloud settings and native calendar boundary
         working-directory: expo
-        run: npx jest --runInBand --silent src/features/app/screens/ICloudCalendarSettingsScreen.test.tsx src/features/calendar/icloudCalendarClient.test.ts src/features/calendar/calendarToolHandler.test.ts src/features/app/utils/runnerSettingsRequest.test.ts
+        run: npx jest --runInBand --silent src/features/app/screens/ICloudCalendarSettingsScreen.test.tsx src/features/calendar/icloudCalendarClient.test.ts src/features/calendar/calendarService.test.ts src/features/calendar/calendarToolHandler.test.ts src/features/app/utils/runnerSettingsRequest.test.ts
 
       - name: Test private browser control UI and ownership
         working-directory: expo

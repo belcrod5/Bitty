@@ -199,7 +199,7 @@ export function createICloudCalendarClient({ account, password, fetchImpl = fetc
     return resources(await request(calendar.url, "REPORT", `<c:calendar-multiget xmlns:d="${DAV}" xmlns:c="${CAL}"><d:prop><d:getetag/><c:calendar-data/></d:prop>${hrefs}</c:calendar-multiget>`, 1, signal), calendar);
   };
   const query = async (calendar, range, signal) => resources(await request(calendar.url, "REPORT", `<c:calendar-query xmlns:d="${DAV}" xmlns:c="${CAL}"><d:prop><c:calendar-data><c:expand start="${timestamp(range.start)}" end="${timestamp(range.end)}"/></c:calendar-data></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range start="${timestamp(range.start)}" end="${timestamp(range.end)}"/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>`, 1, signal), calendar);
-  const summaries = (expanded, raw, calendar) => {
+  const summaries = (expanded, raw, calendar, details = false) => {
     const original = raw.document.getAllSubcomponents("vevent");
     const values = [];
     for (const component of expanded.document.getAllSubcomponents("vevent")) {
@@ -217,14 +217,30 @@ export function createICloudCalendarClient({ account, password, fetchImpl = fetc
       const recurring = Boolean(recurrence || source.hasProperty("rrule") || source.hasProperty("rdate"));
       const start = eventTime(event.startDate, component, calendar), end = eventTime(event.endDate, component, calendar);
       const modified = source.getFirstPropertyValue("last-modified");
+      const detail = details ? {
+        location: String(component.getFirstPropertyValue("location") || "") || null,
+        notes: String(component.getFirstPropertyValue("description") || "") || null,
+        alarms: source.getAllSubcomponents("valarm").map((alarm) => {
+          const trigger = alarm.getFirstProperty("trigger"), value = trigger?.getFirstValue();
+          const minutes = value instanceof ICAL.Duration ? -value.toSeconds() / 60 : NaN;
+          if (alarm.getFirstPropertyValue("action") === "DISPLAY"
+            && String(trigger?.getParameter("related") || "START").toUpperCase() === "START"
+            && Number.isInteger(minutes) && minutes >= 0
+            && alarm.getAllProperties("action").length === 1 && alarm.getAllProperties("trigger").length === 1
+            && alarm.getAllSubcomponents().length === 0
+            && alarm.getAllProperties().every(({ name }) => ["action", "description", "trigger"].includes(name))) {
+            return { minutesBefore: minutes === 0 ? 0 : minutes };
+          }
+          return { source: "ical", raw: alarm.toString() };
+        }),
+      } : {};
       values.push({ id: id("event", { calendar: calendar.url, resource: raw.url, uid: event.uid }),
         instanceStart: recurring ? start : null, calendarId: calendar.id, calendarTitle: calendar.title,
-        title: String(component.getFirstPropertyValue("summary") || "").slice(0, 500), start, end,
+        title: details ? String(component.getFirstPropertyValue("summary") || "") : String(component.getFirstPropertyValue("summary") || "").slice(0, 500), start, end,
         allDay: event.startDate.isDate, timeZone: event.startDate.isDate ? null : source.getFirstProperty("dtstart")?.getParameter("tzid") || (source.getFirstPropertyValue("dtstart")?.zone.tzid === "UTC" ? "UTC" : calendar.timeZone || null),
         recurring, detached: Boolean(exception), allowsModifications: calendar.allowsModifications,
         lastModifiedAt: modified ? eventTime(modified, source, calendar) : null,
-        location: String(component.getFirstPropertyValue("location") || "").slice(0, 1000) || null,
-        notes: String(component.getFirstPropertyValue("description") || "").slice(0, 8000) || null });
+        ...detail });
     }
     return values;
   };
@@ -344,8 +360,7 @@ export function createICloudCalendarClient({ account, password, fetchImpl = fetc
         for (const item of expanded) {
           const original = raw.find((value) => value.url === item.url);
           if (!original) throw iCloudError("icloud_response_invalid", 502);
-          for (const detail of summaries(item, original, calendar)) {
-            const { location, notes, ...summary } = detail;
+          for (const summary of summaries(item, original, calendar)) {
             if (!summary.allDay && (new Date(summary.start) >= range.end || (summary.start === summary.end
               ? new Date(summary.end) < range.start : new Date(summary.end) <= range.start))) continue;
             events.push({ summary, instant: sortInstant(summary.start, calendar) });
@@ -409,7 +424,7 @@ export function createICloudCalendarClient({ account, password, fetchImpl = fetc
         expanded = (await query(calendar, range, operation)).find((value) => value.url === resource);
         if (!expanded) throw iCloudError("event_not_found");
       }
-      const event = summaries(expanded, raw, calendar).find((value) => decodeId(value.id, "event").uid === identity.uid
+      const event = summaries(expanded, raw, calendar, true).find((value) => decodeId(value.id, "event").uid === identity.uid
         && (!recurring || (+new Date(value.start) === +new Date(input.instanceStart)))
         && (input.detached === undefined || value.detached === input.detached));
       if (!event) throw iCloudError("event_not_found");

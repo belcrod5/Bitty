@@ -66,15 +66,16 @@ function offsetMinutes(instant: Date, timeZone: string) {
 function parseTimedDate(value: unknown, timeZone?: unknown) {
   const text = String(value || "");
   const zone = String(timeZone || "").trim();
-  if (!/(Z|[+-]\d{2}:\d{2})$/.test(text) || !zone) return null;
-  const date = dateOf(text);
+  if ((!(value instanceof Date) && !/(Z|[+-]\d{2}:\d{2})$/.test(text)) || !zone) return null;
+  const date = dateOf(value instanceof Date ? value : text);
   if (!date) return null;
   try {
     const supplied = text.endsWith("Z") ? 0 : (() => {
       const match = /([+-])(\d{2}):(\d{2})$/.exec(text);
       return match ? (match[1] === "+" ? 1 : -1) * (Number(match[2]) * 60 + Number(match[3])) : Number.NaN;
     })();
-    return supplied === offsetMinutes(date, zone) ? date : null;
+    const offset = offsetMinutes(date, zone);
+    return value instanceof Date || supplied === offset ? date : null;
   } catch {
     return null;
   }
@@ -252,8 +253,16 @@ export async function getEvent(input: unknown): Promise<CalendarToolResult<Calen
     if (!summary) return calendarError("event_not_found");
     const detail: CalendarEventDetail = {
       ...summary,
-      location: found.event.location == null ? null : truncate(found.event.location, 1000),
-      notes: found.event.notes == null ? null : truncate(found.event.notes, 8000),
+      title: found.event.title,
+      location: found.event.location ?? null,
+      notes: found.event.notes ?? null,
+      alarms: (found.event.alarms ?? []).map((alarm) => {
+        if (Number.isInteger(alarm.relativeOffset) && alarm.relativeOffset! <= 0
+          && Object.keys(alarm).every((key) => key === "relativeOffset")) {
+          return { minutesBefore: -alarm.relativeOffset! || 0 };
+        }
+        return { source: "device" as const, raw: JSON.stringify(alarm) };
+      }),
     };
     return { ok: true, data: { event: detail } };
   } catch {
@@ -277,11 +286,12 @@ function parseCreateInput(input: unknown): CalendarCreateInput | null {
   return { calendarId, title, start, end, allDay: value.allDay, timeZone, location: value.location as string | undefined, notes: value.notes as string | undefined, alarms };
 }
 
-function eventFields(input: CalendarCreateInput) {
+function eventFields(input: Omit<CalendarCreateInput, "start" | "end"> & { start: string | Date | null; end: string | Date | null }) {
   const alarms = parseAlarmInput(input.alarms);
   if (!alarms) return null;
   if (input.allDay) {
-    if (input.timeZone !== undefined || !localDate(input.start) || !localDate(input.end) || input.end <= input.start) return null;
+    if (input.timeZone !== undefined || typeof input.start !== "string" || typeof input.end !== "string"
+      || !localDate(input.start) || !localDate(input.end) || input.end <= input.start) return null;
     return { startDate: localDate(input.start)!, endDate: localDate(input.end)!, allDay: true, alarms };
   }
   const start = parseTimedDate(input.start, input.timeZone);
@@ -383,22 +393,25 @@ export async function updateEvent(input: unknown): Promise<CalendarToolResult<Ca
     if (expected !== actual) return calendarError("event_changed");
     const nextAllDay = changes.allDay ?? found.event.allDay;
     if (changes.allDay !== undefined && (changes.start === undefined || changes.end === undefined)) return calendarError("invalid_arguments");
-    const merged: CalendarCreateInput = {
+    const merged = {
       calendarId: changes.calendarId ?? found.event.calendarId,
       title: changes.title ?? found.event.title,
-      start: changes.start ?? eventDateValue(found.event, "startDate"),
-      end: changes.end ?? eventDateValue(found.event, "endDate"),
+      start: changes.start ?? (nextAllDay ? eventDateValue(found.event, "startDate") : dateOf(found.event.startDate)),
+      end: changes.end ?? (nextAllDay ? eventDateValue(found.event, "endDate") : dateOf(found.event.endDate)),
       allDay: nextAllDay,
       timeZone: changes.timeZone ?? (nextAllDay ? undefined : found.event.timeZone),
       location: changes.location === undefined ? found.event.location ?? undefined : changes.location ?? undefined,
       notes: changes.notes === undefined ? found.event.notes ?? undefined : changes.notes ?? undefined,
-      alarms: changes.alarms === undefined ? found.event.alarms.map((alarm) => ({ minutesBefore: Math.max(0, -Number(alarm.relativeOffset || 0)) })) : changes.alarms,
+      alarms: changes.alarms,
     };
     const fields = eventFields(merged);
     if (!fields) return calendarError("invalid_arguments");
     const target = await writeCalendar(merged.calendarId);
     if ("error" in target) return target.error ?? calendarError("calendar_api_failed");
-    const updatedId = await Calendar.updateEventAsync(eventId, { ...fields, calendarId: target.calendar.id, title: merged.title, location: merged.location ?? undefined, notes: merged.notes ?? undefined });
+    const { alarms, ...dates } = fields;
+    const updatedId = await Calendar.updateEventAsync(eventId, { ...dates,
+      ...(changes.alarms === undefined ? {} : { alarms }),
+      calendarId: target.calendar.id, title: merged.title, location: merged.location ?? undefined, notes: merged.notes ?? undefined });
     const updated = await Calendar.getEventAsync(updatedId).catch(() => null);
     return { ok: true, data: { eventId: updatedId, lastModifiedAt: updated ? lastModifiedAt(updated) : null } };
   } catch {

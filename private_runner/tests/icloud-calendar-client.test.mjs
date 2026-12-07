@@ -42,18 +42,20 @@ test("namespace-correct discovery and folded/escaped event details use the commo
   assert.equal(result.events[0].timeZone, "UTC");
   assert.equal(result.events[0].lastModifiedAt, "2026-11-01T00:00:00.000Z");
   assert.ok(!("notes" in result.events[0]));
+  assert.ok(!("alarms" in result.events[0]));
   f.responses.push(document(data(calendarUrl + "one.ics", item)));
   const detail = await f.client.getEvent({ eventId: result.events[0].id });
   assert.equal(detail.event.notes, "Line one\nLine two; fine");
   assert.equal(detail.event.location, "Room, A");
+  assert.deepEqual(detail.event.alarms, []);
   assert.deepEqual(f.requests.map((request) => request.method), ["PROPFIND", "PROPFIND", "PROPFIND", "REPORT", "REPORT", "REPORT"]);
   assert.ok(f.requests.every((request) => request.redirect === "manual"));
 });
 
 test("server-expanded recurrence retains original timezone and distinguishes real detached overrides", async () => {
   const f = fixture();
-  const master = event("repeat", ";TZID=Asia/Tokyo:20200101T090000", ";TZID=Asia/Tokyo:20200101T100000", "RRULE:FREQ=DAILY\r\nEXDATE;TZID=Asia/Tokyo:20261117T090000\r\nSUMMARY:Daily\r\n");
-  const exception = event("repeat", ";TZID=Asia/Tokyo:20261116T110000", ";TZID=Asia/Tokyo:20261116T120000", "RECURRENCE-ID;TZID=Asia/Tokyo:20261116T090000\r\nSUMMARY:Moved\r\n");
+  const master = event("repeat", ";TZID=Asia/Tokyo:20200101T090000", ";TZID=Asia/Tokyo:20200101T100000", "RRULE:FREQ=DAILY\r\nEXDATE;TZID=Asia/Tokyo:20261117T090000\r\nSUMMARY:Daily\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-P1D\r\nEND:VALARM\r\n");
+  const exception = event("repeat", ";TZID=Asia/Tokyo:20261116T110000", ";TZID=Asia/Tokyo:20261116T120000", "RECURRENCE-ID;TZID=Asia/Tokyo:20261116T090000\r\nSUMMARY:Moved\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT2H\r\nEND:VALARM\r\n");
   const raw = ics(master, exception);
   const expanded = ics(event("repeat", ":20261115T000000Z", ":20261115T010000Z", "RECURRENCE-ID:20261115T000000Z\r\nSUMMARY:Daily\r\n"),
     event("repeat", ":20261116T020000Z", ":20261116T030000Z", "RECURRENCE-ID:20261116T000000Z\r\nSUMMARY:Moved\r\n"));
@@ -68,10 +70,14 @@ test("server-expanded recurrence retains original timezone and distinguishes rea
   f.responses.push(document(data(calendarUrl + "repeat.ics", raw)), document(data(calendarUrl + "repeat.ics", expanded)));
   const detail = await f.client.getEvent({ eventId: result.events[1].id, instanceStart: "2026-11-16T11:00:00+09:00", detached: true });
   assert.equal(detail.event.title, "Moved");
+  assert.deepEqual(detail.event.alarms, [{ minutesBefore: 120 }]);
   assert.ok(f.requests[5].body.includes("<c:calendar-multiget"));
   assert.ok(!f.requests[5].body.includes("<c:expand"));
   assert.ok(f.requests[6].body.includes("<c:calendar-query"));
   assert.ok(f.requests[6].body.includes("<c:expand"));
+  f.responses.push(document(data(calendarUrl + "repeat.ics", raw)), document(data(calendarUrl + "repeat.ics", expanded)));
+  const regular = await f.client.getEvent({ eventId: result.events[0].id, instanceStart: result.events[0].start, detached: false });
+  assert.deepEqual(regular.event.alarms, [{ minutesBefore: 1440 }]);
   f.responses.push(document(data(calendarUrl + "repeat.ics", raw)));
   await assert.rejects(f.client.getEvent({ eventId: result.events[1].id }), { code: "invalid_arguments" });
 });
@@ -219,17 +225,29 @@ test("create, get and update round trip UTC instants, text, alarms and untouched
     return new Response(null, { status: 200 });
   };
   f.responses.push(put);
-  const created = await f.client.createEvent({ ...createInput, notes: "Line one\nLine two; fine", alarms: [{ minutesBefore: 15 }] }, undefined, "a".repeat(64));
+  const text = { title: "Long title ".repeat(100), location: "Long location ".repeat(100), notes: "Line one\nLine two; fine ".repeat(500) };
+  const alarms = [{ minutesBefore: 1440 }, { minutesBefore: 120 }];
+  const created = await f.client.createEvent({ ...createInput, ...text, alarms }, undefined, "a".repeat(64));
   const component = new ICAL.Component(ICAL.parse(stored)).getFirstSubcomponent("vevent");
   assert.equal(component.getFirstPropertyValue("uid"), `bitty-${"a".repeat(64)}`);
-  assert.equal(component.getFirstSubcomponent("valarm").getFirstPropertyValue("trigger").toSeconds(), -900);
+  assert.equal(component.getFirstSubcomponent("valarm").getFirstPropertyValue("trigger").toSeconds(), -86400);
   const resource = f.requests.find((value) => value.method === "PUT").url;
   f.responses.push(document(data(resource, stored)));
   const { event: detail } = await f.client.getEvent({ eventId: created.eventId });
   assert.equal(detail.start, "2026-11-25T00:00:00.000Z");
   assert.equal(detail.timeZone, "UTC");
-  assert.equal(detail.notes, "Line one\nLine two; fine");
+  assert.equal(detail.end, "2026-11-25T01:00:00.000Z");
+  assert.equal(detail.allDay, false);
+  assert.equal(detail.title, text.title.trim());
+  assert.equal(detail.location, text.location);
+  assert.equal(detail.notes, text.notes);
+  assert.deepEqual(detail.alarms, alarms);
   assert.equal(detail.lastModifiedAt, created.lastModifiedAt);
+  f.responses.push(document(data(resource, stored)), document(data(resource, stored)));
+  const summary = await f.client.searchEvents({ start: "2026-11-25T00:00:00Z", end: "2026-11-26T00:00:00Z" });
+  assert.equal(summary.events[0].title.length, 500);
+  assert.equal("notes" in summary.events[0], false);
+  assert.equal("alarms" in summary.events[0], false);
   stored = stored.replace("END:VEVENT", "X-OTHER:keep\r\nEND:VEVENT");
   f.responses.push(document(data(resource, stored)), put);
   const updated = await f.client.updateEvent({ eventId: created.eventId, expectedLastModifiedAt: detail.lastModifiedAt, changes: { title: "Changed", start: "2026-11-25T11:00:00+09:00", end: "2026-11-25T12:00:00+09:00", timeZone: "Asia/Tokyo" } });
@@ -238,9 +256,51 @@ test("create, get and update round trip UTC instants, text, alarms and untouched
   assert.equal(changed.getFirstPropertyValue("dtstart").toString(), "2026-11-25T02:00:00Z");
   assert.equal(changed.getFirstPropertyValue("x-other"), "keep");
   assert.equal(changed.getFirstPropertyValue("description"), detail.notes);
-  assert.equal(changed.getAllSubcomponents("valarm").length, 1);
+  assert.equal(changed.getAllSubcomponents("valarm").length, 2);
   f.responses.push(document(data(resource, stored)), put);
   await f.client.updateEvent({ eventId: created.eventId, expectedLastModifiedAt: updated.lastModifiedAt, changes: { start: "2026-11-25T04:00:00Z", end: "2026-11-25T05:00:00Z" } });
+  f.responses.push(document(data(resource, stored)));
+  assert.deepEqual((await f.client.getEvent({ eventId: created.eventId })).event.alarms, alarms);
+  for (const next of [[{ minutesBefore: 0 }], []]) {
+    const current = new ICAL.Component(ICAL.parse(stored)).getFirstSubcomponent("vevent").getFirstPropertyValue("last-modified").toJSDate().toISOString();
+    f.responses.push(document(data(resource, stored)), put);
+    await f.client.updateEvent({ eventId: created.eventId, expectedLastModifiedAt: current, changes: { alarms: next } });
+    f.responses.push(document(data(resource, stored)));
+    assert.deepEqual((await f.client.getEvent({ eventId: created.eventId })).event.alarms, next);
+  }
+});
+
+test("unusual alarms remain readable without losing absolute, end-related, repeating or action settings", async () => {
+  const f = fixture();
+  const alarms = [
+    "ACTION:DISPLAY\r\nTRIGGER:-PT15M",
+    "ACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:20261124T000000Z",
+    "ACTION:DISPLAY\r\nTRIGGER;RELATED=END:-PT15M",
+    "ACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nREPEAT:2\r\nDURATION:PT5M",
+    "ACTION:EMAIL\r\nTRIGGER:-P1D\r\nATTENDEE:mailto:person@example.invalid\r\nSUMMARY:Email alert",
+    "ACTION:DISPLAY\r\nTRIGGER:PT5M",
+    "ACTION:DISPLAY\r\nTRIGGER:-PT30S",
+    "ACTION:AUDIO\r\nTRIGGER:-PT15M\r\nATTACH:local-sound",
+    "ACTION:NONE\r\nTRIGGER:-PT15M",
+    "ACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nX-DISABLED:TRUE",
+  ].map((value) => `BEGIN:VALARM\r\n${value}\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\n`);
+  const original = writableEvent(alarms.join(""));
+  f.responses.push(document(data(calendarUrl + "one.ics", original)));
+  const detail = (await f.client.getEvent({ eventId: eventId() })).event;
+  assert.deepEqual(detail.alarms[0], { minutesBefore: 15 });
+  const components = new ICAL.Component(ICAL.parse(original)).getFirstSubcomponent("vevent").getAllSubcomponents("valarm");
+  for (let index = 1; index < components.length; index++) {
+    assert.deepEqual(detail.alarms[index], { source: "ical", raw: components[index].toString() });
+  }
+  let stored;
+  f.responses.push(document(data(calendarUrl + "one.ics", original)), (_url, options) => {
+    stored = options.body;
+    f.responses.unshift(document(data(_url, stored)));
+    return new Response(null, { status: 204 });
+  });
+  await f.client.updateEvent({ eventId: eventId(), expectedLastModifiedAt: detail.lastModifiedAt, changes: { notes: "Preserve all alarms" } });
+  f.responses.push(document(data(calendarUrl + "one.ics", stored)));
+  assert.deepEqual((await f.client.getEvent({ eventId: eventId() })).event.alarms, detail.alarms);
 });
 
 test("all-day creation keeps exclusive DATE end and validates dates and timed offsets before any PUT", async () => {
