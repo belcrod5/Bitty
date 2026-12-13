@@ -156,6 +156,7 @@ private final class ControlSession {
 @MainActor
 final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDelegate {
     private var listener: Int32 = -1
+    private var boundSocket = stat()
     private var listenerSource: DispatchSourceRead?
     private var connections: [Int32: LocalConnection] = [:]
     private var owner: LocalConnection?
@@ -165,7 +166,11 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
     private var statusItem: NSStatusItem?
     private var focusReader: DesktopFocus?
     private let imageContext = CIContext(options: [.cacheIntermediates: false])
-    private let directory = "/private/tmp/bitty-desktop-\(getuid())"
+    private let directory: String
+
+    init(directory: String = "/private/tmp/bitty-desktop-\(getuid())") {
+        self.directory = directory
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -206,13 +211,48 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
         }
     }
 
+    // Runner reopens the app before every connection. /tmp cleanup can remove
+    // the token while the original listener and authenticated sessions survive.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard listenerSource != nil else { return false }
+        do {
+            try recoverMissingToken()
+        } catch {
+            DesktopDiagnostic.record(.tokenRecovery, error: error)
+        }
+        return false
+    }
+
+    private func openControlDirectory() throws -> Int32 {
+        let folder = Darwin.open(directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard folder >= 0 else { throw ControlFailure.unavailable }
+        var info = stat()
+        guard fstat(folder, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o777 == 0o700 else {
+            Darwin.close(folder)
+            throw ControlFailure.unavailable
+        }
+        return folder
+    }
+
+    private func recoverMissingToken() throws {
+        let folder = try openControlDirectory()
+        defer { Darwin.close(folder) }
+        var info = stat()
+        guard fstatat(folder, "control.sock", &info, AT_SYMLINK_NOFOLLOW) == 0,
+              info.st_dev == boundSocket.st_dev, info.st_ino == boundSocket.st_ino,
+              info.st_mode & S_IFMT == S_IFSOCK, info.st_uid == getuid(),
+              info.st_mode & 0o777 == 0o600 else { throw ControlFailure.unavailable }
+        if fstatat(folder, "session-token", &info, AT_SYMLINK_NOFOLLOW) == 0 { return }
+        guard errno == ENOENT else { throw ControlFailure.unavailable }
+        try issueToken(in: folder)
+        DesktopDiagnostic.record(.tokenRecovery)
+    }
+
     private func listen() throws {
         umask(0o077)
         if mkdir(directory, 0o700) != 0 && errno != EEXIST { throw ControlFailure.unavailable }
-        var directoryInfo = stat()
-        guard lstat(directory, &directoryInfo) == 0,
-              directoryInfo.st_mode & S_IFMT == S_IFDIR,
-              directoryInfo.st_uid == getuid(), directoryInfo.st_mode & 0o777 == 0o700 else { throw ControlFailure.unavailable }
+        let folder = try openControlDirectory()
+        defer { Darwin.close(folder) }
         let socketPath = directory + "/control.sock"
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
@@ -240,25 +280,31 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
         let bound = withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(listener, $0, addressLength) }
         }
-        guard bound == 0, chmod(socketPath, 0o600) == 0, Darwin.listen(listener, 4) == 0 else { throw ControlFailure.unavailable }
+        guard bound == 0, chmod(socketPath, 0o600) == 0, Darwin.listen(listener, 4) == 0,
+              fstatat(folder, "control.sock", &boundSocket, AT_SYMLINK_NOFOLLOW) == 0 else { throw ControlFailure.unavailable }
         _ = fcntl(listener, F_SETFL, O_NONBLOCK)
-        var random = [UInt8](repeating: 0, count: 32)
-        guard SecRandomCopyBytes(kSecRandomDefault, random.count, &random) == errSecSuccess else { throw ControlFailure.unavailable }
-        let credentialPath = directory + "/session-token"
-        if lstat(credentialPath, &info) == 0 {
-            guard info.st_uid == getuid(), info.st_mode & S_IFMT == S_IFREG else { throw ControlFailure.unavailable }
-            unlink(credentialPath)
+        if fstatat(folder, "session-token", &info, AT_SYMLINK_NOFOLLOW) == 0 {
+            guard info.st_uid == getuid(), info.st_mode & S_IFMT == S_IFREG,
+                  info.st_mode & 0o777 == 0o600, unlinkat(folder, "session-token", 0) == 0 else { throw ControlFailure.unavailable }
         }
-        let credential = Darwin.open(credentialPath, O_WRONLY | O_CREAT | O_EXCL, 0o600)
-        guard credential >= 0 else { throw ControlFailure.unavailable }
-        let nextToken = Data(random).base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
-        let written = nextToken.withCString { Darwin.write(credential, $0, nextToken.utf8.count) }
-        Darwin.close(credential)
-        guard written == nextToken.utf8.count else { throw ControlFailure.unavailable }
-        token = nextToken
+        try issueToken(in: folder)
         listenerSource = DispatchSource.makeReadSource(fileDescriptor: listener, queue: .main)
         listenerSource?.setEventHandler { [weak self] in self?.acceptConnection() }
         listenerSource?.resume()
+    }
+
+    private func issueToken(in folder: Int32) throws {
+        var random = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, random.count, &random) == errSecSuccess else { throw ControlFailure.unavailable }
+        let credential = openat(folder, "session-token", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard credential >= 0 else { throw ControlFailure.unavailable }
+        let nextToken = Data(random).base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        let written = nextToken.withCString { Darwin.write(credential, $0, nextToken.utf8.count) }
+        guard Darwin.close(credential) == 0, written == nextToken.utf8.count else {
+            unlinkat(folder, "session-token", 0)
+            throw ControlFailure.unavailable
+        }
+        token = nextToken
     }
 
     private func acceptConnection() {
@@ -602,9 +648,20 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
 
 #if DESKTOP_CONTROL_PROTOCOL_TESTS
 extension DesktopApp {
-    @MainActor static func checkProtocol() async {
-        let app = DesktopApp()
-        app.token = "TEST_ONLY"
+    @MainActor static func checkProtocol() async throws {
+        let directory = "/private/tmp/bitty-test-\(UUID().uuidString)"
+        let app = DesktopApp(directory: directory)
+        try app.listen()
+        defer {
+            app.listenerSource?.cancel()
+            Darwin.close(app.listener)
+            try? FileManager.default.removeItem(atPath: directory)
+        }
+        let path = directory + "/session-token"
+        let socketPath = directory + "/control.sock"
+        let initialToken = try String(contentsOfFile: path, encoding: .utf8)
+        try app.recoverMissingToken()
+        precondition(initialToken == app.token)
         var peers = [Int32](), connections = [LocalConnection]()
         func connection() -> LocalConnection {
             var pair: [Int32] = [0, 0]
@@ -619,10 +676,10 @@ extension DesktopApp {
             for peer in peers { Darwin.close(peer) }
         }
         var sequence = 0
-        func command(_ method: String, _ connection: LocalConnection, session: String? = nil) async {
+        func command(_ method: String, _ connection: LocalConnection, session: String? = nil, token: String? = nil) async {
             sequence += 1
             var message: [String: Any] = ["id": sequence, "method": method]
-            if method == "authenticate" { message["token"] = "TEST_ONLY" }
+            if method == "authenticate" { message["token"] = token ?? app.token }
             if let session { message["sessionId"] = session }
             await app.command(message, connection)
             connection.writes.sync {}
@@ -630,10 +687,19 @@ extension DesktopApp {
         let first = connection(), second = connection(), session = UUID().uuidString
         await command("authenticate", first)
         precondition(app.owner === first && first.authenticated)
+        precondition(unlink(path) == 0)
+        try app.recoverMissingToken()
+        let renewed = try String(contentsOfFile: path, encoding: .utf8)
+        var info = stat()
+        precondition(renewed != initialToken && renewed.utf8.count == 43)
+        precondition(lstat(path, &info) == 0 && info.st_mode & 0o777 == 0o600)
+        precondition(app.owner === first && first.authenticated && app.session == nil)
         // Aborted authentication/prepare has no start/session yet, but stop must still release its lease.
         await command("stop", first, session: session)
         precondition(app.owner == nil && !first.authenticated && first.sessionID == session)
-        await command("authenticate", second)
+        await command("authenticate", connection(), token: initialToken)
+        precondition(app.owner == nil)
+        await command("authenticate", second, token: renewed)
         precondition(app.owner === second)
         await command("stop", first, session: session)
         precondition(app.owner === second)
@@ -652,12 +718,30 @@ extension DesktopApp {
         Darwin.shutdown(peers.last!, SHUT_RDWR)
         disconnected.send(["type": "test"])
         disconnected.writes.sync {}
-        print("Desktop protocol: 9 checks passed (no app launch, capture or input)")
+        try "tampered".write(toFile: path, atomically: false, encoding: .utf8)
+        try app.recoverMissingToken()
+        let unchanged = try String(contentsOfFile: path, encoding: .utf8)
+        precondition(unchanged == "tampered" && app.token == renewed)
+        precondition(unlink(path) == 0 && symlink("missing", path) == 0)
+        try app.recoverMissingToken()
+        precondition(lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFLNK && app.token == renewed)
+        precondition(unlink(path) == 0)
+        func expectRefusal() {
+            precondition((try? app.recoverMissingToken()) == nil)
+            precondition(lstat(path, &info) != 0 && errno == ENOENT && app.token == renewed)
+        }
+        precondition(chmod(directory, 0o755) == 0)
+        expectRefusal()
+        precondition(chmod(directory, 0o700) == 0 && chmod(socketPath, 0o666) == 0)
+        expectRefusal()
+        precondition(chmod(socketPath, 0o600) == 0 && unlink(socketPath) == 0)
+        expectRefusal()
+        print("Desktop protocol and token recovery passed (no app launch, capture or input)")
     }
 }
 @main
 struct DesktopProtocolTests {
-    @MainActor static func main() async { await DesktopApp.checkProtocol() }
+    @MainActor static func main() async throws { try await DesktopApp.checkProtocol() }
 }
 #else
 @main

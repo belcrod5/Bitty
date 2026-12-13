@@ -6,6 +6,7 @@ struct DesktopDiagnostic {
     enum Stage: String {
         case startupFocus = "startup_focus"
         case startupSocket = "startup_socket"
+        case tokenRecovery = "token_recovery"
         case ready
         case authenticate, start, ack, input, stop, command
         case captureContent = "capture_content"
