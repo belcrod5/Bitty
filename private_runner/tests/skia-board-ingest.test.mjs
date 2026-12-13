@@ -33,8 +33,9 @@ async function withHarness(fn, { sessionsByDirectory = {} } = {}) {
     // 部分失敗スナップショットの注入用(テスト側で書き換えられる)。
     const snapshotMeta = { partial: false, failedBackendIds: [] };
     let nowMs = 1_000_000;
+    const storePath = path.join(dir, "skia_board_state.json");
     const service = createSkiaBoardService({
-      storePath: path.join(dir, "skia_board_state.json"),
+      storePath,
       broadcast: (payload) => events.push(payload),
     });
     const ingest = createSkiaBoardIngest({
@@ -55,6 +56,7 @@ async function withHarness(fn, { sessionsByDirectory = {} } = {}) {
       minSweepIntervalMs: 30_000,
     });
     await fn({
+      storePath,
       service,
       ingest,
       events,
@@ -180,6 +182,24 @@ test("onTurnCompleted ingests only registered directories", async () => {
     assert.deepEqual(listCalls, [["/work"]]);
     assert.equal(snapshot.origin, "ingest");
     assert.deepEqual(snapshot.board.cards.map((card) => card.sessionId), ["session-2"]);
+  }, { sessionsByDirectory });
+});
+
+test("a new workspace still receives its first card after 100 directories were registered", async () => {
+  const previous = Array.from({ length: 100 }, (_, i) => `/work-${i}`);
+  const sessionsByDirectory = { "/work-0": [candidate(1)], "/new": [candidate(2)] };
+  await withHarness(async ({ storePath, service, ingest }) => {
+    await service.syncIngestDirectories({ directories: previous });
+    await ingest.sweep();
+
+    const otherDevice = [...previous.slice(1), "/other", "/new"];
+    await service.syncIngestDirectories({ directories: otherDevice });
+    await ingest.onTurnCompleted({ directory: "/new" });
+
+    const reloaded = createSkiaBoardService({ storePath });
+    const { board } = await reloaded.getBoard();
+    assert.deepEqual(board.cards.map((card) => card.sessionId), ["session-1", "session-2"]);
+    assert.deepEqual(await reloaded.getIngestDirectories(), [...previous, "/other", "/new"]);
   }, { sessionsByDirectory });
 });
 

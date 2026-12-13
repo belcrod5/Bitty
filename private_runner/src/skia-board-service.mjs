@@ -31,7 +31,6 @@ import {
 
 export const SKIA_BOARD_STORE_MAX_BYTES = 4 * 1024 * 1024;
 export const SKIA_BOARD_MAX_OPS_PER_REQUEST = 100;
-export const SKIA_BOARD_MAX_INGEST_DIRECTORIES = 100;
 
 export class SkiaBoardRevisionConflictError extends Error {
   constructor(snapshot) {
@@ -76,12 +75,13 @@ export class SkiaBoardValidationError extends Error {
   }
 }
 
+// 各端末の登録先は後から増える。件数で切り捨てず、HTTPとストアのバイト上限で制限する。
 function normalizeIngestDirectories(rawList) {
-  return Array.from(new Set(
+  return new Set(
     (Array.isArray(rawList) ? rawList : [])
       .map((value) => String(value || "").trim())
       .filter((value) => !!value)
-  )).slice(0, SKIA_BOARD_MAX_INGEST_DIRECTORIES);
+  );
 }
 
 const OP_APPLIERS = {
@@ -203,7 +203,7 @@ export function createSkiaBoardService({
   // 旧バージョンが未正規化のまま保存したエントリも読み込み時に正規化して照合を揃える。
   // 解決できないエントリは元の値のまま保持する(設定を黙って失わせない)。
   async function canonicalizeIngestDirectories(directories) {
-    const canonical = [];
+    const canonical = new Set();
     for (const directory of directories) {
       let resolved = directory;
       try {
@@ -211,9 +211,9 @@ export function createSkiaBoardService({
       } catch {
         resolved = directory;
       }
-      if (!canonical.includes(resolved)) canonical.push(resolved);
+      canonical.add(resolved);
     }
-    return canonical;
+    return [...canonical];
   }
 
   function ensureLoaded() {
@@ -377,28 +377,18 @@ export function createSkiaBoardService({
       if (!Array.isArray(body.directories)) {
         throw new SkiaBoardValidationError("directories must be an array");
       }
-      const canonical = [];
+      const merged = new Set(store.ingestDirectories);
       for (const directory of normalizeIngestDirectories(body.directories)) {
         try {
           const resolved = String(await normalizeDirectory(directory) || "").trim();
-          if (resolved) canonical.push(resolved);
+          if (resolved) merged.add(resolved);
         } catch (error) {
           console.warn(`[skia-board] skipping unresolvable ingest directory: ${directory}`, error);
         }
       }
-      const additions = normalizeIngestDirectories(canonical)
-        .filter((directory) => !store.ingestDirectories.includes(directory));
-      if (additions.length <= 0) {
-        return { ingestDirectories: store.ingestDirectories };
+      if (merged.size > store.ingestDirectories.length) {
+        await commit({ ...store, ingestDirectories: [...merged] }, { notify: false });
       }
-      const merged = [...store.ingestDirectories, ...additions]
-        .slice(0, SKIA_BOARD_MAX_INGEST_DIRECTORIES);
-      if (merged.length < store.ingestDirectories.length + additions.length) {
-        console.warn(
-          `[skia-board] ingest directories exceed ${SKIA_BOARD_MAX_INGEST_DIRECTORIES}; dropping the overflow`
-        );
-      }
-      await commit({ ...store, ingestDirectories: merged }, { notify: false });
       return { ingestDirectories: store.ingestDirectories };
     });
   }
