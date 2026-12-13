@@ -31,6 +31,7 @@ const mockReconcileDirectory = reconcileReadDirectoryNotifications as jest.Mock;
 const mockSetBadge = setUnreadBadgeCount as jest.Mock;
 const mockSyncUnread = syncUnreadSessionCounts as jest.Mock;
 const playUiSfx = jest.fn();
+const refreshStaleDirectorySessions = jest.fn();
 const messageHandlers = new Map<string, (message: RunnerWsMessage) => void>();
 let runnerConnectionState = "ready";
 let runnerSnapshotListener: (() => void) | null = null;
@@ -65,6 +66,7 @@ function renderController({
   const registeredDirectoryPaths = ["/repo"];
   return renderHook(() => useSessionNotificationLifecycleController({
     playUiSfx,
+    refreshStaleDirectorySessions,
     getPopupSessionTarget,
     getRunnerHttpAuth,
     normalizedLlmDirectoryForRequest,
@@ -119,10 +121,13 @@ describe("useSessionNotificationLifecycleController", () => {
     });
     expect(mockSyncUnread).toHaveBeenCalledTimes(1);
 
+    const directoryCounts = [{ directory: "/repo", unreadCount: 1 }];
+    mockSyncUnread.mockResolvedValueOnce({ unreadCount: 1, directoryCounts });
     await act(async () => {
       appStateListener?.("active");
     });
     await waitFor(() => expect(mockSyncUnread).toHaveBeenCalledTimes(2));
+    expect(refreshStaleDirectorySessions).toHaveBeenLastCalledWith(directoryCounts);
   });
 
   it("waits for a connection and synchronizes again after reconnect", async () => {
@@ -148,6 +153,7 @@ describe("useSessionNotificationLifecycleController", () => {
       runnerSnapshotListener?.();
     });
     await waitFor(() => expect(mockSyncUnread).toHaveBeenCalledTimes(2));
+    expect(refreshStaleDirectorySessions).toHaveBeenCalledTimes(2);
   });
 
   it("sounds once from a live completion even when a local callback also reconciles it", async () => {

@@ -11,6 +11,7 @@ import type { RunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketManag
 import type { LlmSessionHistoryBatchGroup, LlmSessionHistoryResult } from "./useLlmSessionExplorer";
 import { IDLE_DIRECTORY_SESSION_SYNC } from "../types/directorySessions";
 import { findDirectoryForSessionTree } from "../utils/sessionHistoryContext";
+import type { UnreadSessionCountSnapshot } from "../utils/sessionUnreadState";
 import { subscribeSessionChildrenChanges } from "../../agent/client";
 
 type FetchSessionHistoryOptions = {
@@ -522,6 +523,25 @@ export function useDirectorySessionTreeController({
     directory: RegisteredDirectoryEntry,
     reason: DirectorySessionSyncReason
   ) => loadFirstPage(directory, "refresh", reason), [loadFirstPage]);
+
+  const refreshStaleDirectorySessions = useCallback((counts: UnreadSessionCountSnapshot["directoryCounts"]) => {
+    const scope = scopeRef.current;
+    const activity = new Map(counts.map(({ directory, latestUpdatedAt }) => [directory, latestUpdatedAt]));
+    for (const target of registeredDirectoriesRef.current) {
+      const refreshIfStale = () => {
+        if (scope !== scopeRef.current || !bootstrapReadyRef.current) return;
+        const tree = directorySessionsByIdRef.current[target.id];
+        if (!tree?.loaded || tree.refreshing) return;
+        const latestMs = Date.parse(activity.get(target.path) || activity.get(tree.entries[0]?.directory) || "");
+        if (!Number.isFinite(latestMs) || tree.entries.some((entry) => Date.parse(entry.updatedAt) >= latestMs)) return;
+        void refreshDirectorySessionTree(target, "session_completed");
+      };
+      // A live completion may already be fetching the same update.
+      const pending = inFlightByKeyRef.current.get(`${target.id}\u0000${target.path}`);
+      if (pending) void pending.then(refreshIfStale);
+      else refreshIfStale();
+    }
+  }, [refreshDirectorySessionTree]);
 
   const loadMoreDirectorySessionTree = useCallback(async (
     directoryId: string,
@@ -1148,6 +1168,7 @@ export function useDirectorySessionTreeController({
     refreshSessionChildTreesAtBoundary,
     prepareDirectorySessionTargetChange,
     reconcileDirectorySessionTree,
+    refreshStaleDirectorySessions,
     refreshDirectorySessionTree,
     refreshRegisteredDirectorySessions,
     toggleDirectoryExpanded,

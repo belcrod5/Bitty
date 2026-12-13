@@ -89,7 +89,7 @@ try {
         Object.assign(variant.counters, { calls: 0, active: 0, maxActive: 0, statMs: 0 });
         const started = performance.now();
         const groups = await variant.index.listCliSessionsForDirectories(cwds, {
-          forceRefresh: true, useRolloutMtime: true, includeSubagents: false,
+          forceRefresh: true, includeSubagents: false,
         });
         const elapsedMs = performance.now() - started;
         measurements.set(`${stage}:${variant.name}`, groups);

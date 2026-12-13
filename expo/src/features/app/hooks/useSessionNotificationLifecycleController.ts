@@ -31,6 +31,7 @@ type RunnerWsSnapshotSource = {
 };
 
 export function useSessionNotificationLifecycleController({
+  refreshStaleDirectorySessions,
   getPopupSessionTarget,
   getRunnerHttpAuth,
   normalizedLlmDirectoryForRequest,
@@ -38,6 +39,7 @@ export function useSessionNotificationLifecycleController({
   runnerWebSocketManager,
   playUiSfx,
 }: {
+  refreshStaleDirectorySessions: (counts: UnreadSessionCountSnapshot["directoryCounts"]) => void;
   playUiSfx: (key: "reply") => void;
   getPopupSessionTarget: () => {
     backendId: string;
@@ -56,7 +58,8 @@ export function useSessionNotificationLifecycleController({
     setDirectoryUnreadCountByPath(Object.fromEntries(
       snapshot.directoryCounts.map((item) => [item.directory, item.unreadCount])
     ));
-  }, []);
+    refreshStaleDirectorySessions(snapshot.directoryCounts);
+  }, [refreshStaleDirectorySessions]);
   const syncUnreadState = useCallback(async () => {
     try {
       const { baseUrl, token } = await getRunnerHttpAuth();

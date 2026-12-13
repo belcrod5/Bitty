@@ -2018,6 +2018,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     loadSessionChildTreesForSessions,
     watchSessionChildTreesForSessions,
     prepareDirectorySessionTargetChange, reconcileDirectorySessionTree,
+    refreshStaleDirectorySessions,
     toggleDirectoryExpanded,
     refreshDirectorySessionTree,
     refreshRegisteredDirectorySessions,
@@ -2065,6 +2066,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     [registeredDirectories]
   );
   const sessionNotificationLifecycle = useSessionNotificationLifecycleController({
+    refreshStaleDirectorySessions,
     getPopupSessionTarget: () => ({
       backendId: String(panelRuntimeEntriesByIdRef.current[drawerSessionPopupPanelId]?.snapshot?.backendId || "codex").trim() || "codex",
       sessionId: parseOptionalSessionId(panelRuntimeEntriesByIdRef.current[drawerSessionPopupPanelId]?.snapshot?.selectedSessionId),

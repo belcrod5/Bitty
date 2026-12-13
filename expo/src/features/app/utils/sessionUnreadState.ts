@@ -3,7 +3,7 @@ let unreadCountSyncSequence = 0;
 export type UnreadSessionCountSnapshot = {
   unreadCount: number;
   voiceUnreadCount?: number;
-  directoryCounts: Array<{ directory: string; unreadCount: number }>;
+  directoryCounts: Array<{ directory: string; unreadCount: number; latestUpdatedAt?: string }>;
 };
 
 export function notificationFailureReason(error: unknown): string {
@@ -64,7 +64,8 @@ export async function fetchUnreadSessionCounts({
       throw new Error("Runnerから正しいディレクトリ別未読件数が返されませんでした");
     }
     seenDirectories.add(directory);
-    return { directory, unreadCount: count };
+    const latestUpdatedAt = String(item.latestUpdatedAt || "").trim();
+    return { directory, unreadCount: count, ...(latestUpdatedAt ? { latestUpdatedAt } : {}) };
   });
   if (directoryCounts.reduce((sum, item) => sum + item.unreadCount, voiceUnreadCount) !== unreadCount) {
     throw new Error("Runnerの未読合計とディレクトリ別件数が一致しません");

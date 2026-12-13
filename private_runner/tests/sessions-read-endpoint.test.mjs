@@ -102,6 +102,7 @@ test("POST /sessions/unread-count returns canonical per-directory counts and the
     assert.deepEqual(result.directoryCounts, [{
       directory: await fs.realpath(projectRoot),
       unreadCount: 104,
+      latestUpdatedAt: "2026-08-10T01:00:00.000Z",
     }]);
     assert.equal(result.unreadCount, 104);
     assert.equal(

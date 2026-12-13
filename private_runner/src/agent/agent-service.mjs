@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolveSessionActivity } from "../llm-session-metadata.mjs";
 
 import {
   AGENT_PROTOCOL_VERSION,
@@ -68,14 +69,6 @@ function sessionKey(sessionRef) {
 
 function errorText(error) {
   return error instanceof Error ? error.message : String(error || "unknown error");
-}
-
-function newerTimestamp(first, second) {
-  const firstMs = Date.parse(String(first || ""));
-  const secondMs = Date.parse(String(second || ""));
-  if (!Number.isFinite(firstMs)) return Number.isFinite(secondMs) ? second : "";
-  if (!Number.isFinite(secondMs)) return first;
-  return secondMs > firstMs ? second : first;
 }
 
 function createEventStream(service, runId, subjectId, actionConsumerId) {
@@ -474,12 +467,7 @@ export function createAgentService({
       sessionStore.getBinding(session?.sessionRef),
       sessionStore.getReadState(session?.sessionRef, cwd),
     ]);
-    const lastReadAt = String(readState?.lastReadAt || "").trim()
-      || newerTimestamp(binding?.lastReadAt, session?.lastReadAt);
-    // binding.updatedAtはターン完了時にrecordActivityが記録した完了時刻。
-    // native側のupdatedAt(rolloutファイルmtime由来)が完了より古い場合でも
-    // 未読判定(updatedAt > lastReadAt)が完了時刻を基準にできるよう新しい方を採用する。
-    const updatedAt = newerTimestamp(binding?.updatedAt, session?.updatedAt);
+    const { updatedAt, lastReadAt } = resolveSessionActivity(session, binding, readState);
     // isActiveはhistory.readのactiveRunと同じ発生源(service管理のrun)を一覧へ流す。
     // Backendがnative観測でisActive: trueを付けた項目(spawnされたsubagent等)は
     // spreadで保持され、どちらかが実行中ならactiveになる。

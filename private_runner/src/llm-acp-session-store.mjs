@@ -1169,6 +1169,7 @@ export function createLlmAcpSessionStore(deps = {}) {
 
   return {
     agentSessionActivityStore: {
+      getBinding: getAgentSessionBinding,
       getReadState: getAgentSessionReadState,
       markDirectoryRead: markAgentDirectoryRead,
       markSessionsRead: markAgentSessionsRead,

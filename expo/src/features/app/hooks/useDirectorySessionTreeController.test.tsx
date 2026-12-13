@@ -666,6 +666,53 @@ test("queues a refresh requested during an active ensure cycle", async () => {
   });
 });
 
+test.each([1, 5])("recovers a missed reply with %i cached sessions without counting unread rows", async (size) => {
+  const read = session("2026-07-29T01:01:00.000Z");
+  const reply = { ...read, updatedAt: "2026-07-29T01:02:00.000Z" };
+  const older = Array.from({ length: size - 1 }, (_, i) => session("", `old-${i}`));
+  // On the full page another session was read while offline, so the total stays unchanged.
+  const entries = [reply, ...older.map((entry, i) => i === 0 ? { ...entry, lastReadAt: reply.updatedAt } : entry)];
+  const fetchSessionHistory = jest.fn(async () => ({
+    latestSessionId: reply.sessionId, nextCursor: "", entries,
+  }));
+  const cached = { ...emptyState, loaded: true, fetchedAtMs: Date.now() };
+  const { result } = await renderHook(() => useTestController({
+    registeredDirectories: [workspaceDirectory, { ...workspaceDirectory, id: "other", path: "/other" }],
+    initialTrees: {
+      workspace: { ...cached, entries: [read, ...older] },
+      other: { ...cached, entries: [reply, ...older], hasMore: true, nextCursor: "more" },
+    },
+    fetchSessionHistory,
+  }));
+  const counts = [
+    { directory: "/workspace", unreadCount: size === 1 ? 1 : older.length, latestUpdatedAt: reply.updatedAt },
+    { directory: "/other", unreadCount: 12, latestUpdatedAt: reply.updatedAt },
+  ];
+  await act(async () => { result.current.controller.refreshStaleDirectorySessions(counts); });
+  expect(result.current.directorySessionsById.workspace.entries).toEqual(entries);
+  await act(async () => { result.current.controller.refreshStaleDirectorySessions(counts); });
+  expect(fetchSessionHistory).toHaveBeenCalledTimes(1);
+});
+
+test.each([true, false])("rechecks activity after a pending list request (already current: %s)", async (current) => {
+  const reply = { ...session(), updatedAt: "2026-07-29T01:02:00.000Z" };
+  const page = { latestSessionId: reply.sessionId, nextCursor: "", entries: [reply] };
+  const pending = deferred<typeof page>();
+  const fetchSessionHistory = jest.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(page);
+  const { result } = await renderHook(() => useTestController({ fetchSessionHistory }));
+
+  await act(async () => {
+    const refresh = result.current.controller.refreshDirectorySessionTree(workspaceDirectory, "session_completed");
+    result.current.controller.refreshStaleDirectorySessions([
+      { directory: "/workspace", unreadCount: 1, latestUpdatedAt: reply.updatedAt },
+    ]);
+    pending.resolve(current ? page : { ...page, entries: [session()] });
+    await refresh;
+  });
+  expect(fetchSessionHistory).toHaveBeenCalledTimes(current ? 1 : 2);
+  expect(result.current.directorySessionsById.workspace.entries).toEqual([reply]);
+});
+
 test("reruns a completed-session refresh after an active directory fetch", async () => {
   const requests: ReturnType<typeof deferred<{
     latestSessionId: string;

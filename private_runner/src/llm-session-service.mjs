@@ -1,14 +1,8 @@
+import { newerTimestamp, resolveSessionActivity } from "./llm-session-metadata.mjs";
+
 const SESSION_SUMMARY_MAX_IDS = 100;
 const SESSION_SUMMARY_READ_WORKERS = 6;
 const UNREAD_COUNT_MAX_DIRECTORIES = 100;
-
-function newerTimestamp(first, second) {
-  const firstMs = Date.parse(String(first || ""));
-  const secondMs = Date.parse(String(second || ""));
-  if (!Number.isFinite(firstMs)) return Number.isFinite(secondMs) ? second : "";
-  if (!Number.isFinite(secondMs)) return first;
-  return secondMs > firstMs ? second : first;
-}
 
 async function mapWithWorkers(items, workerCount, mapper) {
   const results = new Array(items.length);
@@ -126,12 +120,8 @@ export function createLlmSessionService(deps = {}) {
     }
     const acpBySessionId = new Map(sessions.map((item) => [String(item.sessionId), item]));
     if (source === "cli" || source === "all") {
-      // index側updatedAtはrollout先頭session_metaのtimestamp(=セッション開始時刻)で、
-      // resumeしても進まない。一覧はrollout実ファイルのmtimeとの新しい方で並べ、
-      // 最近使ったセッションが開始時刻順で下位に沈む(=欠落に見える)のを防ぐ。
       // includeSubagents=falseはページング前に除外する(後段フィルタだとページサイズが崩れる)。
       sessions.push(...await listCliSessionsForDirectory(directory, {
-        useRolloutMtime: true,
         // Native child notifications can arrive inside the catalog TTL. Start
         // each child query from the current index; keyset continuation pages
         // reuse that refresh instead of rescanning the whole catalog per page.
@@ -203,7 +193,6 @@ export function createLlmSessionService(deps = {}) {
       listAcpSessionsForDirectories(directories),
       listCliSessionsForDirectories(directories, {
         forceRefresh: true,
-        useRolloutMtime: true,
         ...(opts?.includeSubagents === false ? { includeSubagents: false } : {}),
       }),
     ]);
@@ -569,6 +558,14 @@ export function createLlmSessionService(deps = {}) {
       missingSessionIds.push(sessionId);
     }
 
+    await Promise.all(sessions.map(async (session) => {
+      const ref = { backendId, nativeSessionId: session.sessionId };
+      const [binding, readState] = await Promise.all([
+        agentSessionActivityStore.getBinding(ref),
+        agentSessionActivityStore.getReadState(ref, directory),
+      ]);
+      Object.assign(session, resolveSessionActivity(session, binding, readState));
+    }));
     return { directory, sessions, missingSessionIds };
   }
 
@@ -741,10 +738,12 @@ export function createLlmSessionService(deps = {}) {
     const groups = await loadUnreadSessionSnapshot(directories);
     const directoryCounts = groups.map((group) => {
       let unreadCount = 0;
+      let latestUpdatedAt = "";
       for (const session of group.sessionsById.values()) {
+        latestUpdatedAt = newerTimestamp(latestUpdatedAt, session.updatedAt);
         if (isMergedSessionUnread(session)) unreadCount += 1;
       }
-      return { directory: group.directory, unreadCount };
+      return { directory: group.directory, unreadCount, latestUpdatedAt };
     });
     return {
       directories,
