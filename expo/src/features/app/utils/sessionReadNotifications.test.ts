@@ -208,7 +208,7 @@ test("fetches the exact canonical unread count and applies it as an absolute bad
     json: async () => ({
       unreadCount: 4,
       directoryCounts: [
-        { directory: "/canonical/one", unreadCount: 1 },
+        { directory: "/canonical/one", unreadCount: 1, latestUpdatedAt: "2026-07-29T01:02:00.000Z" },
         { directory: "/canonical/two", unreadCount: 3 },
       ],
     }),
@@ -221,7 +221,7 @@ test("fetches the exact canonical unread count and applies it as an absolute bad
   })).resolves.toEqual({
     unreadCount: 4,
     directoryCounts: [
-      { directory: "/canonical/one", unreadCount: 1 },
+      { directory: "/canonical/one", unreadCount: 1, latestUpdatedAt: "2026-07-29T01:02:00.000Z" },
       { directory: "/canonical/two", unreadCount: 3 },
     ],
   });

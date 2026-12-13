@@ -403,12 +403,14 @@ test("index lastReadAt survives a rescan after the rollout file changes", async 
   await fs.utimes(rolloutFile, rolloutUpdatedAt, rolloutUpdatedAt);
   const sessions = await index.listCliSessionsForDirectory(rootReal, {
     forceRefresh: true,
-    useRolloutMtime: true,
   });
   assert.equal(sessions.length, 1);
   assert.equal(sessions[0].lastReadAt, "2026-02-01T00:00:00.000Z");
   assert.equal(sessions[0].createdAt, "2026-01-01T00:00:00.000Z");
   assert.equal(sessions[0].updatedAt, "2026-02-02T00:00:00.000Z");
+  const [summary] = await index.findCliSessionIndexEntriesBySessionIds(["session-1"], { directory: rootReal });
+  assert.equal(summary.updatedAt, sessions[0].updatedAt);
+  assert.equal(summary.lastReadAt, sessions[0].lastReadAt);
 
   await index.upsertCliSessionIndexEntryFromRolloutFile(rolloutFile, {
     sessionId: "session-1",
@@ -528,6 +530,9 @@ test("concurrent forced refresh shares one trailing scan and preserves upsert an
   await index.listCliSessionsForDirectory(rootReal);
   await fs.appendFile(rolloutFile, `${JSON.stringify({ type: "event_msg", payload: {} })}\n`);
 
+  // Keep the native file timestamp earlier than the concurrent activity below.
+  const mtime = new Date("2026-03-01T00:00:00.000Z");
+  await fs.utimes(rolloutFile, mtime, mtime);
   readdirCount = 0;
   blockNextRolloutStat = true;
   const firstRefresh = index.listCliSessionsForDirectory(rootReal, { forceRefresh: true });

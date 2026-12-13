@@ -2,7 +2,7 @@ import path from "node:path";
 import { promises as fs } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { readLlmSessionRolloutLines } from "./llm-session-rollout-file.mjs";
-import { parseLlmSessionRelationship } from "./llm-session-metadata.mjs";
+import { newerTimestamp, parseLlmSessionRelationship } from "./llm-session-metadata.mjs";
 
 const CLI_SESSION_INDEX_VERSION = 4;
 
@@ -66,18 +66,6 @@ export function createLlmCliSessionIndex(deps = {}) {
       isSubagent: entry.isSubagent === true,
       parentSessionId: String(entry.parentSessionId || "").trim(),
     };
-  }
-
-  function pickNewerTimestamp(first, second) {
-    const a = normalizeSessionUpdatedAt(first);
-    const b = normalizeSessionUpdatedAt(second);
-    if (!a) return b || "";
-    if (!b) return a;
-    const aMs = Date.parse(a);
-    const bMs = Date.parse(b);
-    if (!Number.isFinite(aMs)) return b;
-    if (!Number.isFinite(bMs)) return a;
-    return bMs > aMs ? b : a;
   }
 
   function buildCliSessionIndexPayload(
@@ -293,7 +281,7 @@ export function createLlmCliSessionIndex(deps = {}) {
         ...baseEntry,
         createdAt: scannedEntry.createdAt || currentEntry?.createdAt || "",
         updatedAt: currentChangedAfterSnapshot
-          ? pickNewerTimestamp(currentEntry.updatedAt, scannedEntry.updatedAt)
+          ? newerTimestamp(currentEntry.updatedAt, scannedEntry.updatedAt)
           : scannedEntry.updatedAt,
         lastReadAt: currentChangedAfterSnapshot
           ? currentEntry.lastReadAt
@@ -456,6 +444,13 @@ export function createLlmCliSessionIndex(deps = {}) {
     return await identityPromise === lookup.absolute;
   }
 
+  // session_meta retains the start time across resumed turns. Keep raw metadata
+  // for file selection, but use the same activity time for lists and summaries.
+  function sessionActivityTime(entry) {
+    if (!entry.mtimeMs) return entry.updatedAt;
+    return newerTimestamp(entry.updatedAt, new Date(entry.mtimeMs).toISOString());
+  }
+
   async function listCliSessionsForDirectories(requestedDirectories, opts = {}) {
     await refreshCliSessionIndex({ force: opts?.forceRefresh === true });
     const lookups = (Array.isArray(requestedDirectories) ? requestedDirectories : [])
@@ -468,15 +463,12 @@ export function createLlmCliSessionIndex(deps = {}) {
         if (opts.parentSessionIds?.length) {
           if (!opts.parentSessionIds.includes(entry.parentSessionId)) continue;
         } else if (!await cliSessionEntryMatchesDirectoryIdentity(entry, lookup)) continue;
-        const rolloutUpdatedAt = opts?.useRolloutMtime === true && Number(entry.mtimeMs) > 0
-          ? new Date(Math.floor(Number(entry.mtimeMs))).toISOString()
-          : "";
         sessions.push({
           sessionId: entry.sessionId,
           directory: lookup.absolute || resolveCliSessionEntryDirectory(entry),
           cwd: entry.cwd,
           createdAt: entry.createdAt,
-          updatedAt: pickNewerTimestamp(entry.updatedAt, rolloutUpdatedAt),
+          updatedAt: sessionActivityTime(entry),
           lastReadAt: String(entry.lastReadAt || "").trim(),
           source: "cli",
           filePath: entry.filePath,
@@ -582,7 +574,8 @@ export function createLlmCliSessionIndex(deps = {}) {
     }
     return normalizedIds
       .map((sessionId) => selectedBySessionId.get(sessionId))
-      .filter(Boolean);
+      .filter(Boolean)
+      .map((entry) => ({ ...entry, updatedAt: sessionActivityTime(entry) }));
   }
 
   async function markCliSessionsRead(sessionIds, opts = {}) {

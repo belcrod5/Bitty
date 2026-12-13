@@ -13,6 +13,8 @@ import {
 
 function createService(overrides = {}) {
   const agentSessionActivityStore = {
+    getBinding: async () => null,
+    getReadState: async () => null,
     markDirectoryRead: async () => ({ selectedSessionIds: [], updatedSessionIds: [] }),
     markSessionsRead: async () => [],
     ...overrides.agentSessionActivityStore,
@@ -385,22 +387,6 @@ test("session list reads CLI summaries only after applying its limit", async () 
   assert.deepEqual(summaryReads, ["/new"]);
 });
 
-test("session list overlays rollout mtime so resumed sessions sort by real activity", async () => {
-  const calls = [];
-  const service = createService({
-    listCliSessionsForDirectory: async (directory, opts) => {
-      calls.push({ directory, opts });
-      return [];
-    },
-  });
-
-  await service.listLlmSessions("/workspace", { source: "cli" });
-
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].opts?.useRolloutMtime, true);
-  assert.equal("includeSubagents" in calls[0].opts, false);
-});
-
 test("session list excludes subagents before paging when includeSubagents is false", async () => {
   const calls = [];
   const service = createService({
@@ -413,6 +399,8 @@ test("session list excludes subagents before paging when includeSubagents is fal
   await service.listLlmSessions("/workspace", { source: "cli", includeSubagents: false });
 
   assert.equal(calls[0].opts?.includeSubagents, false);
+  await service.listLlmSessions("/workspace", { source: "cli" });
+  assert.equal("includeSubagents" in calls[1].opts, false);
 });
 
 test("parent-scoped pages preserve full children and reduce serialized listing work", async (t) => {
@@ -519,7 +507,7 @@ test("counts exact unread sessions from the provider-neutral list", async () => 
       listCalls.push(options);
       return { sessions: options.cwd.endsWith("/one") ? [
         agentListSession("shared", "2026-08-10T02:00:00.000Z", "2026-08-10T03:00:00.000Z"),
-        agentListSession("read", "2026-08-10T01:00:00.000Z", "2026-08-10T03:00:00.000Z"),
+        agentListSession("read", "2026-08-10T05:00:00.000Z", "2026-08-10T06:00:00.000Z"),
         agentListSession("cli-unread", "2026-08-10T04:00:00.000Z", "2026-08-10T02:00:00.000Z"),
       ] : [agentListSession("other-directory", "2026-08-10T04:00:00.000Z")] };
     },
@@ -528,8 +516,8 @@ test("counts exact unread sessions from the provider-neutral list", async () => 
   const result = await service.countUnreadSessions(["/one", "/one", "/two"]);
   assert.deepEqual(result.directories, ["/canonical/one", "/canonical/two"]);
   assert.deepEqual(result.directoryCounts, [
-    { directory: "/canonical/one", unreadCount: 1 },
-    { directory: "/canonical/two", unreadCount: 1 },
+    { directory: "/canonical/one", unreadCount: 1, latestUpdatedAt: "2026-08-10T05:00:00.000Z" },
+    { directory: "/canonical/two", unreadCount: 1, latestUpdatedAt: "2026-08-10T04:00:00.000Z" },
   ]);
   assert.equal(result.unreadCount, 2);
   assert.deepEqual(listCalls.map(({ cwd, includeSubagents }) => ({ cwd, includeSubagents })), [
@@ -573,7 +561,7 @@ test("returns one canonical directory count for aliases from the same snapshot",
 
   assert.deepEqual(await service.countUnreadSessions(["/repo", "/repo-alias"]), {
     directories: ["/canonical/repo"],
-    directoryCounts: [{ directory: "/canonical/repo", unreadCount: 1 }],
+    directoryCounts: [{ directory: "/canonical/repo", unreadCount: 1, latestUpdatedAt: "2026-08-10T04:00:00.000Z" }],
     unreadCount: 1,
   });
   assert.deepEqual(listCalls.map(({ cwd }) => cwd), ["/canonical/repo"]);

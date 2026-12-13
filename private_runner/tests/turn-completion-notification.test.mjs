@@ -15,7 +15,7 @@ function createHarness(overrides = {}) {
   const logs = [];
   const bindingCalls = [];
   const devices = overrides.devices || [
-    { deviceId: "device-1", apnsToken: "token-1", env: "sandbox" },
+    { deviceId: "device-1", apnsToken: "token-1", env: "sandbox", authSessionId: "auth-1" },
   ];
   const notifier = createTurnCompletionNotifier({
     pushEnabled: overrides.pushEnabled ?? true,
@@ -181,7 +181,7 @@ test("broadcasts and sends one TURN_COMPLETED push with the existing payload sha
   );
   assert.equal(harness.sends.length, 1);
   assert.equal(harness.sends[0].token, "token-1");
-  assert.deepEqual(harness.sends[0].options, { env: "sandbox" });
+  assert.deepEqual(harness.sends[0].options, { env: "sandbox", authSessionId: "auth-1" });
   assert.deepEqual(harness.sends[0].payload, {
     aps: {
       alert: { title: "project-a", body: "summary: finished successfully" },

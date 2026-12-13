@@ -35,6 +35,14 @@ await fs.writeFile(acpStorePath, JSON.stringify({
     "summary-acp": { directory, rootRelativePath: directory, updatedAt: "2026-10-01T00:00:00.000Z", lastReadAt: "" },
     "summary-cli": { directory, rootRelativePath: directory, updatedAt: "2026-10-01T00:00:00.000Z", lastReadAt: "2026-10-01T00:00:04.000Z" },
   },
+  agentSessionBindings: [{
+    backendId: "codex", nativeSessionId: "summary-acp", canonicalCwd: await fs.realpath(directory),
+    updatedAt: "2026-10-01T00:03:00.000Z", lastReadAt: "2026-10-01T00:01:00.000Z",
+  }],
+  agentSessionReadStates: [{
+    backendId: "codex", nativeSessionId: "summary-acp", canonicalCwd: await fs.realpath(directory),
+    lastReadAt: "2026-10-01T00:02:00.000Z", revision: 1,
+  }],
   latestByDirectory: { [directory]: "summary-acp" },
 }));
 process.env.RUNNER_SKIP_SERVER_START = "1";
@@ -70,6 +78,7 @@ function post(baseUrl, body, authorization = "Bearer test-runner-token") {
     method: "POST",
     headers: {
       "content-type": "application/json",
+      "accept-encoding": "identity",
       ...(authorization ? { authorization } : {}),
     },
     body,
@@ -135,6 +144,8 @@ test("summary opt-out removes only the wire body while preserving order, scope, 
     };
     const full = await read();
     assert.deepEqual(full.body.sessions.map((entry) => entry.sessionId), ["summary-acp", "summary-cli"]);
+    assert.equal(full.body.sessions[0].updatedAt, "2026-10-01T00:03:00.000Z");
+    assert.equal(full.body.sessions[0].lastReadAt, "2026-10-01T00:02:00.000Z");
     assert.deepEqual(full.body.missingSessionIds, ["foreign", "missing"]);
     assert.ok(full.body.sessions[1].firstUserMessage === longPrompt);
     for (const flag of [true, "false", 0, null]) assert.deepEqual((await read(flag)).body, full.body);

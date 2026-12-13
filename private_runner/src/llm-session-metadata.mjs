@@ -12,3 +12,21 @@ export function parseLlmSessionRelationship(payloadRaw) {
     parentSessionId,
   };
 }
+
+export function newerTimestamp(first, second) {
+  const firstMs = Date.parse(String(first || ""));
+  const secondMs = Date.parse(String(second || ""));
+  if (!Number.isFinite(firstMs)) return Number.isFinite(secondMs) ? second : "";
+  if (!Number.isFinite(secondMs)) return first;
+  return secondMs > firstMs ? second : first;
+}
+
+export function resolveSessionActivity(session, binding, readState) {
+  return {
+    // Native file timestamps can precede the completion recorded by the Runner.
+    updatedAt: newerTimestamp(binding?.updatedAt, session?.updatedAt),
+    // An explicit read state also covers marking a session unread.
+    lastReadAt: String(readState?.lastReadAt || "").trim()
+      || newerTimestamp(binding?.lastReadAt, session?.lastReadAt),
+  };
+}
