@@ -13,8 +13,7 @@ const mockManager = {
 };
 jest.mock("../../runnerWs/RunnerWebSocketContext", () => ({ useRunnerWebSocketManager: () => mockManager }));
 jest.mock("./ChatScreenContext", () => ({ useChatScreen: () => mockCredentials }));
-jest.mock("./ConversationContext", () => ({ useConversation: () => ({ registeredDirectories: [] }) }));
-jest.mock("../utils/skiaBoardRunnerApi", () => ({ fetchSkiaBoard: jest.fn(), postSkiaBoardOps: jest.fn(), syncSkiaBoardIngestDirectories: jest.fn() }));
+jest.mock("../utils/skiaBoardRunnerApi", () => ({ fetchSkiaBoard: jest.fn(), postSkiaBoardOps: jest.fn() }));
 jest.mock("../utils/persistedSettingsFile", () => ({
   readPersistedSettingsField: jest.fn(async () => null),
   mutatePersistedSettings: jest.fn(async () => {}),

@@ -5408,12 +5408,12 @@ const codexScheduleHttpHandler = createCodexScheduleHttpHandler({
 const skiaBoardService = createSkiaBoardService({
   storePath: SKIA_BOARD_STORE_PATH,
   broadcast: (payload) => broadcastSkiaBoardUpdated(payload),
-  normalizeDirectory: (value) => resolveCanonicalDirectoryIdentity(value),
 });
 const skiaBoardIngest = createSkiaBoardIngest({
   boardService: skiaBoardService,
+  getRegisteredDirectoryPaths: clientStateStore.getRegisteredDirectoryPaths,
   listAgentSessionsForDirectories,
-  resolveDirectory: (value) => resolveCanonicalDirectoryIdentity(value),
+  resolveDirectory: resolveCanonicalDirectoryIdentity,
 });
 const skiaBoardHttpHandler = createSkiaBoardHttpHandler({
   service: skiaBoardService,

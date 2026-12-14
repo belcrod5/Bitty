@@ -18,6 +18,7 @@ async function withHandler(fn) {
     const responses = [];
     const handler = createSkiaBoardHttpHandler({
       service,
+      ingest: { sweep: async () => {}, getIngestDirectories: async () => ["/current"] },
       runnerToken: RUNNER_TOKEN,
       parseAuthToken: (req) => req.auth || "",
       readJsonBody: async (req) => req.body ?? {},
@@ -119,15 +120,16 @@ test("validation errors map to 400", async () => {
   });
 });
 
-test("POST /skia-board/ingest-directories merges directories", async () => {
+test("legacy directory sync requires authentication and cannot override the drawer", async () => {
   await withHandler(async (call) => {
-    const first = await call("POST", "/skia-board/ingest-directories", { directories: ["/a"] });
-    assert.deepEqual(first.response, { status: 200, payload: { ingestDirectories: ["/a"] } });
-    const second = await call("POST", "/skia-board/ingest-directories", { directories: ["/b", "/a"] });
-    assert.deepEqual(second.response.payload.ingestDirectories, ["/a", "/b"]);
+    const url = "/skia-board/ingest-directories";
+    const stale = { directories: ["/removed"] };
+    assert.equal((await call("POST", url, stale, "wrong")).response.status, 401);
+    assert.equal((await call("POST", url, {})).response.status, 400);
+    const { response } = await call("POST", url, stale);
+    assert.deepEqual(response, { status: 200, payload: { ingestDirectories: ["/current"] } });
   });
 });
-
 
 test("GET validates the post-ingest body, including changes with an unchanged revision", async () => {
   let board = { initialized: true, revision: 4, origin: "same", board: { cards: [], sections: [] } };

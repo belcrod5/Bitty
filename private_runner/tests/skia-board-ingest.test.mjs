@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createClientStateStore } from "../src/client-state-store.mjs";
 import { createSkiaBoardIngest } from "../src/skia-board-ingest.mjs";
 import { createSkiaBoardService } from "../src/skia-board-service.mjs";
 
@@ -25,7 +26,7 @@ function candidate(index, backendId = "codex") {
   };
 }
 
-async function withHarness(fn, { sessionsByDirectory = {} } = {}) {
+async function withHarness(fn, { sessionsByDirectory = {}, resolveDirectory = (value) => value } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "skia-board-ingest-"));
   try {
     const events = [];
@@ -34,12 +35,14 @@ async function withHarness(fn, { sessionsByDirectory = {} } = {}) {
     const snapshotMeta = { partial: false, failedBackendIds: [] };
     let nowMs = 1_000_000;
     const storePath = path.join(dir, "skia_board_state.json");
+    const clientState = createClientStateStore(path.join(dir, "client-state.json"));
     const service = createSkiaBoardService({
       storePath,
       broadcast: (payload) => events.push(payload),
     });
     const ingest = createSkiaBoardIngest({
       boardService: service,
+      getRegisteredDirectoryPaths: clientState.getRegisteredDirectoryPaths,
       listAgentSessionsForDirectories: async (directories) => {
         listCalls.push([...directories]);
         return {
@@ -51,12 +54,17 @@ async function withHarness(fn, { sessionsByDirectory = {} } = {}) {
             : {}),
         };
       },
-      resolveDirectory: (value) => value,
+      resolveDirectory,
       now: () => new Date(nowMs),
       minSweepIntervalMs: 30_000,
     });
     await fn({
       storePath,
+      clientState,
+      register: (directory) => clientState.mutate({
+        type: "directory.upsert",
+        directory: { id: directory, path: directory, displayName: directory },
+      }),
       service,
       ingest,
       events,
@@ -71,8 +79,8 @@ async function withHarness(fn, { sessionsByDirectory = {} } = {}) {
 
 test("sweep initializes an empty store with the latest six sessions as origin ingest", async () => {
   const sessions = Array.from({ length: 8 }, (_, index) => candidate(index + 1));
-  await withHarness(async ({ service, ingest, events }) => {
-    await service.syncIngestDirectories({ directories: ["/work"] });
+  await withHarness(async ({ register, service, ingest, events }) => {
+    await register("/work");
     const snapshot = await ingest.sweep();
 
     assert.equal(snapshot.initialized, true);
@@ -116,8 +124,8 @@ test("sweep only stacks sessions newer than the watermark and respects exclusion
   const sessionsByDirectory = {
     "/work": [candidate(1), candidate(5), candidate(9), { ...candidate(7), sessionId: "excluded" }],
   };
-  await withHarness(async ({ service, ingest, advance }) => {
-    await service.syncIngestDirectories({ directories: ["/work"] });
+  await withHarness(async ({ register, service, ingest, advance }) => {
+    await register("/work");
     await service.importBoard({
       board: {
         cards: [{ kind: "session", sessionId: "session-1", col: 0, row: 0 }],
@@ -150,12 +158,12 @@ test("sweep only stacks sessions newer than the watermark and respects exclusion
 });
 
 test("sweep is throttled and skips listing when no directories are registered", async () => {
-  await withHarness(async ({ service, ingest, listCalls, advance }) => {
+  await withHarness(async ({ register, ingest, listCalls, advance }) => {
     // 対象ディレクトリ未登録: 一覧取得は行わない。
     assert.equal(await ingest.sweep(), null);
     assert.deepEqual(listCalls, []);
 
-    await service.syncIngestDirectories({ directories: ["/work"] });
+    await register("/work");
     // スロットル間隔内の再実行はno-op。
     assert.equal(await ingest.sweep(), null);
     advance(30_001);
@@ -166,8 +174,8 @@ test("sweep is throttled and skips listing when no directories are registered", 
 
 test("onTurnCompleted ingests only registered directories", async () => {
   const sessionsByDirectory = { "/work": [candidate(2)] };
-  await withHarness(async ({ service, ingest, listCalls }) => {
-    await service.syncIngestDirectories({ directories: ["/work"] });
+  await withHarness(async ({ register, ingest, listCalls }) => {
+    await register("/work");
 
     assert.equal(await ingest.onTurnCompleted({ directory: "/elsewhere" }), null);
     assert.equal(await ingest.onTurnCompleted({ directory: "" }), null);
@@ -185,22 +193,63 @@ test("onTurnCompleted ingests only registered directories", async () => {
   }, { sessionsByDirectory });
 });
 
-test("a new workspace still receives its first card after 100 directories were registered", async () => {
-  const previous = Array.from({ length: 100 }, (_, i) => `/work-${i}`);
-  const sessionsByDirectory = { "/work-0": [candidate(1)], "/new": [candidate(2)] };
-  await withHarness(async ({ storePath, service, ingest }) => {
-    await service.syncIngestDirectories({ directories: previous });
-    await ingest.sweep();
+test("turn completion and sweeps follow the drawer even with 100 legacy board directories", async () => {
+  const sessionsByDirectory = {
+    "/old": [candidate(9)],
+    "/new": [candidate(2), candidate(3)],
+  };
+  await withHarness(async ({ storePath, register, clientState, ingest, service, listCalls }) => {
+    const original = { kind: "session", sessionId: "session-1", directory: "/old", backendId: "codex", col: 2, row: 4 };
+    await fs.writeFile(storePath, JSON.stringify({
+      version: 1,
+      origin: "import",
+      revision: 7,
+      ingestDirectories: ["/old", ...Array.from({ length: 99 }, (_, i) => `/work-${i}`)],
+      board: {
+        cards: [original],
+        sections: [],
+        excludedSessionIds: ["session-3"],
+        ingestedUpdatedAtMs: Date.parse(candidate(1).updatedAt),
+      },
+    }));
 
-    const otherDevice = [...previous.slice(1), "/other", "/new"];
-    await service.syncIngestDirectories({ directories: otherDevice });
+    await register("/new");
+    assert.equal(await ingest.onTurnCompleted({ directory: "/old" }), null);
     await ingest.onTurnCompleted({ directory: "/new" });
+    const added = await service.getBoard();
+    assert.deepEqual(added.board.cards.map((card) => card.sessionId), ["session-1", "session-2"]);
+    assert.deepEqual(added.board.cards[0], original);
+    assert.deepEqual(added.board.excludedSessionIds, ["session-3"]);
+    assert.equal(added.board.ingestedUpdatedAtMs, Date.parse(candidate(2).updatedAt));
+    assert.deepEqual(listCalls, [["/new"]]);
+
+    await clientState.mutate({ type: "directory.remove", id: "/new" });
+    sessionsByDirectory["/new"].push(candidate(4));
+    assert.equal(await ingest.onTurnCompleted({ directory: "/new" }), null);
+    assert.equal(await ingest.sweep(), null);
+    assert.deepEqual(listCalls, [["/new"]]);
+    assert.deepEqual(await service.getBoard(), added);
 
     const reloaded = createSkiaBoardService({ storePath });
-    const { board } = await reloaded.getBoard();
-    assert.deepEqual(board.cards.map((card) => card.sessionId), ["session-1", "session-2"]);
-    assert.deepEqual(await reloaded.getIngestDirectories(), [...previous, "/other", "/new"]);
+    assert.deepEqual(await reloaded.getBoard(), added);
+    assert.equal("ingestDirectories" in JSON.parse(await fs.readFile(storePath, "utf8")), false);
   }, { sessionsByDirectory });
+});
+
+test("the drawer and completed turn use the same canonical paths, skipping broken entries", async () => {
+  let root;
+  await withHarness(async ({ storePath, register, ingest, listCalls }) => {
+    root = await fs.realpath(path.dirname(storePath));
+    const real = path.join(root, "work");
+    await fs.mkdir(real);
+    await fs.symlink(real, path.join(root, "alias"));
+    await register("broken");
+    await register("work");
+    await register(real);
+    await ingest.onTurnCompleted({ directory: "alias" });
+    await ingest.sweep();
+    assert.deepEqual(listCalls, [[real], [real]]);
+  }, { resolveDirectory: (value) => fs.realpath(path.resolve(root, value)) });
 });
 
 test("onTurnCompleted ingests across all registered directories", async () => {
@@ -210,8 +259,9 @@ test("onTurnCompleted ingests across all registered directories", async () => {
     "/work-a": [candidate(9)],
     "/work-b": [{ ...candidate(2), sessionId: "b-session" }],
   };
-  await withHarness(async ({ service, ingest, listCalls }) => {
-    await service.syncIngestDirectories({ directories: ["/work-a", "/work-b"] });
+  await withHarness(async ({ register, ingest, listCalls }) => {
+    await register("/work-a");
+    await register("/work-b");
 
     const snapshot = await ingest.onTurnCompleted({ directory: "/work-a" });
 
@@ -229,8 +279,8 @@ test("onTurnCompleted ingests across all registered directories", async () => {
 });
 
 test("concurrent sweeps merge into a single listing", async () => {
-  await withHarness(async ({ service, ingest, listCalls }) => {
-    await service.syncIngestDirectories({ directories: ["/work"] });
+  await withHarness(async ({ register, ingest, listCalls }) => {
+    await register("/work");
     const [first, second] = await Promise.all([
       ingest.sweep({ force: true }),
       ingest.sweep({ force: true }),
@@ -244,10 +294,10 @@ test("ingest failures are contained and do not reject", async () => {
   const originalWarn = console.warn;
   console.warn = () => {};
   try {
-    await withHarness(async ({ service, ingest }) => {
-      await service.syncIngestDirectories({ directories: ["/work"] });
+    await withHarness(async ({ service }) => {
       const failing = createSkiaBoardIngest({
         boardService: service,
+        getRegisteredDirectoryPaths: async () => ["/work"],
         listAgentSessionsForDirectories: async () => {
           throw new Error("backend not ready");
         },
@@ -256,7 +306,6 @@ test("ingest failures are contained and do not reject", async () => {
       });
       assert.equal(await failing.sweep({ force: true }), null);
       assert.equal(await failing.onTurnCompleted({ directory: "/work" }), null);
-      assert.equal(ingest !== null, true);
     });
   } finally {
     console.warn = originalWarn;
@@ -277,8 +326,8 @@ test("partial session snapshot skips ingest so the watermark never advances past
   const originalWarn = console.warn;
   console.warn = (...args) => warns.push(args.join(" "));
   try {
-    await withHarness(async ({ service, ingest, snapshotMeta }) => {
-      await service.syncIngestDirectories({ directories: ["/work"] });
+    await withHarness(async ({ register, service, ingest, snapshotMeta }) => {
+      await register("/work");
       await service.importBoard({
         board: {
           cards: [{ kind: "session", sessionId: "session-1", col: 0, row: 0 }],

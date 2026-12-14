@@ -5,10 +5,11 @@
 //   turnCompletionNotifier の broadcast コールバック)
 // - 補完トリガ: GET /skia-board 時のスイープ(ランナーを経由せずホスト上のCLIから
 //   直接作られたセッションを拾う。ファイル監視は導入しない)
-// - 対象は ingestDirectories(各端末の登録ディレクトリの和集合)のみ
+// - 自動追加の対象はドロワーに現在登録されているディレクトリのみ
 
 export function createSkiaBoardIngest({
   boardService,
+  getRegisteredDirectoryPaths,
   listAgentSessionsForDirectories,
   resolveDirectory,
   now = () => new Date(),
@@ -25,6 +26,25 @@ export function createSkiaBoardIngest({
     lastWarnMessage = key;
     if (error === undefined) console.warn(`[skia-board] ${message}`);
     else console.warn(`[skia-board] ${message}`, error);
+  }
+
+  // 空パスが既定のLLMルートへ解決されないよう、登録先と完了通知の両方で先に除く。
+  async function canonicalDirectory(value) {
+    const path = typeof value === "string" ? value.trim() : "";
+    return path ? String(await resolveDirectory(path) || "").trim() : "";
+  }
+
+  async function getIngestDirectories() {
+    const directories = new Set();
+    for (const path of await getRegisteredDirectoryPaths()) {
+      try {
+        const directory = await canonicalDirectory(path);
+        if (directory) directories.add(directory);
+      } catch {
+        // 解決できない登録先があっても他のディレクトリは取り込む。
+      }
+    }
+    return [...directories];
   }
 
   function updatedAtMs(value) {
@@ -57,7 +77,7 @@ export function createSkiaBoardIngest({
   }
 
   async function ingestDirectoriesNow(directories) {
-    if (!Array.isArray(directories) || directories.length <= 0) return null;
+    if (directories.length === 0) return null;
     const { candidates, partial, failedBackendIds } = await collectCandidates(directories);
     // 一部Backendだけ失敗した不完全スナップショットで取り込むと、生き残った
     // Backendの最大updatedAtまでウォーターマークが前進し、失敗中Backendの
@@ -83,7 +103,7 @@ export function createSkiaBoardIngest({
     lastSweepAtMs = nowMs;
     sweepInFlight = (async () => {
       try {
-        const directories = await boardService.getIngestDirectories();
+        const directories = await getIngestDirectories();
         return await ingestDirectoriesNow(directories);
       } catch (error) {
         warnOnce("ingest sweep failed", error);
@@ -105,13 +125,9 @@ export function createSkiaBoardIngest({
   // ほぼ依存しないため、全件渡しでも追加コストは実質無い。
   async function onTurnCompleted(payload) {
     try {
-      // 空directoryは resolveDirectory を呼ぶ前に弾く(既定llmルートへの
-      // フォールバックで無関係なディレクトリ扱いになる事故の回避)。
-      const rawDirectory = String(payload?.directory || "").trim();
-      if (!rawDirectory) return null;
-      const directory = String(await resolveDirectory(rawDirectory) || "").trim();
+      const directory = await canonicalDirectory(payload?.directory);
       if (!directory) return null;
-      const registered = await boardService.getIngestDirectories();
+      const registered = await getIngestDirectories();
       if (!registered.includes(directory)) return null;
       return await ingestDirectoriesNow(registered);
     } catch (error) {
@@ -120,5 +136,5 @@ export function createSkiaBoardIngest({
     }
   }
 
-  return { sweep, onTurnCompleted };
+  return { sweep, onTurnCompleted, getIngestDirectories };
 }

@@ -93,7 +93,6 @@ test("import acceptance: overwrites untouched ingest data, rejects otherwise", a
         excludedSessionIds: [],
         ingestedUpdatedAtMs: 10,
       },
-      ingestDirectories: ["/work"],
     }));
 
     // 未編集のingest初期化は上書き受理。
@@ -130,7 +129,6 @@ test("import rejects an ingest store that has user edits", async () => {
         excludedSessionIds: [],
         ingestedUpdatedAtMs: 10,
       },
-      ingestDirectories: [],
     }));
     const service = createSkiaBoardService({ storePath });
     await assert.rejects(
@@ -194,31 +192,6 @@ test("applyOps validates the request shape", async () => {
       service.applyOps({ baseRevision: 1, ops: [{ type: "explode" }] }),
       SkiaBoardValidationError
     );
-  });
-});
-
-test("syncIngestDirectories merges as a union without bumping the revision", async () => {
-  await withTempStorePath(async (storePath) => {
-    const events = [];
-    const service = createSkiaBoardService({ storePath, broadcast: (payload) => events.push(payload) });
-    const first = await service.syncIngestDirectories({ directories: [" /a ", "/b", "/a", ""] });
-    assert.deepEqual(first.ingestDirectories, ["/a", "/b"]);
-    const second = await service.syncIngestDirectories({ directories: ["/b", "/c"] });
-    assert.deepEqual(second.ingestDirectories, ["/a", "/b", "/c"]);
-    const unchanged = await service.syncIngestDirectories({ directories: ["/a"] });
-    assert.deepEqual(unchanged.ingestDirectories, ["/a", "/b", "/c"]);
-    assert.deepEqual(events, []);
-    assert.deepEqual(await service.getBoard(), {
-      initialized: false,
-      revision: 0,
-      origin: null,
-      board: null,
-    });
-
-    // 永続化され、別インスタンスへ引き継がれる。
-    const raw = JSON.parse(await fs.readFile(storePath, "utf8"));
-    assert.deepEqual(raw.ingestDirectories, ["/a", "/b", "/c"]);
-    assert.equal(raw.revision, 0);
   });
 });
 
@@ -292,34 +265,6 @@ test("concurrent applyOps serialize and both revisions advance", async () => {
     assert.equal(second.status, "rejected");
     assert.ok(second.reason instanceof SkiaBoardRevisionConflictError);
     assert.equal(second.reason.snapshot.revision, 2);
-  });
-});
-
-test("stored ingest directories are canonicalized on load", async () => {
-  await withTempStorePath(async (storePath) => {
-    // 旧バージョンが未正規化のまま保存したケースを再現する。
-    await fs.mkdir(path.dirname(storePath), { recursive: true });
-    await fs.writeFile(storePath, JSON.stringify({
-      version: 1,
-      revision: 0,
-      origin: null,
-      userEdited: false,
-      initializedAt: null,
-      updatedAt: "2026-08-27T00:00:00.000Z",
-      board: null,
-      ingestDirectories: ["/var/work", "/private/var/work", "/unresolvable"],
-    }));
-    const service = createSkiaBoardService({
-      storePath,
-      normalizeDirectory: (value) => {
-        if (value === "/unresolvable") throw new Error("ENOENT-ish");
-        return value.replace(/^\/var\//, "/private/var/");
-      },
-    });
-    assert.deepEqual(await service.getIngestDirectories(), [
-      "/private/var/work",
-      "/unresolvable",
-    ]);
   });
 });
 

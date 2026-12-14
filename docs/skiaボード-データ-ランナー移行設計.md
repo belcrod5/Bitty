@@ -30,13 +30,12 @@
 
 - Skiaボード配置: `cards` / `sections` / `excludedSessionIds`
 - 自動取り込みウォーターマーク `ingestedUpdatedAtMs`（自動追加処理ごとランナーへ移すため）
-- ingest対象ディレクトリ `ingestDirectories`（各端末の登録ディレクトリの和集合。後述 6.1）
+- 自動取り込み対象はランナーのドロワー登録一覧を参照する（後述 6.1）
 
 ### アプリに残す（端末ごとに持つのが適切なもの）
 
 - 接続先URL・Runner token・Cloudflare認証（Keychain）
 - 音声（TTS/STT）・録音・自動化などの端末設定
-- `registeredDirectories`（ドロワーの登録ディレクトリ。端末ごとの表示設定として残す）
 - `cardTextScale`（文字サイズは画面サイズ依存の好みのため端末ローカルに変更。レビュー指摘L-3反映）
 - ボードのカメラ位置・ズーム・選択状態（一時的なUI状態。永続化もしない現状を維持）
 - セッションメッセージのキャッシュ（性能目的の端末キャッシュ）
@@ -65,8 +64,7 @@
     "cards": [],
     "sections": [],
     "excludedSessionIds": [],
-    "ingestedUpdatedAtMs": 0,
-    "ingestDirectories": []
+    "ingestedUpdatedAtMs": 0
   }
 }
 ```
@@ -133,10 +131,9 @@
 
 ### 6.1 ingest対象ディレクトリ（レビュー指摘H-1反映）
 
-- ランナーには「登録ディレクトリ」の正本が無いため、ボードストアに `ingestDirectories` を持たせる
-- 各アプリは接続時に自端末の `registeredDirectories` を送り、ランナーは**和集合**でマージする（op: `syncIngestDirectories { directories }`）
-- ドロワーの登録ディレクトリ自体は端末ローカルのまま（端末ごとに表示するディレクトリを変えられる現状を維持）。ボードの自動追加対象だけを共有する
-- ディレクトリの削除はドロワー解除に連動させず、明示的な除去op（将来の設定UI）とする。自動連動させると「片方の端末で解除→全端末のボード追加が止まる」意図しない副作用が出るため
+- ターン完了時と補完スイープ時に、ドロワーの現在の登録先を `clientStateStore.getRegisteredDirectoryPaths()` から取得する。パスを正規化し、同じディレクトリは一度だけ取り込む
+- ドロワーから解除したディレクトリは次の取り込みから対象外になる。配置済みカードと手動で除外したセッションはそのまま保持する
+- 旧ボードストアの `ingestDirectories` は読み込まず、次回のボード保存時に取り除く。旧アプリの `POST /skia-board/ingest-directories` には現在の登録先を返し、送信された一覧は保存しない
 
 ### 6.2 ingestトリガ（レビュー指摘M-2反映)
 
@@ -201,8 +198,7 @@
 
 実装(2026-08-27、Step 0〜4)で確定した設計との差分。いずれも設計意図の範囲内の詳細化。
 
-- ストアスキーマ: `ingestDirectories` は `board` の中ではなくストアのトップレベルに置いた(ボード=ユーザーの配置内容、ingestDirectories=取り込み設定の分離)。`userEdited` フラグを追加し、引き継ぎ受理条件3「ingest初期化後にユーザー編集opが入った」の判定に使う
-- `syncIngestDirectories` はopではなく専用エンドポイント `POST /skia-board/ingest-directories` にした。和集合マージは可換のためbaseRevision不要で、ボード内容も変わらないためrevisionは上げない(opの楽観ロックを無駄に失敗させない)。保存時に `resolveCanonicalDirectoryIdentity` で正規化する
+- ストアに `userEdited` フラグを追加し、引き継ぎ受理条件3「ingest初期化後にユーザー編集opが入った」の判定に使う
 - WSイベントは既存の命名慣例に合わせ `{channel:"control", op:"skia_board_updated", payload:{revision}}`
 - `cardTextScale` は端末ローカル設定フィールド `skiaBoardCardTextScale` へ分離(旧skiaBoardState.cardTextScaleから初回引き継ぎ)。オフライン表示キャッシュは `skiaBoardRunnerCache` フィールド(いずれもPRESERVED_SETTINGS_FIELDS)
 - 空ストアの扱い: ランナーingestは空ストアを `origin:"ingest"` で初期化してよい。安全性は受理条件2(未編集ingestはimportで上書き可)で担保する。対になるアプリ側は「初回接続時にランナーが初期化済みでも一度はimportを送り、受理判定をサーバーに任せる」方式に変更(自動生成が先行してもユーザー配置が失われない)
