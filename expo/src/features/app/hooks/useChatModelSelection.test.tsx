@@ -205,30 +205,30 @@ test("speed selection follows advertised tiers and remains scoped to the visible
     selectModel: jest.fn(), updatePanelSettings, closePicker,
   }), { initialProps: { panelSnapshot: localDraft() } });
   expect(result.current.speedSelectionSupported).toBe(true);
-  expect(result.current.serviceTierForView).toBe("default");
+  expect(result.current.selectedServiceTier.value).toBe("default");
   expect(result.current.serviceTierOptions).toEqual([
-    { value: "default", label: "Standard" }, { value: "fast", label: "Fast" }, { value: "ultrafast", label: "Ultrafast" },
+    { value: "default", label: "Standard", shortLabel: "Std" }, { value: "fast", label: "Fast" }, { value: "ultrafast", label: "Ultrafast" },
   ]);
   await act(async () => result.current.selectServiceTier("ultrafast"));
   expect(updatePanelSettings).toHaveBeenLastCalledWith("drawer-session-popup", { serviceTier: "ultrafast" });
   expect(closePicker).toHaveBeenCalledWith(null);
 
   await rerender({ panelSnapshot: { ...localDraft(), serviceTier: "ultrafast" } });
-  expect(result.current.serviceTierForView).toBe("ultrafast");
+  expect(result.current.selectedServiceTier.value).toBe("ultrafast");
   await act(async () => result.current.selectServiceTier("default"));
   expect(updatePanelSettings).toHaveBeenLastCalledWith("drawer-session-popup", { serviceTier: "default" });
 
   await rerender({ panelSnapshot: { ...localDraft(), serviceTier: "priority" } });
-  expect(result.current.serviceTierForView).toBe("fast");
+  expect(result.current.selectedServiceTier.value).toBe("fast");
   await rerender({ panelSnapshot: { ...localDraft(), panelId: "other-panel", serviceTier: "default" } });
-  expect(result.current.serviceTierForView).toBe("default");
+  expect(result.current.selectedServiceTier.value).toBe("default");
   await act(async () => result.current.selectServiceTier("fast"));
   expect(updatePanelSettings).toHaveBeenLastCalledWith("other-panel", { serviceTier: "fast" });
 
   await rerender({ panelSnapshot: { ...localDraft(), backendId: "claude", modelRef: "sonnet", serviceTier: "ultrafast" } });
   expect(result.current.speedSelectionSupported).toBe(false);
-  expect(result.current.serviceTierForView).toBe("default");
-  expect(result.current.serviceTierOptions).toEqual([{ value: "default", label: "Standard" }]);
+  expect(result.current.selectedServiceTier.value).toBe("default");
+  expect(result.current.serviceTierOptions).toEqual([{ value: "default", label: "Standard", shortLabel: "Std" }]);
   const writes = updatePanelSettings.mock.calls.length;
   await act(async () => result.current.selectServiceTier("ultrafast"));
   expect(updatePanelSettings).toHaveBeenCalledTimes(writes);

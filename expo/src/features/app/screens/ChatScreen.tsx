@@ -404,7 +404,7 @@ export function ChatScreen({
     selectableModelOptions, reasoningEffortSupportedForView, effortOptionsForView,
     scheduleModelOptions,
     scheduleModelRef, reasoningEffortForView, selectedModelLabelForView,
-    selectModelForView, speedSelectionSupported, serviceTierOptions, serviceTierForView, selectServiceTier } = useChatModelSelection({
+    selectModelForView, speedSelectionSupported, serviceTierOptions, selectedServiceTier, selectServiceTier } = useChatModelSelection({
     isPanelRuntimeView, panelId, panelSnapshot,
     conversationMessageCount: isPanelRuntimeView
       ? miniInheritedSourceMessages.length + miniSourceMessages.length
@@ -413,6 +413,7 @@ export function ChatScreen({
     selectModel, updatePanelSettings,
     closePicker: setFooterSelectOpen,
   });
+  const fastModeActive = selectedServiceTier.value !== "default";
   const chatContextUsedPctForView = isPanelRuntimeView ? panelContextUsedPct : chatContextUsedPct;
   const chatContextPctTextForView = chatContextUsedPctForView === null ? "--" : `${chatContextUsedPctForView}%`;
   const chatContextRingProgressForView = chatContextUsedPctForView === null
@@ -2561,7 +2562,7 @@ export function ChatScreen({
           ) : (
           <View>
           {composerAttachments}
-          <View testID="chat-composer-input-wrapper" style={[styles.chatInputWrapper, serviceTierForView !== "default" && styles.chatInputWrapperFast]}>
+          <View testID="chat-composer-input-wrapper" style={[styles.chatInputWrapper, fastModeActive && styles.chatInputWrapperFast]}>
             <ChatComposerInput
                 pasteScope={JSON.stringify([runnerUrl, backendIdForView, selectedSessionIdForView, mediaDraft.identity])}
                 onImagePaste={handlePastedImage}
@@ -2680,8 +2681,9 @@ export function ChatScreen({
             </View> : null}
             {speedSelectionSupported ? <View ref={speedSelectTriggerRef} collapsable={false}>
               <SpeedModeButton
-                active={serviceTierForView !== "default"}
-                label={serviceTierOptions.find((option) => option.value === serviceTierForView)?.label ?? "Standard"}
+                active={fastModeActive}
+                label={selectedServiceTier.label}
+                shortLabel={selectedServiceTier.shortLabel}
                 onPress={() => openFooterSelect("speed")}
               />
             </View> : null}
@@ -2753,7 +2755,7 @@ export function ChatScreen({
                     );
                   })
                 : footerSelectOpen === "speed" && speedSelectionSupported ? serviceTierOptions.map((item) => {
-                    const selected = item.value === serviceTierForView;
+                    const selected = item.value === selectedServiceTier.value;
                     return (
                       <TouchableOpacity
                         key={item.value}

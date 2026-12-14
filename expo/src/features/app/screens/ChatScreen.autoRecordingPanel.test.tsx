@@ -1996,6 +1996,7 @@ test("chat footer opens advertised speed choices, saves Ultrafast and returns to
   const measure = jest.spyOn(View.prototype, "measureInWindow").mockImplementation((callback) => callback(80, 600, 90, 24));
   const screen = await render(<ChatScreen panelId="speed-panel" />);
   expect(screen.getByText("flash-outline")).toBeTruthy();
+  expect(screen.getByText("Std")).toBeTruthy();
   await fireEvent.press(screen.getByRole("button", { name: "速度設定を開く: Standard" }));
   expect(screen.getByRole("radio", { name: "Standard", checked: true })).toBeTruthy();
   expect(screen.getByRole("radio", { name: "Fast", checked: false })).toBeTruthy();
@@ -2006,6 +2007,7 @@ test("chat footer opens advertised speed choices, saves Ultrafast and returns to
   mockPanelServiceTier = "ultrafast";
   await screen.rerender(<ChatScreen panelId="speed-panel" />);
   expect(screen.getByText("flash")).toBeTruthy();
+  expect(screen.getByText("Ultrafast")).toBeTruthy();
   await fireEvent.press(screen.getByRole("button", { name: "速度設定を開く: Ultrafast" }));
   expect(screen.getByRole("radio", { name: "Ultrafast", checked: true })).toBeTruthy();
   await fireEvent.press(screen.getByRole("radio", { name: "Standard" }));
@@ -2048,13 +2050,13 @@ test("speed menu follows model support and falls back from unsupported saved Ult
     expect(inputBackground()).toBe(themeId === "standard" ? "#fff2cc" : VISUAL_THEMES[themeId].colors.surfaceActionSelected);
     expect(StyleSheet.flatten(screen.getByRole("button", { name: "速度設定を開く: Fast" }).props.style).backgroundColor)
       .toBe(VISUAL_THEMES[themeId].tones.warning.background);
-    expect(screen.getByRole("button", { name: "速度設定を開く: Fast" })).toBeTruthy();
+    expect(screen.getByText("Fast")).toBeTruthy();
     expect(screen.getByTestId("chat-composer-input").props.value).toBe("keep this draft");
 
     mockPanelServiceTier = "default";
     await screen.rerender(chat());
     expect(inputBackground()).toBe(VISUAL_THEMES[themeId].colors.surface);
-    expect(screen.getByRole("button", { name: "速度設定を開く: Standard" })).toBeTruthy();
+    expect(screen.getByText("Std")).toBeTruthy();
     expect(StyleSheet.flatten(screen.getByRole("button", { name: "速度設定を開く: Standard" }).props.style).backgroundColor)
       .toBe("transparent");
     expect(screen.getByTestId("chat-composer-input").props.value).toBe("keep this draft");

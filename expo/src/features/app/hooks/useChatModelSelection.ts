@@ -83,8 +83,8 @@ export function useChatModelSelection(options: {
     options.closePicker(null);
   };
 
-  const serviceTierOptions = [
-    { value: "default", label: "Standard" },
+  const serviceTierOptions: { value: string; label: string; shortLabel?: string }[] = [
+    { value: "default", label: "Standard", shortLabel: "Std" },
     ...Array.from(new Set(modelOptionForView?.serviceTiers ?? []))
       .filter((tier) => tier !== "default")
       .map((tier) => ({ value: tier, label: tier === "fast" || tier === "priority" ? "Fast"
@@ -95,7 +95,7 @@ export function useChatModelSelection(options: {
   return {
     speedSelectionSupported: options.isPanelRuntimeView && serviceTierOptions.length > 1,
     serviceTierOptions,
-    serviceTierForView,
+    selectedServiceTier: serviceTierOptions.find((option) => option.value === serviceTierForView) ?? serviceTierOptions[0],
     selectServiceTier: (serviceTier: string) => {
       if (options.isPanelRuntimeView && serviceTierOptions.some((option) => option.value === serviceTier)) {
         options.updatePanelSettings(options.panelId, { serviceTier });
