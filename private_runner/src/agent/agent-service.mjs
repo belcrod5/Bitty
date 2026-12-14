@@ -515,11 +515,11 @@ export function createAgentService({
     }
     run.activeActions.clear();
     const nativeActivity = String(error?.nativeActivity || "");
-    const nativeKnownStopped = outcome === "completed" || outcome === "interrupted" || nativeActivity === "stopped" || nativeActivity === "not_started";
+    const nativeNotStarted = !run.nativeStartAttempted || nativeActivity === "not_started";
+    const nativeKnownStopped = nativeNotStarted || outcome === "completed" || outcome === "interrupted" || nativeActivity === "stopped";
     const finalOutcome = run.cancelRequested && nativeKnownStopped ? "interrupted" : outcome;
-    if (run.mediaInput) {
-      const mediaOutcome = nativeActivity === "not_started" || !run.nativeStartAttempted ? "not_started"
-        : nativeKnownStopped ? finalOutcome : "unknown";
+    if (run.mediaInput && (!run.mediaInput.existing || run.nativeStartAttempted)) {
+      const mediaOutcome = nativeNotStarted ? "not_started" : nativeKnownStopped ? finalOutcome : "unknown";
       await mediaService.finishInput({ owner: run.subjectId, operationId: run.clientOperationId,
         outcome: mediaOutcome }).catch((error) => log.warn(`[agent] media protection retained: ${errorText(error)}`));
     }
@@ -686,6 +686,9 @@ export function createAgentService({
         // Several turns may queue behind one compact. Re-assert the head turn's
         // selection immediately before native start so a later queued turn does not win early.
         await persistRunSettings(run, run.sessionRef);
+      }
+      if (run.mediaInput && !run.cancelRequested) {
+        await mediaService.beginInput({ owner: run.subjectId, operationId: run.clientOperationId, runId: run.runId });
       }
       if (run.cancelRequested) {
         await finish(run, "interrupted");

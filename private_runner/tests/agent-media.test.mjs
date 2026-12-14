@@ -57,9 +57,9 @@ test("two identical image-only inputs have distinct durable native paths and exa
   }
 });
 
-function serviceWithMedia(media, startNative, inputSupported = true, operations = operationStore()) {
+function serviceWithMedia(media, startNative, inputSupported = true, operations = operationStore(), sessions = sessionStore()) {
   return createAgentService({
-    mediaService: media, operationStore: operations, sessionStore: sessionStore(),
+    mediaService: media, operationStore: operations, sessionStore: sessions,
     resolveCanonicalCwd: async (cwd) => cwd,
     workspaceAdmission: { assertAllowed: async (_owner, cwd) => cwd },
     backends: [{ backendId: "codex", resolveSessionCwd: async () => "/work", getStatus: async () => ({
@@ -96,6 +96,61 @@ test("service pins before native start, passes only the operation path, and pres
   const operation = await media.getOperation({ owner: "owner", operationId: "op-1" });
   assert.equal(operation.status, "completed");
   assert.equal(operation.runId, first.runId);
+});
+
+test("restart while waiting for compaction frees the draft for a fresh send and fences the old run", async (t) => {
+  const { media, directory } = await fixture(t);
+  const owner = "owner";
+  const sessionRef = { backendId: "codex", nativeSessionId: "session-1" };
+  const sessions = sessionStore();
+  await sessions.bind(sessionRef, "/work", "neutral");
+  const { lease } = await sessions.acquire({ sessionRef, mode: "neutral", owner: "agent-service", runId: "agent_compact_test" });
+  const draft = { scopeId: sessionRef.nativeSessionId, draftId: "draft-1" };
+  const scope = { owner, backendId: "codex", sessionId: sessionRef.nativeSessionId };
+  await media.putDraft({ ...scope, ...draft, expectedRevision: 0, text: "hello", mediaIds: [] });
+  const request = { backendId: "codex", sessionRef, clientOperationId: "queued",
+    draft: { ...draft, revision: 1 }, input: { blocks: [{ type: "text", text: "hello" }] } };
+  const calls = [];
+  const startNative = async ({ clientOperationId, onNativeTurnStarted, emit }) => {
+    calls.push(clientOperationId);
+    await onNativeTurnStarted({ threadId: sessionRef.nativeSessionId, turnId: "turn-1" });
+    emit("turn.started", {});
+    return { outcome: "completed" };
+  };
+  const service = serviceWithMedia(media, startNative, true, operationStore(), sessions);
+  const queued = await service.startTurn(request, { subjectId: owner });
+  const reopened = createChatMediaStore({ directory: path.join(directory, "media") });
+  t.after(() => reopened.close());
+  try {
+    assert.equal(queued.queued, true);
+    assert.equal((await media.getOperation({ owner, operationId: "queued" })).status, "unknown");
+    assert.equal((await reopened.getOperation({ owner, operationId: "queued" })).status, "not_started");
+    assert.equal((await reopened.getDraft({ ...scope, ...draft })).draft.text, "hello");
+    assert.deepEqual((await reopened.getInputHistory(scope)).inputs, []);
+  } finally {
+    await sessions.settle(sessionRef, lease.generation, "released");
+  }
+  assert.equal((await queued.completion).outcome, "failed");
+  const restarted = serviceWithMedia(reopened, startNative);
+  const retry = await restarted.startTurn({ ...request, clientOperationId: "fresh" }, { subjectId: owner });
+  assert.equal((await retry.completion).outcome, "completed");
+  assert.deepEqual(calls, ["fresh"]);
+});
+
+test("an ambiguous native start remains protected across restart and operation-store eviction", async (t) => {
+  const { media, directory, uploaded } = await fixture(t);
+  const request = imageRequest(uploaded.mediaId);
+  const service = serviceWithMedia(media, async () => { throw new Error("lost native acknowledgement"); });
+  const first = await service.startTurn(request, { subjectId: "owner" });
+  assert.equal((await first.completion).outcome, "failed");
+  await media.close();
+  const reopened = createChatMediaStore({ directory: path.join(directory, "media") });
+  t.after(() => reopened.close());
+  let invoked = false;
+  const retry = await serviceWithMedia(reopened, async () => { invoked = true; }).startTurn(request, { subjectId: "owner" });
+  assert.equal((await retry.completion).outcome, "failed");
+  assert.equal(invoked, false);
+  assert.equal((await reopened.getOperation({ owner: "owner", operationId: "op-1" })).status, "unknown");
 });
 
 test("unsupported backend refuses managed images before pinning or native work", async (t) => {

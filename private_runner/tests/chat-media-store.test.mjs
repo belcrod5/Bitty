@@ -242,6 +242,32 @@ test("new original shards and operation directories sync every parent entry befo
     < events.findIndex((event) => event.stage === "original_committed"));
 });
 
+test("restart only releases prepared pins, preserving in-flight, accepted and legacy unknown inputs", async (t) => {
+  const { store, directory } = await fixture(t);
+  const image = await upload(store);
+  const scope = { owner, backendId: "codex", sessionId: "session" };
+  for (const operationId of ["queued", "starting", "accepted", "legacy"]) {
+    await store.pinInput({ ...scope, operationId, mediaIds: [image.mediaId] });
+  }
+  await store.beginInput({ owner, operationId: "starting", runId: "run-1" });
+  await store.bindInput({ ...scope, operationId: "accepted", accepted: true });
+  const snapshot = { ...scope, itemIds: ["media-operation:queued"] };
+  const before = await store.snapshot(snapshot);
+  await store.close();
+  const db = new DatabaseSync(path.join(directory, "index.sqlite"));
+  db.exec("UPDATE operations SET outcome='unknown' WHERE id='legacy'");
+  const next = createChatMediaStore({ directory, processImage });
+  t.after(async () => { db.close(); await next.close(); });
+  for (const [operationId, status] of Object.entries({ queued: "not_started", starting: "unknown", accepted: "accepted", legacy: "unknown" })) {
+    assert.equal((await next.getOperation({ owner, operationId })).status, status);
+  }
+  const after = await next.snapshot(snapshot);
+  assert.ok(after.mediaRevision > before.mediaRevision);
+  assert.deepEqual(after.items[0].images, []);
+  const pins = db.prepare("SELECT ref_id FROM refs WHERE kind='operation' ORDER BY ref_id").all();
+  assert.deepEqual(pins.map((pin) => pin.ref_id), ["accepted", "legacy", "starting"]);
+});
+
 test("definitive non-start removes pending media and advances revision with unchanged native history", async (t) => {
   const { store } = await fixture(t);
   const image = await upload(store);
