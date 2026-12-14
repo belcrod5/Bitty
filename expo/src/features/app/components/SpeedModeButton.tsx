@@ -13,7 +13,12 @@ import Reanimated, {
 import { useReduceMotionEnabled } from "../hooks/useReduceMotionEnabled";
 import { useVisualTheme } from "../theme/VisualThemeContext";
 
-export function SpeedModeButton({ active, label, onPress }: { active: boolean; label: string; onPress: () => void }) {
+export function SpeedModeButton({ active, label, shortLabel = label, onPress }: {
+  active: boolean;
+  label: string;
+  shortLabel?: string;
+  onPress: () => void;
+}) {
   const { theme } = useVisualTheme();
   const reduceMotion = useReduceMotionEnabled();
   const opacity = useSharedValue(1);
@@ -46,7 +51,7 @@ export function SpeedModeButton({ active, label, onPress }: { active: boolean; l
         <Ionicons name={active ? "flash" : "flash-outline"} size={14}
           color={active ? theme.tones.warning.foreground : theme.colors.textMuted} />
       </Reanimated.View>
-      <Text style={{ color: active ? theme.tones.warning.foreground : theme.colors.textMuted, fontSize: 11 }}>{label}</Text>
+      <Text style={{ color: active ? theme.tones.warning.foreground : theme.colors.textMuted, fontSize: 11 }}>{shortLabel}</Text>
     </TouchableOpacity>
   );
 }
