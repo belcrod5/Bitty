@@ -50,7 +50,11 @@ export function createSkiaBoardHttpHandler({
     "/skia-board/ingest-directories": {
       method: "POST",
       maxBytes: INGEST_DIRECTORIES_BODY_MAX_BYTES,
-      handle: (body) => service.syncIngestDirectories(body),
+      // 旧アプリ互換。送信された一覧は保存せず、現在のドロワーの登録先を返す。
+      handle: async (body) => {
+        if (!Array.isArray(body?.directories)) throw new Error("directories must be an array");
+        return { ingestDirectories: await ingest.getIngestDirectories() };
+      },
     },
   };
 

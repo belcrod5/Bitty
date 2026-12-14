@@ -10,14 +10,12 @@ import {
 } from "react";
 import { AppState } from "react-native";
 import { useChatScreen } from "./ChatScreenContext";
-import { useConversation } from "./ConversationContext";
 import { useRunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketContext";
 import { shouldHandleReadyTransition } from "../utils/resumeSync";
 import {
   fetchSkiaBoard,
   importSkiaBoard,
   postSkiaBoardOps,
-  syncSkiaBoardIngestDirectories,
   type SkiaBoardRunnerSnapshot,
 } from "../utils/skiaBoardRunnerApi";
 import {
@@ -87,7 +85,6 @@ type ServerBoardState = {
 export function SkiaBoardProvider({ children }: { children: ReactNode }) {
   const { runnerUrl, runnerToken } = useChatScreen();
   const runnerWebSocketManager = useRunnerWebSocketManager();
-  const { registeredDirectories } = useConversation();
 
   const [state, setState] = useState<SkiaBoardState | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -304,32 +301,6 @@ export function SkiaBoardProvider({ children }: { children: ReactNode }) {
     void refreshFromServer();
     void flushPendingOps();
   }, [flushPendingOps, refreshFromServer, runnerToken, runnerUrl]);
-
-  // 自端末の登録ディレクトリをランナーへ送り、自動カード追加(ingest)の対象を
-  // 和集合で共有する。同一内容の再送はしない。失敗は次の変化時に再試行される。
-  const lastSyncedDirectoriesRef = useRef("");
-  useEffect(() => {
-    if (!runnerUrl.trim() || !runnerToken.trim()) return;
-    const directories = Array.from(new Set(
-      registeredDirectories
-        .map((directory) => String(directory.path || "").trim())
-        .filter(Boolean)
-    )).sort();
-    if (directories.length <= 0) return;
-    const key = directories.join("\n");
-    if (key === lastSyncedDirectoriesRef.current) return;
-    let cancelled = false;
-    void syncSkiaBoardIngestDirectories({ runnerUrl, runnerToken }, { directories })
-      .then(() => {
-        if (!cancelled) lastSyncedDirectoriesRef.current = key;
-      })
-      .catch((error) => {
-        console.warn("[skia_board] failed to sync ingest directories", error);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [registeredDirectories, runnerToken, runnerUrl]);
 
   // 他デバイスの変更通知。送信中はflush側の409処理に任せる。保留opが残っている
   // (前回送信失敗など)なら、接続が生きている合図なので再送を優先する。

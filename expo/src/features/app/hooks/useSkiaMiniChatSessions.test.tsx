@@ -14,7 +14,6 @@ import {
   fetchSkiaBoard,
   importSkiaBoard,
   postSkiaBoardOps,
-  syncSkiaBoardIngestDirectories,
 } from "../utils/skiaBoardRunnerApi";
 import { fetchRunnerSessionSummaries } from "../utils/runnerSessionSummaries";
 import { applySkiaBoardOpsLocally } from "../utils/skiaBoardRunnerOps";
@@ -80,7 +79,6 @@ jest.mock("../utils/skiaBoardRunnerApi", () => ({
   fetchSkiaBoard: jest.fn(),
   importSkiaBoard: jest.fn(),
   postSkiaBoardOps: jest.fn(),
-  syncSkiaBoardIngestDirectories: jest.fn(),
 }));
 jest.mock("../utils/runnerSessionSummaries", () => ({ fetchRunnerSessionSummaries: jest.fn() }));
 
@@ -92,7 +90,6 @@ const mockMutatePersistedSettings = jest.mocked(mutatePersistedSettings);
 const mockFetchSkiaBoard = jest.mocked(fetchSkiaBoard);
 const mockImportSkiaBoard = jest.mocked(importSkiaBoard);
 const mockPostSkiaBoardOps = jest.mocked(postSkiaBoardOps);
-const mockSyncSkiaBoardIngestDirectories = jest.mocked(syncSkiaBoardIngestDirectories);
 const mockFetchSkiaBoardSessionSummaries = jest.mocked(fetchRunnerSessionSummaries);
 const workspaceDirectory = {
   id: "workspace",
@@ -147,7 +144,6 @@ beforeEach(() => {
     persistedFile = mutate(persistedFile);
   });
   mockFetchSkiaBoard.mockImplementation(async () => runnerSnapshot());
-  mockSyncSkiaBoardIngestDirectories.mockResolvedValue({ ingestDirectories: [] });
   mockFetchSkiaBoardSessionSummaries.mockResolvedValue([]);
   mockImportSkiaBoard.mockImplementation(async (_auth, { board }) => {
     if (runnerStore.initialized) {
@@ -1167,24 +1163,6 @@ describe("useSkiaMiniChatSessions", () => {
 
     expect(mockFetchSkiaBoardSessionSummaries).not.toHaveBeenCalled();
     expect(result.current.sessions.map((item) => item.sessionId)).toEqual(["session-1"]);
-  });
-
-  it("syncs registered directories to the runner once per content", async () => {
-    seedRunnerBoard([sessionCard("session-1", 0, 0)]);
-    mockConversation([session(1)]);
-
-    const { rerender } = await renderHook(() => useSkiaBoard(), { wrapper: BoardWrapper });
-    await flush();
-
-    expect(mockSyncSkiaBoardIngestDirectories).toHaveBeenCalledTimes(1);
-    expect(mockSyncSkiaBoardIngestDirectories.mock.calls[0][1]).toEqual({
-      directories: ["/workspace"],
-    });
-
-    // 同一内容の再レンダリングでは再送しない。
-    await rerender(undefined as never);
-    await flush();
-    expect(mockSyncSkiaBoardIngestDirectories).toHaveBeenCalledTimes(1);
   });
 
   it("retries loading the runner board after a transient fetch failure", async () => {

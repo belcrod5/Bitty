@@ -1,9 +1,6 @@
 // Skiaボード状態のランナー側ストア。デバイス間で共有するボード配置の正本を
 // logs/skia_board_state.json に持ち、revision楽観ロックで複数デバイスの同時編集を守る。
 //
-// - 差分op適用・引き継ぎ(import)・ingest対象ディレクトリの和集合同期を提供する
-// - revision は「ボード内容」の単調カウンタ。ingestDirectories の変更はボード表示に
-//   影響しないため revision を上げない(opの楽観ロックを無駄に失敗させない)
 // - 読み書きの失敗はフェイルクローズ(以後 unavailable エラー)。ユーザーの配置データを
 //   壊れた読み取り結果で上書きしない
 // - origin は "import"(アプリからの引き継ぎ) または "ingest"(ランナー自動生成) で、
@@ -31,7 +28,6 @@ import {
 
 export const SKIA_BOARD_STORE_MAX_BYTES = 4 * 1024 * 1024;
 export const SKIA_BOARD_MAX_OPS_PER_REQUEST = 100;
-export const SKIA_BOARD_MAX_INGEST_DIRECTORIES = 100;
 
 export class SkiaBoardRevisionConflictError extends Error {
   constructor(snapshot) {
@@ -76,14 +72,6 @@ export class SkiaBoardValidationError extends Error {
   }
 }
 
-function normalizeIngestDirectories(rawList) {
-  return Array.from(new Set(
-    (Array.isArray(rawList) ? rawList : [])
-      .map((value) => String(value || "").trim())
-      .filter((value) => !!value)
-  )).slice(0, SKIA_BOARD_MAX_INGEST_DIRECTORIES);
-}
-
 const OP_APPLIERS = {
   moveCard: (board, op) => moveSkiaBoardCard(
     board,
@@ -123,9 +111,6 @@ export function createSkiaBoardService({
   now = () => new Date(),
   fileSystem = defaultFileSystem,
   broadcast = () => {},
-  // ingestDirectoriesの保存前正規化(server-runtimeはrealpath解決の
-  // resolveCanonicalDirectoryIdentityを注入する)。失敗したエントリは取り込まない。
-  normalizeDirectory = (value) => value,
 } = {}) {
   if (!storePath) throw new Error("storePath is required");
 
@@ -147,7 +132,6 @@ export function createSkiaBoardService({
       userEdited: false,
       initializedAt: null,
       board: null,
-      ingestDirectories: [],
     };
   }
 
@@ -194,26 +178,7 @@ export function createSkiaBoardService({
       userEdited: parsed.userEdited === true,
       initializedAt: typeof parsed.initializedAt === "string" ? parsed.initializedAt : null,
       board: origin ? normalizeSkiaBoardState(parsed.board) : null,
-      ingestDirectories: await canonicalizeIngestDirectories(
-        normalizeIngestDirectories(parsed.ingestDirectories)
-      ),
     };
-  }
-
-  // 旧バージョンが未正規化のまま保存したエントリも読み込み時に正規化して照合を揃える。
-  // 解決できないエントリは元の値のまま保持する(設定を黙って失わせない)。
-  async function canonicalizeIngestDirectories(directories) {
-    const canonical = [];
-    for (const directory of directories) {
-      let resolved = directory;
-      try {
-        resolved = String(await normalizeDirectory(directory) || "").trim() || directory;
-      } catch {
-        resolved = directory;
-      }
-      if (!canonical.includes(resolved)) canonical.push(resolved);
-    }
-    return canonical;
   }
 
   function ensureLoaded() {
@@ -235,7 +200,6 @@ export function createSkiaBoardService({
       initializedAt: nextStore.initializedAt,
       updatedAt: now().toISOString(),
       board: nextStore.board,
-      ingestDirectories: nextStore.ingestDirectories,
     };
     const text = `${JSON.stringify(payload, null, 2)}\n`;
     if (Buffer.byteLength(text) > SKIA_BOARD_STORE_MAX_BYTES) {
@@ -277,16 +241,14 @@ export function createSkiaBoardService({
     };
   }
 
-  async function commit(nextStore, { notify = true } = {}) {
+  async function commit(nextStore) {
     await persist(nextStore);
     store = nextStore;
-    if (notify) {
-      // 通知の失敗で「永続化は成功したのにリクエストがエラー」にしない。
-      try {
-        broadcast({ revision: store.revision });
-      } catch (error) {
-        console.warn("[skia-board] failed to broadcast board update", error);
-      }
+    // 通知の失敗で「永続化は成功したのにリクエストがエラー」にしない。
+    try {
+      broadcast({ revision: store.revision });
+    } catch (error) {
+      console.warn("[skia-board] failed to broadcast board update", error);
     }
   }
 
@@ -367,48 +329,6 @@ export function createSkiaBoardService({
     });
   }
 
-  // 各端末の登録ディレクトリを和集合でマージする(ingest対象の正本づくり)。
-  // ボード内容は変わらないため revision は上げず、通知もしない。
-  function syncIngestDirectories(body) {
-    return serialize(async () => {
-      if (!body || typeof body !== "object" || Array.isArray(body)) {
-        throw new SkiaBoardValidationError("request body must be an object");
-      }
-      if (!Array.isArray(body.directories)) {
-        throw new SkiaBoardValidationError("directories must be an array");
-      }
-      const canonical = [];
-      for (const directory of normalizeIngestDirectories(body.directories)) {
-        try {
-          const resolved = String(await normalizeDirectory(directory) || "").trim();
-          if (resolved) canonical.push(resolved);
-        } catch (error) {
-          console.warn(`[skia-board] skipping unresolvable ingest directory: ${directory}`, error);
-        }
-      }
-      const additions = normalizeIngestDirectories(canonical)
-        .filter((directory) => !store.ingestDirectories.includes(directory));
-      if (additions.length <= 0) {
-        return { ingestDirectories: store.ingestDirectories };
-      }
-      const merged = [...store.ingestDirectories, ...additions]
-        .slice(0, SKIA_BOARD_MAX_INGEST_DIRECTORIES);
-      if (merged.length < store.ingestDirectories.length + additions.length) {
-        console.warn(
-          `[skia-board] ingest directories exceed ${SKIA_BOARD_MAX_INGEST_DIRECTORIES}; dropping the overflow`
-        );
-      }
-      await commit({ ...store, ingestDirectories: merged }, { notify: false });
-      return { ingestDirectories: store.ingestDirectories };
-    });
-  }
-
-  async function getIngestDirectories() {
-    if (unavailableReason) throw new SkiaBoardStoreUnavailableError(unavailableReason);
-    await ensureLoaded();
-    return store.ingestDirectories.slice();
-  }
-
   // 新しいセッションの自動カード追加。書き手をランナー1箇所に集約する。
   // userEdited は変更しない(自動生成のみのボードは引き継ぎ(import)で上書き可能なまま)。
   function ingestSessions(candidatesRaw) {
@@ -440,8 +360,6 @@ export function createSkiaBoardService({
     getBoard,
     applyOps,
     importBoard,
-    syncIngestDirectories,
-    getIngestDirectories,
     ingestSessions,
   };
 }
