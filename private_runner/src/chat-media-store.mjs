@@ -176,6 +176,13 @@ export function createChatMediaStore({
           WHERE operations.outcome NOT IN ('completed','interrupted','failed','not_started')`);
         run("INSERT INTO metadata VALUES('operationPinsMigrated','1')");
       });
+      // Only prepared inputs are provably unstarted. Older unknown rows may
+      // already have reached the backend even when its acknowledgement was lost.
+      transaction(() => {
+        for (const row of all("SELECT owner,id,backend,session FROM operations WHERE outcome='prepared' AND accepted=0")) {
+          markNotStarted(row.owner, row.id, row.backend, row.session);
+        }
+      });
       if (!get("SELECT 1 FROM metadata WHERE key='originalBytes'")) {
         run("INSERT INTO metadata SELECT 'originalBytes',CAST(COALESCE(SUM(stored_size),0) AS TEXT) FROM media");
       }
@@ -498,6 +505,11 @@ export function createChatMediaStore({
     }));
   }
 
+  function markNotStarted(owner, operationId, backendId, sessionId) {
+    run("UPDATE operations SET outcome='not_started' WHERE owner=? AND id=?", owner, operationId);
+    run("DELETE FROM refs WHERE owner=? AND kind='operation' AND ref_id=?", owner, operationId);
+    bump(owner, backendId, sessionId);
+  }
   async function pinInput({ owner, operationId, backendId, sessionId = "", text: value = "", mediaIds, draft }) {
     owner = text(owner, "owner"); operationId = text(operationId, "operationId", 256);
     backendId = text(backendId, "backendId", 64); mediaIds = ids(mediaIds);
@@ -515,11 +527,11 @@ export function createChatMediaStore({
         const images = mediaIds.map((id) => {
           const row = owned(owner, id);
           if (row.state !== "ready") throw mediaError(409, "media_not_ready");
-          ref(owner, "operation", operationId, id);
+          if (!previous) ref(owner, "operation", operationId, id);
           return descriptor(row);
         });
-        run(`INSERT OR IGNORE INTO operations(owner,id,backend,session,text,media_ids,request_hash,created,draft_scope,draft_id,draft_revision)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?)`, owner, operationId, backendId, sessionId, value, JSON.stringify(mediaIds), hash, now(),
+        run(`INSERT OR IGNORE INTO operations(owner,id,backend,session,text,media_ids,request_hash,created,draft_scope,draft_id,draft_revision,outcome)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,'prepared')`, owner, operationId, backendId, sessionId, value, JSON.stringify(mediaIds), hash, now(),
         draft?.scopeId || sessionId, draft?.draftId || "", draft?.revision || 0);
         return { images, existing: Boolean(previous) };
       });
@@ -563,13 +575,16 @@ export function createChatMediaStore({
       } catch (error) {
         // These aliases are prepared before the caller can invoke native Codex.
         // Never weaken a pre-existing operation whose native state may be unknown.
-        if (!result.existing) transaction(() => {
-          run("UPDATE operations SET outcome='not_started' WHERE owner=? AND id=?", owner, operationId);
-          run("DELETE FROM refs WHERE owner=? AND kind='operation' AND ref_id=?", owner, operationId);
-          bump(owner, backendId, sessionId);
-        });
+        if (!result.existing) transaction(() => markNotStarted(owner, operationId, backendId, sessionId));
         throw error;
       }
+    });
+  }
+  function beginInput({ owner, operationId, runId }) {
+    return serialized(() => {
+      const result = run(`UPDATE operations SET outcome='unknown',run_id=?
+        WHERE owner=? AND id=? AND outcome='prepared' AND accepted=0`, runId, owner, operationId);
+      if (!result.changes) throw mediaError(409, "media_operation_conflict");
     });
   }
   function bindInput({ owner, operationId, sessionId, itemId = "", runId = "", nativeTurnId = "", accepted = false }) {
@@ -609,13 +624,10 @@ export function createChatMediaStore({
       const row = get("SELECT * FROM operations WHERE owner=? AND id=?", owner, operationId);
       if (!row) return;
       if (outcome === "not_started" && row.accepted) throw mediaError(409, "media_operation_conflict");
-      if (["completed", "interrupted", "failed"].includes(row.outcome)) return;
+      if (["completed", "interrupted", "failed", "not_started"].includes(row.outcome)) return;
+      if (outcome === "not_started") return markNotStarted(owner, operationId, row.backend, row.session);
       run("UPDATE operations SET outcome=? WHERE owner=? AND id=?", text(outcome, "outcome", 64), owner, operationId);
-      if (outcome === "not_started") {
-        run("DELETE FROM refs WHERE owner=? AND kind='operation' AND ref_id=?", owner, operationId);
-        if (row.outcome !== "not_started") bump(owner, row.backend, row.session);
-      }
-      else if (["completed", "interrupted", "failed"].includes(outcome)) {
+      if (["completed", "interrupted", "failed"].includes(outcome)) {
         for (const id of JSON.parse(row.media_ids)) {
           ref(owner, "archive", operationId, id);
           run("DELETE FROM refs WHERE owner=? AND kind='upload' AND media_id=?", owner, id);
@@ -898,7 +910,7 @@ export function createChatMediaStore({
     await generatedRetention?.close();
     if (db) { db.close(); db = null; }
   }
-  return { identity, getDescriptor, getUpload, getDraft, putDraft, pinInput, bindInput, finishInput, getOperation,
+  return { identity, getDescriptor, getUpload, getDraft, putDraft, pinInput, beginInput, bindInput, finishInput, getOperation,
     snapshot, getInputHistory, findInputHistoryByPaths, beginImport, markUnavailable, openReadable, recover, collectGarbage,
     collectGeneratedGarbage, close,
     upload: ingest, importGenerated: ingest };
