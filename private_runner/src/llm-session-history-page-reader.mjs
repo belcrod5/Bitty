@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { openLlmSessionRollout } from "./llm-session-rollout-file.mjs";
 
-const CURSOR_VERSION = 1;
+// Refresh cached pages whose tool images previously had no retained source.
+const CURSOR_VERSION = 2;
 const CHUNK_BYTES = 64 * 1024;
 const MAX_JSON_LINE_BYTES = 256 * 1024;
 const CURSOR_HASH_BYTES = 128;
@@ -259,7 +260,7 @@ export function createLlmSessionHistoryPageReader(deps) {
     const sampled = `${prefix}\n${suffix}`;
     if (/"type"\s*:\s*"(?:function_call_output|custom_tool_call_output)"/.test(sampled)
       && /"output"\s*:\s*\[/.test(prefix)
-      && /(?:^|[^\\])"type"\s*:\s*"(?:input_image|image)"/.test(sampled)) {
+      && /(?:^|[^\\])"type"\s*:\s*"(?:input_image|inputImage|image)"/.test(sampled)) {
       const nativeId = sampled.match(/"(?:call_id|callId)"\s*:\s*"([^"\\]{1,1024})"/)?.[1] || "";
       const timestamp = sampled.match(/"timestamp"\s*:\s*"([^"\\]{1,64})"/)?.[1] || "";
       return { row: { role: "assistant", content: "", at: normalizeSessionUpdatedAt(timestamp) || "", kind: "image",
@@ -593,6 +594,24 @@ export function createLlmSessionHistoryPageReader(deps) {
           item.row.inheritedFromParent = true;
         }
       }
+      // Keep inline bytes out of rows and cursors. Only re-read selected records
+      // on demand while the same (possibly decompressed) rollout is open.
+      async function pageMessages(selected) {
+        for (const { row, start, end } of selected) {
+          if (!row.imageItem || !opts.importImage) continue;
+          await opts.importImage(row.imageItem, {
+            byteLength: end - start,
+            async read() {
+              const buffer = Buffer.alloc(end - start);
+              const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
+              if (bytesRead !== buffer.length) return null;
+              const record = JSON.parse(buffer.toString("utf8"));
+              return record.type === "response_item" || record.type === "event_msg" ? record.payload : null;
+            },
+          });
+        }
+        return selected.map((item) => item.row);
+      }
       if (deltaMode) {
         const ascending = [...availableRows].sort((left, right) => left.start - right.start);
         const freshRows = [];
@@ -618,7 +637,7 @@ export function createLlmSessionHistoryPageReader(deps) {
         const latestEnd = moreAfter ? selectedFresh[selectedFresh.length - 1].end : fileSize;
         const latestCursor = await encodePositionCursor(handle, stat, sessionId, latestEnd);
         return {
-          messages: selected.map((item) => item.row),
+          messages: await pageMessages(selected),
           olderCursor: null,
           latestCursor,
           moreAfter,
@@ -647,7 +666,7 @@ export function createLlmSessionHistoryPageReader(deps) {
       // pages), so any response can seed a later sinceCursor delta.
       const latestCursor = await encodePositionCursor(handle, stat, sessionId, fileSize);
       return {
-        messages: selected.map((item) => item.row),
+        messages: await pageMessages(selected),
         olderCursor,
         latestCursor,
         isSubagent: header.isSubagent,

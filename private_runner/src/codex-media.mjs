@@ -1,6 +1,9 @@
 import path from "node:path";
 
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
+const MAX_PENDING_BYTES = 48 * 1024 * 1024;
+const GENERATION_TYPES = new Set(["imageGeneration", "image_generation_call", "image_generation_end"]);
+const TOOL_OUTPUT_TYPES = new Set(["function_call_output", "custom_tool_call_output"]);
 const IMAGE_CONTENT_TYPES = new Set(["image", "inputImage", "input_image", "localImage"]);
 
 function isImageBlock(block) {
@@ -8,12 +11,18 @@ function isImageBlock(block) {
     && /^image\//.test(String(block.resource?.mimeType || "")) && typeof block.resource?.blob === "string");
 }
 
+export function codexMediaItemId(item) {
+  return TOOL_OUTPUT_TYPES.has(item?.type) || item?.type === "image_generation_end"
+    ? item.call_id || item.callId || item.id : item?.id;
+}
+
 export function codexImageSources(item) {
-  if (item?.type === "imageGeneration" || item?.type === "image_generation_call") {
+  if (GENERATION_TYPES.has(item?.type)) {
     return [{ blockId: "image", result: item.result, localPath: item.savedPath }];
   }
   const blocks = item?.type === "mcpToolCall" ? item.result?.content
-    : item?.type === "dynamicToolCall" ? item.contentItems : null;
+    : item?.type === "dynamicToolCall" ? item.contentItems
+    : TOOL_OUTPUT_TYPES.has(item?.type) ? item.output : null;
   let imageIndex = 0;
   return (Array.isArray(blocks) ? blocks : []).flatMap((block) => {
     if (!isImageBlock(block)) return [];
@@ -41,17 +50,18 @@ export function createCodexMediaAdapter({ store, owner, nativeStoreId, generated
   let pendingBytes = 0;
   let pendingCount = 0;
 
-  async function importItem(item, { sessionId, turnId = "", cwd = "" } = {}) {
-    if (!store || !sessionId || !item?.id) return null;
-    const blocks = codexImageSources(item);
+  async function importItem(item, { sessionId, turnId = "", cwd = "", history } = {}) {
+    const itemId = codexMediaItemId(item);
+    if (!store || !sessionId || !itemId) return null;
+    let blocks = codexImageSources(item);
+    let readHistory = history?.read;
     if (!blocks.length) return null;
-    const itemId = item.id;
     const nativeFileId = typeof item.fileId === "string" ? item.fileId : "";
     // Each admitted item may hold several inline sources while they are saved.
     // Reserve their combined size before the first await, not just the current image.
-    const size = blocks.reduce((total, block) => total + (typeof block.result === "string"
+    const size = history?.byteLength ?? blocks.reduce((total, block) => total + (typeof block.result === "string"
       ? Buffer.byteLength(block.result) : 0), 0);
-    const admitted = pendingCount < 3 && pendingBytes + size <= 48 * 1024 * 1024;
+    const admitted = pendingCount < 3 && pendingBytes + size <= MAX_PENDING_BYTES;
     item = null;
     if (admitted) {
       pendingCount += 1;
@@ -60,15 +70,17 @@ export function createCodexMediaAdapter({ store, owner, nativeStoreId, generated
       for (const block of blocks) delete block.result;
     }
     try {
-      for (const block of blocks) {
+      for (let index = 0; index < blocks.length; index++) {
+        const block = blocks[index];
         const source = { nativeStoreId, backendId: "codex", sessionId, turnId, itemId, blockId: block.blockId,
           ...(nativeFileId ? { nativeFileId } : {}) };
         // The source tombstone is authoritative. Do not decode old inline
         // bytes or reopen native saved files when history is read again.
-        const current = await store.beginImport({ owner, source });
-        if (current.expired) { delete block.result; continue; }
+        const current = await store.beginImport({ owner, source, fromHistory: Boolean(history) });
+        if (!current || current.expired) { delete block.result; continue; }
         if (!admitted) {
-          await store.markUnavailable({ owner, source, reason: "image_import_busy" });
+          await store.markUnavailable({ owner, source,
+            reason: size > MAX_PENDING_BYTES ? "image_source_too_large" : "image_import_busy" });
           continue;
         }
         const allowedRoots = [generatedRoot, cwd].filter(Boolean).map((root) => path.resolve(root));
@@ -81,11 +93,23 @@ export function createCodexMediaAdapter({ store, owner, nativeStoreId, generated
             // An absent native saved file can still have an inline result.
           }
         }
-        const data = decodeImage(block.result);
-        delete block.result;
+        if (readHistory) {
+          // A large record initially has just one placeholder. Load all of its
+          // blocks once, after admission and the existing-source check.
+          const payload = await readHistory().catch(() => null);
+          readHistory = null;
+          const id = codexMediaItemId(payload);
+          const sources = codexImageSources(payload);
+          if ((!id || id === itemId) && sources[index]?.blockId === block.blockId) blocks = sources;
+        }
+        const data = decodeImage(blocks[index].result);
+        delete blocks[index].result;
         if (data) {
           try { await store.importGenerated({ owner, source, data }); }
-          catch { await store.markUnavailable({ owner, source, reason: "image_import_failed" }); }
+          catch (error) {
+            await store.markUnavailable({ owner, source,
+              reason: error.code === "media_intake_busy" ? "image_import_busy" : "image_import_failed" });
+          }
         } else {
           await store.markUnavailable({ owner, source,
             reason: nativeFileId ? "native_file_unavailable" : "image_source_unavailable" });
@@ -98,6 +122,7 @@ export function createCodexMediaAdapter({ store, owner, nativeStoreId, generated
         pendingBytes -= size;
       }
     }
+    if (history) return;
     const snapshot = await store.snapshot({ owner, backendId: "codex", sessionId, itemIds: [itemId] });
     return { images: snapshot.items[0].images, storeId: snapshot.storeId, subjectId: snapshot.subjectId,
       mediaSnapshotRevision: snapshot.mediaRevision };
@@ -112,12 +137,12 @@ function stripImageContent(blocks) {
 
 function legacyItem(item) {
   if (!item || typeof item !== "object") return item;
-  if (item.type === "imageGeneration" || item.type === "image_generation_call") return null;
+  if (GENERATION_TYPES.has(item.type)) return null;
   if (item.type === "mcpToolCall" && item.result && typeof item.result === "object") {
     return { ...item, result: { ...item.result, content: stripImageContent(item.result.content) } };
   }
   if (item.type === "dynamicToolCall") return { ...item, contentItems: stripImageContent(item.contentItems) };
-  if (["function_call_output", "custom_tool_call_output"].includes(item.type) && Array.isArray(item.output)) {
+  if (TOOL_OUTPUT_TYPES.has(item.type) && Array.isArray(item.output)) {
     return { ...item, output: stripImageContent(item.output) };
   }
   if ((item.type === "userMessage" || item.type === "agentMessage" || item.type === "message") && Array.isArray(item.content)) {

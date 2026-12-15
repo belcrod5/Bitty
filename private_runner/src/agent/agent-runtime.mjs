@@ -181,10 +181,13 @@ export function createPrivateRunnerAgentRuntime({
         })),
       };
     },
-    async readHistory({ sessionRef, cursor, sinceCursor, limit }) {
+    async readHistory({ sessionRef, cursor, sinceCursor, limit, importImages }) {
       const cwd = await resolveCodexSessionCwd(sessionRef);
       const page = await listMessages(sessionRef.nativeSessionId, {
         source: "all", directory: cwd, cursor, sinceCursor, limit,
+        importImage: importImages && codexMedia && ((item, history) => codexMedia.importItem(item, {
+          sessionId: sessionRef.nativeSessionId, cwd, history,
+        }).catch(() => log.warn("[codex-media] History image could not be retained"))),
       });
       let messages = page.messages;
       let mediaSnapshot;
@@ -226,32 +229,14 @@ export function createPrivateRunnerAgentRuntime({
         }
         messages.sort((left, right) => String(left.at || "").localeCompare(String(right.at || "")));
         mediaSnapshot = await mediaService.snapshot({ ...scope, itemIds: messages.map((message) => message.imageItem?.id || message.itemId) });
-        const byItem = new Map(mediaSnapshot.items.map((item) => [item.itemId, item]));
-        for (const message of messages) {
-          const item = byItem.get(message.imageItem?.id || message.itemId);
-          if (item?.images.length) message.images = item.images;
-          message.mediaSnapshotRevision = mediaSnapshot.mediaRevision;
-          if (message.imageItem && !message.images?.length) {
-            for (const block of codexImageSources(message.imageItem)) {
-              const source = { nativeStoreId: mediaNativeStoreId, backendId: "codex", sessionId: sessionRef.nativeSessionId,
-                itemId: message.imageItem.id, blockId: block.blockId,
-                ...(message.imageItem.fileId ? { nativeFileId: message.imageItem.fileId } : {}) };
-              await (block.localPath ? mediaService.beginImport({ owner: subjectId, source })
-                : mediaService.markUnavailable({ owner: subjectId, source, reason: "history_source_unavailable" }));
-            }
-            if (message.imageItem.savedPath) {
-              void codexMedia.importItem(message.imageItem, { sessionId: sessionRef.nativeSessionId, cwd })
-                .catch(() => log.warn("[codex-media] History image could not be retained"));
-            }
-          }
-        }
-        // markUnavailable is a metadata commit; read all item states and revision
-        // from the same final snapshot before returning this page.
-        mediaSnapshot = await mediaService.snapshot({ ...scope, itemIds: messages.map((message) => message.imageItem?.id || message.itemId) });
         const finalItems = new Map(mediaSnapshot.items.map((item) => [item.itemId, item]));
         for (const message of messages) {
           const item = finalItems.get(message.imageItem?.id || message.itemId);
           message.images = item?.images || [];
+          // Read-only conversation search needs the count, never the bytes.
+          if (!importImages && message.imageItem && !message.images.length) {
+            message.images = codexImageSources(message.imageItem).map(() => ({ type: "image" }));
+          }
           message.mediaSnapshotRevision = mediaSnapshot.mediaRevision;
         }
       }

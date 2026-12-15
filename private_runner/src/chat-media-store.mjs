@@ -244,7 +244,7 @@ export function createChatMediaStore({
       AND refs.media_id=? AND operations.session<>''`, row.owner, row.id)) bump(row.owner, operation.backend, operation.session);
   }
   function registerSource(owner, identity, state = "staging", reason = "") {
-    const previous = get("SELECT media.*,sources.native_file_id,sources.native_turn_id FROM sources JOIN media ON media.id=sources.media_id WHERE sources.owner=? AND sources.source_key=?", owner, identity.key);
+    const previous = get("SELECT media.*,sources.native_file_id,sources.native_turn_id,sources.error FROM sources JOIN media ON media.id=sources.media_id WHERE sources.owner=? AND sources.source_key=?", owner, identity.key);
     if (previous) {
       if (!previous.native_file_id && identity.nativeFileId) {
         run("UPDATE sources SET native_file_id=? WHERE owner=? AND source_key=?", identity.nativeFileId, owner, identity.key);
@@ -252,7 +252,7 @@ export function createChatMediaStore({
       if (!previous.native_turn_id && identity.nativeTurnId) {
         run("UPDATE sources SET native_turn_id=? WHERE owner=? AND source_key=?", identity.nativeTurnId, owner, identity.key);
       }
-      return previous;
+      return { ...previous, existing: true };
     }
     const id = randomUUID();
     run("INSERT INTO media(id,owner,state,created,updated) VALUES(?,?,?,?,?)", id, owner, state, now(), now());
@@ -460,9 +460,19 @@ export function createChatMediaStore({
       return descriptor(owned(owner, row.id));
     }));
   }
-  function beginImport({ owner, source }) {
+  function beginImport({ owner, source, fromHistory = false }) {
     return serialized(() => transaction(() => {
       const row = registerSource(text(owner, "owner"), sourceIdentity(source));
+      if (fromHistory && row.existing) {
+        // Claim old placeholders and deferred imports atomically. Don't retry
+        // failed decodes, reopen expired files, or duplicate an active import.
+        if (row.retired || row.state !== "unavailable"
+          || !["history_source_unavailable", "image_import_busy"].includes(row.error)) return null;
+        run("UPDATE media SET state='staging',revision=revision+1,updated=? WHERE id=?", now(), row.id);
+        run("UPDATE sources SET error='' WHERE owner=? AND media_id=?", owner, row.id);
+        bumpMedia(row);
+        return descriptor(owned(owner, row.id));
+      }
       return { ...descriptor(row), ...(row.retired ? { expired: true } : {}) };
     }));
   }
