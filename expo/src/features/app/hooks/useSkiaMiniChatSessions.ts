@@ -127,6 +127,7 @@ export function useSkiaMiniChatSessions() {
   const {
     state: boardState,
     moveCard: moveBoardCard,
+    moveItems: moveBoardItems,
     removeDirectory: removeBoardDirectory,
     removeFile: removeBoardFile,
     hasFile: hasBoardFile,
@@ -506,6 +507,7 @@ export function useSkiaMiniChatSessions() {
     cardTextScale: boardState?.cardTextScale ?? SKIA_BOARD_DEFAULT_TEXT_SCALE,
     setBoardCardTextScale,
     moveBoardCard,
+    moveBoardItems,
     addBoardSection,
     updateBoardSection,
     removeBoardSection,

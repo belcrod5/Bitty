@@ -113,7 +113,8 @@ import {
   gridFromCardPosition,
   gridFromSectionRect,
   pointIsInsideCard,
-  pointIsInsideSection,
+  sectionIndexAtPoint,
+  sectionMoveTargets,
   sectionRectFromGrid,
   sectionDragActionAtPoint,
   sectionRectFromPoints,
@@ -222,28 +223,23 @@ function paragraphTextWidth(text: string, fontSize: number) {
 const DEFAULT_SECTION_COLOR = "#3b82f6";
 
 type CardPosition = { x: number; y: number };
-type ActiveSectionGesture = {
-  index: number;
-  sectionId: string;
-  action: SkiaBoardSectionDragAction | "create" | "blocked" | "";
-  start: SkiaBoardSectionRect;
-  current: SkiaBoardSectionRect;
+type SectionMove = {
+  action: "move";
+  targets: ReturnType<typeof sectionMoveTargets>;
+  dx: number;
+  dy: number;
 };
-const EMPTY_SECTION_RECT: SkiaBoardSectionRect = {
-  id: "",
-  x: 0,
-  y: 0,
-  width: 0,
-  height: 0,
-};
-const EMPTY_ACTIVE_SECTION_GESTURE: ActiveSectionGesture = {
-  index: -1,
-  sectionId: "",
-  action: "",
-  start: EMPTY_SECTION_RECT,
-  current: EMPTY_SECTION_RECT,
-};
-const EMPTY_DRAFT_SECTION: SkiaBoardSectionRect = { ...EMPTY_SECTION_RECT, id: "draft" };
+type ActiveSectionGesture =
+  | { action: "blocked" }
+  | { action: "create"; start: CardPosition }
+  | SectionMove
+  | {
+      action: Exclude<SkiaBoardSectionDragAction, "move">;
+      index: number;
+      start: SkiaBoardSectionRect;
+      current: SkiaBoardSectionRect;
+    };
+const EMPTY_DRAFT_SECTION: SkiaBoardSectionRect = { id: "draft", x: 0, y: 0, width: 0, height: 0 };
 
 function fittingPrefixEnd(
   characters: readonly string[],
@@ -809,6 +805,7 @@ export function SkiaMiniBoardScreen({
     cardTextScale,
     setBoardCardTextScale,
     moveBoardCard,
+    moveBoardItems,
     addBoardSection,
     updateBoardSection,
     removeBoardSection,
@@ -908,7 +905,7 @@ export function SkiaMiniBoardScreen({
   const activeCardY = useSharedValue(0);
   const selectedCardIndex = useSharedValue(-1);
   const selectedSectionIndex = useSharedValue(-1);
-  const activeSectionGesture = useSharedValue<ActiveSectionGesture>(EMPTY_ACTIVE_SECTION_GESTURE);
+  const activeSectionGesture = useSharedValue<ActiveSectionGesture | null>(null);
   const toolMode = useSharedValue<"select" | "section">("select");
   const touchSequenceHadMultiplePointers = useSharedValue(false);
   const panStartScreenX = useSharedValue(0);
@@ -1287,13 +1284,18 @@ export function SkiaMiniBoardScreen({
     [cardWidth, moveBoardCard],
   );
 
-  const commitSectionRect = useCallback(
-    (sectionId: string, rect: SkiaBoardSectionRect) => {
-      if (!sectionId) return;
-      updateBoardSection(sectionId, gridFromSectionRect(rect, cardWidth));
-    },
-    [cardWidth, updateBoardSection],
-  );
+  const commitSectionMove = useCallback(({ targets, dx, dy }: SectionMove) => {
+    moveBoardItems(
+      targets.sections.map(({ rect }) => rect.id),
+      targets.cards.map(({ id }) => id),
+      dx / (cardWidth + CARD_GAP),
+      dy / (CARD_HEIGHT + CARD_GAP),
+    );
+  }, [cardWidth, moveBoardItems]);
+
+  const commitSectionResize = useCallback((rect: SkiaBoardSectionRect) => {
+    updateBoardSection(rect.id, gridFromSectionRect(rect, cardWidth));
+  }, [cardWidth, updateBoardSection]);
 
   const commitNewSection = useCallback(
     (rect: SkiaBoardSectionRect) => {
@@ -1495,6 +1497,22 @@ export function SkiaMiniBoardScreen({
   const boardScale = useDerivedValue(() => [{ scale: scale.value }]);
 
   const gestures = useMemo(() => {
+    const applySectionMove = ({ targets, dx, dy }: SectionMove) => {
+      "worklet";
+      sectionRects.modify((value) => {
+        for (const { index, rect } of targets.sections) {
+          if (value[index]?.id === rect.id) value[index] = transformSectionRect(rect, "move", dx, dy);
+        }
+        return value;
+      });
+      if (!targets.cards.length) return;
+      positions.modify((value) => {
+        for (const { index, id, x, y } of targets.cards) {
+          if (cardIds[index] === id) value[index] = { x: x + dx, y: y + dy };
+        }
+        return value;
+      });
+    };
     const drag = Gesture.Pan()
       .maxPointers(2)
       .minDistance(10)
@@ -1565,7 +1583,7 @@ export function SkiaMiniBoardScreen({
         panStartScreenY.value = event.y;
         activeCardIndex.value = -1;
         activeCardId.value = "";
-        activeSectionGesture.value = EMPTY_ACTIVE_SECTION_GESTURE;
+        activeSectionGesture.value = null;
       })
       .onStart(() => {
         flushGestureTargets();
@@ -1576,7 +1594,7 @@ export function SkiaMiniBoardScreen({
           const position = positions.value[index];
           if (pointIsInsideCard(position, cardWidth, cardHeights[index], x, y)) {
             if (toolMode.value === "section") {
-              activeSectionGesture.value = { ...activeSectionGesture.value, action: "blocked" };
+              activeSectionGesture.value = { action: "blocked" };
             } else if (selectedCardIndex.value === index) {
               activeCardIndex.value = index;
               activeCardId.value = cardIds[index] || "";
@@ -1594,13 +1612,7 @@ export function SkiaMiniBoardScreen({
 
         if (toolMode.value === "section") {
           const start = { id: "draft", x, y, width: 0, height: 0 };
-          activeSectionGesture.value = {
-            index: -1,
-            sectionId: "",
-            action: "create",
-            start,
-            current: start,
-          };
+          activeSectionGesture.value = { action: "create", start };
           draftSection.value = start;
           return;
         }
@@ -1610,13 +1622,12 @@ export function SkiaMiniBoardScreen({
         if (selectedRect) {
           const action = sectionDragActionAtPoint(selectedRect, x, y, scale.value);
           if (action) {
-            activeSectionGesture.value = {
-              index: selectedIndex,
-              sectionId: selectedRect.id,
+            activeSectionGesture.value = action === "move" ? {
               action,
-              start: selectedRect,
-              current: selectedRect,
-            };
+              targets: sectionMoveTargets(selectedIndex, sectionRects.value, positions.value, cardIds, cardWidth, cardHeights),
+              dx: 0,
+              dy: 0,
+            } : { index: selectedIndex, action, start: selectedRect, current: selectedRect };
             return;
           }
         }
@@ -1640,33 +1651,25 @@ export function SkiaMiniBoardScreen({
           return;
         }
         const sectionGesture = activeSectionGesture.value;
-        const sectionAction = sectionGesture.action;
-        if (sectionAction === "blocked") return;
-        if (sectionAction === "create") {
-          draftSection.value = {
-            id: "draft",
-            ...sectionRectFromPoints(
-              sectionGesture.start.x,
-              sectionGesture.start.y,
-              sectionGesture.start.x + event.translationX / scale.value,
-              sectionGesture.start.y + event.translationY / scale.value
-            ),
-          };
-          return;
-        }
-        const sectionIndex = sectionGesture.index;
-        if (sectionIndex >= 0 && sectionAction) {
-          const nextRect = transformSectionRect(
-            sectionGesture.start,
-            sectionAction as SkiaBoardSectionDragAction,
-            event.translationX / scale.value,
-            event.translationY / scale.value
-          );
-          sectionRects.modify((value) => {
-            value[sectionIndex] = nextRect;
-            return value;
-          });
-          activeSectionGesture.value = { ...sectionGesture, current: nextRect };
+        if (sectionGesture) {
+          const dx = event.translationX / scale.value;
+          const dy = event.translationY / scale.value;
+          if (sectionGesture.action === "blocked") return;
+          if (sectionGesture.action === "create") {
+            const { x, y } = sectionGesture.start;
+            draftSection.value = { id: "draft", ...sectionRectFromPoints(x, y, x + dx, y + dy) };
+          } else if (sectionGesture.action === "move") {
+            const move = { ...sectionGesture, dx, dy };
+            applySectionMove(move);
+            activeSectionGesture.value = move;
+          } else {
+            const current = transformSectionRect(sectionGesture.start, sectionGesture.action, dx, dy);
+            sectionRects.modify((value) => {
+              value[sectionGesture.index] = current;
+              return value;
+            });
+            activeSectionGesture.value = { ...sectionGesture, current };
+          }
           return;
         }
         cameraTargetX.value = gestureStartX.value + event.translationX;
@@ -1679,10 +1682,10 @@ export function SkiaMiniBoardScreen({
         // ボードのパンだけ慣性を付ける(カードドラッグ・セクション操作・ピンチ系列・
         // システム割込みでキャンセルされた場合は除く)。
         if (!success || touchSequenceHadMultiplePointers.value) return;
-        if (activeCardIndex.value >= 0 || activeSectionGesture.value.action) return;
+        if (activeCardIndex.value >= 0 || activeSectionGesture.value) return;
         startCameraInertia(event.x, event.y, event.velocityX, event.velocityY, 0);
       })
-      .onFinalize(() => {
+      .onFinalize((_event, success) => {
         // 未反映の目標値を適用してからループを止める(最終座標の整合)。
         releaseGestureFrameLoop();
         if (cameraInertiaCount.value === 0) {
@@ -1695,28 +1698,27 @@ export function SkiaMiniBoardScreen({
         const sectionGesture = activeSectionGesture.value;
         activeCardIndex.value = -1;
         activeCardId.value = "";
-        if (touchSequenceHadMultiplePointers.value) {
-          if (sectionGesture.index >= 0) {
+        activeSectionGesture.value = null;
+        const draft = draftSection.value;
+        draftSection.value = EMPTY_DRAFT_SECTION;
+        if (touchSequenceHadMultiplePointers.value || (sectionGesture && success === false)) {
+          if (sectionGesture?.action === "move") {
+            applySectionMove({ ...sectionGesture, dx: 0, dy: 0 });
+          } else if (sectionGesture && "index" in sectionGesture) {
             const restoredSections = sectionRects.value.slice();
             restoredSections[sectionGesture.index] = sectionGesture.start;
             sectionRects.value = restoredSections;
           }
-          activeSectionGesture.value = EMPTY_ACTIVE_SECTION_GESTURE;
-          draftSection.value = EMPTY_DRAFT_SECTION;
           return;
         }
         if (index >= 0 && cardId) {
           runOnJS(commitCardPosition)(cardId, x, y);
-          return;
-        }
-        const { action, sectionId, current } = sectionGesture;
-        const rect = action === "create" ? draftSection.value : current;
-        activeSectionGesture.value = EMPTY_ACTIVE_SECTION_GESTURE;
-        draftSection.value = EMPTY_DRAFT_SECTION;
-        if (action === "create") {
-          runOnJS(commitNewSection)(rect);
-        } else if (sectionId) {
-          runOnJS(commitSectionRect)(sectionId, rect);
+        } else if (sectionGesture?.action === "create") {
+          runOnJS(commitNewSection)(draft);
+        } else if (sectionGesture?.action === "move") {
+          runOnJS(commitSectionMove)(sectionGesture);
+        } else if (sectionGesture && "current" in sectionGesture) {
+          runOnJS(commitSectionResize)(sectionGesture.current);
         }
       });
 
@@ -1729,13 +1731,8 @@ export function SkiaMiniBoardScreen({
           return { kind: "card" as const, index };
         }
       }
-      for (let index = sectionRects.value.length - 1; index >= 0; index -= 1) {
-        const section = sectionRects.value[index];
-        if (section && pointIsInsideSection(section, x, y)) {
-          return { kind: "section" as const, index };
-        }
-      }
-      return null;
+      const index = sectionIndexAtPoint(sectionRects.value, x, y);
+      return index < 0 ? null : { kind: "section" as const, index };
     };
 
     const animateViewport = (x: number, y: number, nextScale: number, animation: WithTimingConfig) => {
@@ -1904,7 +1901,8 @@ export function SkiaMiniBoardScreen({
     cardWidth,
     commitCardPosition,
     commitNewSection,
-    commitSectionRect,
+    commitSectionMove,
+    commitSectionResize,
     draftSection,
     doubleTapZoomTargets,
     gestureStartScale,
