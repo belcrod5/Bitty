@@ -86,28 +86,40 @@ test("rejects a symlink inside the selected directory that targets an outside sc
   });
 });
 
-
-test("script snapshots report the exact program, arguments and directory used to spawn nested scripts", async () => {
+test("rejects unsupported extensions even when a script extension appears earlier", async () => {
   await withTempDir(async (root) => {
-    const nestedDir = path.join(root, "nested");
-    const scriptPath = path.join(nestedDir, "with spaces.sh");
-    await mkdir(nestedDir);
-    await writeFile(scriptPath, "pwd\n");
-    const job = await __TESTING__.startWorkspaceShellScript(scriptPath, { allowExternal: true });
-    assert.equal(job.command, "bash");
-    assert.deepEqual(job.args, [await realpath(scriptPath)]);
-    assert.equal(job.cwd, await realpath(nestedDir));
-    let ended;
-    for (let attempt = 0; attempt < 100; attempt++) {
-      ended = __TESTING__.listWorkspaceShellScriptJobs().find((item) => item.jobId === job.jobId);
-      if (ended.status !== "running") break;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    assert.equal(ended.status, "completed");
-    assert.equal(ended.stdout.trim(), job.cwd);
-    assert.deepEqual(ended.args, job.args);
+    const scriptPath = path.join(root, "run.command.txt");
+    await writeFile(scriptPath, "echo ignored\n");
+    await assert.rejects(
+      __TESTING__.resolveWorkspaceShellScriptTarget(scriptPath, { allowExternal: true }),
+      (error) => error.apiPayload?.error === "script_extension_invalid",
+    );
   });
 });
+
+for (const extension of ["sh", "comman", "command", "COMMAND"]) {
+  test(`nested .${extension} scripts run with Bash in their own directory`, async () => {
+    await withTempDir(async (root) => {
+      const nestedDir = path.join(root, "nested");
+      const scriptPath = path.join(nestedDir, `with spaces.${extension}`);
+      await mkdir(nestedDir);
+      await writeFile(scriptPath, "pwd\n");
+      const job = await __TESTING__.startWorkspaceShellScript(scriptPath, { allowExternal: true });
+      assert.equal(job.command, "bash");
+      assert.deepEqual(job.args, [await realpath(scriptPath)]);
+      assert.equal(job.cwd, await realpath(nestedDir));
+      let ended;
+      for (let attempt = 0; attempt < 100; attempt++) {
+        ended = __TESTING__.listWorkspaceShellScriptJobs().find((item) => item.jobId === job.jobId);
+        if (ended.status !== "running") break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.equal(ended.status, "completed");
+      assert.equal(ended.stdout.trim(), job.cwd);
+      assert.deepEqual(ended.args, job.args);
+    });
+  });
+}
 
 
 test("script lifecycle reports nonzero and signal exits once without exposing script output", async () => {

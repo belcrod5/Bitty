@@ -1,4 +1,5 @@
 import { isReasoningEffort, type ReasoningEffort } from "../app/utils/settingsParsers";
+import { isShellScriptPath } from "../app/utils/runnerFileResources";
 
 export type CodexScheduleReasoningEffort = ReasoningEffort;
 export type CodexScheduleRrule = null | "FREQ=DAILY" | "FREQ=WEEKLY" | "FREQ=MONTHLY" | "FREQ=YEARLY" | `FREQ=MINUTELY;INTERVAL=${number}`;
@@ -232,7 +233,7 @@ export function parseCodexScheduleDefinition(raw: unknown): CodexScheduleDefinit
   } else if (rawAction.kind === "script") {
     exactKeys(rawAction, ["kind", "cwd", "scriptPath"], "action");
     const scriptPath = text(rawAction.scriptPath, "action.scriptPath", 2_048);
-    if (!scriptPath.toLowerCase().endsWith(".sh")) throw new Error("action.scriptPath is invalid");
+    if (!isShellScriptPath(scriptPath)) throw new Error("action.scriptPath is invalid");
     action = { kind: "script", cwd: text(rawAction.cwd, "action.cwd", 2_048), scriptPath };
   } else if (rawAction.kind === "llm") {
     exactKeys(rawAction, ["kind", "cwd", "modelRef", "reasoningEffort", "prompt", "threadId"], "action");

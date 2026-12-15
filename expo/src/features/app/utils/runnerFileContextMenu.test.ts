@@ -424,7 +424,7 @@ test("shows an alert when fetching the file content for speech fails", async () 
   expect(alertSpy).toHaveBeenCalledWith("読み上げ失敗", "HTTP 500");
 });
 
-test("keeps existing menu items for media and shell script files", () => {
+test("keeps existing menu items for media files", () => {
   const onOpenFile = jest.fn();
   const videoButtons = openContextMenuButtons({
     filePath: "videos/clip.mp4",
@@ -432,10 +432,12 @@ test("keeps existing menu items for media and shell script files", () => {
   });
   expect(videoButtons.some((button) => button.text === "再生")).toBe(true);
   expect(videoButtons.some((button) => button.text === "開く")).toBe(false);
+});
 
+test.each(["sh", "comman", "command", "COMMAND"])("offers execution for .%s scripts", (extension) => {
   const shellButtons = openContextMenuButtons({
-    filePath: "scripts/run.sh",
-    onOpenFile,
+    filePath: `scripts/run.${extension}`,
+    onOpenFile: jest.fn(),
   });
   expect(shellButtons.some((button) => button.text === "実行する")).toBe(true);
   expect(shellButtons.some((button) => button.text === "ファイル内容をコピー")).toBe(true);

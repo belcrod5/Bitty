@@ -1,5 +1,9 @@
 import { getCloudflareAccessHeadersForUrl } from "./cloudflareAccessFetch";
 
+export function isShellScriptPath(path: string) {
+  return /\.(sh|comman|command)$/i.test(path);
+}
+
 export function normalizeRunnerPath(value: unknown) {
   const path = String(value || "");
   // Absolute POSIX paths are filesystem identities; spaces and backslashes are literal.

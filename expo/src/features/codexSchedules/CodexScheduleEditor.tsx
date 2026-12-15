@@ -20,6 +20,7 @@ import type { RunnerFileExplorerEntry } from "../app/components/RunnerFileExplor
 import { useVisualTheme } from "../app/theme/VisualThemeContext";
 import { createStylesByTheme, type VisualTheme } from "../app/theme/visualThemes";
 import type { ReasoningEffort } from "../app/utils/settingsParsers";
+import { isShellScriptPath } from "../app/utils/runnerFileResources";
 import {
   CODEX_SCHEDULE_REPEAT_OPTIONS,
   codexScheduleRepeatToRrule,
@@ -44,7 +45,7 @@ type Props = {
   onDelete: (id: string) => void;
 };
 
-const isShellScript = (entry: RunnerFileExplorerEntry) => entry.name.toLowerCase().endsWith(".sh");
+const isShellScript = (entry: RunnerFileExplorerEntry) => isShellScriptPath(entry.name);
 
 function combineDate(current: Date, selected: Date) {
   return new Date(selected.getFullYear(), selected.getMonth(), selected.getDate(), current.getHours(), current.getMinutes());
@@ -250,7 +251,7 @@ export function CodexScheduleEditor({
                     rootPath={cwd}
                     rootDisplayName={cwd}
                     value={scriptAction?.scriptPath || ""}
-                    placeholder=".sh ファイルを選択"
+                    placeholder=".sh / .command / .comman を選択"
                     fileFilter={isShellScript}
                     fileAccessibilityLabel={(entry) => `${entry.name}を選択`}
                     onSelect={(scriptPath) => scriptAction && update({ action: { ...scriptAction, scriptPath } })}

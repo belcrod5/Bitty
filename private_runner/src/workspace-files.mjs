@@ -6,6 +6,10 @@ function toUnixPath(value) {
   return String(value || "").replaceAll(path.sep, "/");
 }
 
+export function isShellScriptPath(path) {
+  return /\.(sh|comman|command)$/i.test(path);
+}
+
 export function isProbablyBinary(buffer) {
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) return false;
   const sample = buffer.subarray(0, Math.min(buffer.length, 8000));

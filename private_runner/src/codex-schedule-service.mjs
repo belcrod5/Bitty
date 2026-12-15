@@ -1,6 +1,7 @@
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
+import { isShellScriptPath } from "./workspace-files.mjs";
 
 import {
   codexScheduleOccurrenceAfter,
@@ -185,7 +186,7 @@ function normalizeAction(value, index, parseCodexOptions, strictStoredFields, le
   if (kind === "script") {
     onlyKeys(value, new Set(["kind", "cwd", "scriptPath"]), `${label}.action`);
     const scriptPath = requireString(value.scriptPath, `${label}.action.scriptPath`).trim();
-    if (!scriptPath || scriptPath.length > 2048 || !scriptPath.toLowerCase().endsWith(".sh")) {
+    if (!scriptPath || scriptPath.length > 2048 || !isShellScriptPath(scriptPath)) {
       throw new Error(`${label}.action.scriptPath is invalid`);
     }
     return { kind, cwd, scriptPath };

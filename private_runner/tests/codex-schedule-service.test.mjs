@@ -658,7 +658,7 @@ test("startup catches up one-time once and recurring schedules at only the lates
   assert.equal(snapshot.schedules[0].nextOccurrenceAt, "2026-08-18T00:00:00.000Z");
 });
 
-test("script actions validate and start the selected .sh inside their cwd without requiring Codex IDs", async (t) => {
+test("script actions validate and start the selected .comman inside their cwd without requiring Codex IDs", async (t) => {
   const validations = [];
   const starts = [];
   let codexStarts = 0;
@@ -674,7 +674,7 @@ test("script actions validate and start the selected .sh inside their cwd withou
     },
   });
   t.after(() => fs.rm(harness.directory, { recursive: true, force: true }));
-  const scriptPath = path.join(harness.directory, "scheduled.sh");
+  const scriptPath = path.join(harness.directory, "scheduled.comman");
   const schedule = {
     ...definition({ rrule: null }),
     action: { kind: "script", cwd: harness.directory, scriptPath },
