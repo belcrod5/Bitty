@@ -601,6 +601,7 @@ export function createLlmSessionHistoryPageReader(deps) {
           if (!row.imageItem || !opts.importImage) continue;
           await opts.importImage(row.imageItem, {
             byteLength: end - start,
+            oversized: end - start > MAX_JSON_LINE_BYTES,
             async read() {
               const buffer = Buffer.alloc(end - start);
               const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);

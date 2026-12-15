@@ -1,6 +1,7 @@
 import path from "node:path";
 
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
+const MAX_IMAGES = 8;
 const MAX_PENDING_BYTES = 48 * 1024 * 1024;
 const GENERATION_TYPES = new Set(["imageGeneration", "image_generation_call", "image_generation_end"]);
 const TOOL_OUTPUT_TYPES = new Set(["function_call_output", "custom_tool_call_output"]);
@@ -28,7 +29,7 @@ export function codexImageSources(item) {
     if (!isImageBlock(block)) return [];
     return [{ blockId: `image:${imageIndex++}`, result: block.data || block.imageUrl || block.image_url,
       ...(block.resource?.blob ? { result: block.resource.blob } : {}) }];
-  }).slice(0, 8);
+  }).slice(0, MAX_IMAGES);
 }
 
 function decodeImage(value) {
@@ -77,6 +78,13 @@ export function createCodexMediaAdapter({ store, owner, nativeStoreId, generated
         // The source tombstone is authoritative. Do not decode old inline
         // bytes or reopen native saved files when history is read again.
         const current = await store.beginImport({ owner, source, fromHistory: Boolean(history) });
+        // The oversized placeholder only knows about image:0. Later blocks
+        // may still be deferred even when that first image is already ready.
+        if (!current && history?.oversized && block.blockId === "image:0") {
+          const { items } = await store.snapshot({ owner, backendId: "codex", sessionId, itemIds: [itemId] });
+          const count = Math.min(MAX_IMAGES, items[0].images.length);
+          while (blocks.length < count) blocks.push({ blockId: `image:${blocks.length}` });
+        }
         if (!current || current.expired) { delete block.result; continue; }
         if (!admitted) {
           await store.markUnavailable({ owner, source,

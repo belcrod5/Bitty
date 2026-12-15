@@ -437,6 +437,37 @@ test("history imports missed tool images once, including previously unavailable 
   assert.equal(imports, 5, "history must not revive expired images");
 });
 
+test("oversized tool history retries a deferred second image without importing the first again", async (t) => {
+  const { directory, media } = await fixture(t);
+  const file = path.join(directory, "deferred.jsonl");
+  const records = [
+    { type: "session_meta", payload: { id: "session-1", cwd: directory } },
+    { type: "response_item", payload: { type: "function_call_output", call_id: "call-1", output: [
+      { type: "input_image", image_url: `data:image/png;base64,${"A".repeat(400_000)}` },
+      { type: "input_image", image_url: "data:image/png;base64,YWJj" },
+    ] } },
+  ];
+  await fs.writeFile(file, records.map((record) => JSON.stringify(record)).join("\n") + "\n");
+  const attempts = [];
+  const store = { ...media, importGenerated: async (request) => {
+    attempts.push(request.source.blockId);
+    if (attempts.length === 2) throw Object.assign(new Error("busy"), { code: "media_intake_busy" });
+    return media.importGenerated(request);
+  } };
+  const runtime = runtimeForHistory(store, directory, async (options) =>
+    (await readers.readSessionMessagesFromRolloutFile(file, { ...options, sessionId: "session-1" })).messages);
+  t.after(() => runtime.close());
+  const read = async () => (await runtime.service.readHistory(
+    { sessionRef: { backendId: "codex", nativeSessionId: "session-1" }, limit: 20 }, { subjectId: "owner" })).items[0].content;
+  const first = await read();
+  assert.deepEqual(first.map((block) => block.status), ["ready", "unavailable"]);
+  const second = await read();
+  assert.deepEqual(second.map((block) => block.status), ["ready", "ready"]);
+  assert.deepEqual(second.map((block) => block.mediaId), first.map((block) => block.mediaId));
+  assert.deepEqual(await read(), second);
+  assert.deepEqual(attempts, ["image:0", "image:1", "image:1"]);
+});
+
 test("pinned Codex local image framing pairs with native event paths without exposing private tags", async (t) => {
   const { directory, media, uploaded } = await fixture(t);
   const records = [{ type: "session_meta", payload: { id: "session-1", cwd: directory } }];
