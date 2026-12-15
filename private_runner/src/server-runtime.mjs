@@ -31,7 +31,7 @@ import { createLlmCliSessionIndex } from "./llm-cli-session-index.mjs";
 import { parseLlmSessionRelationship } from "./llm-session-metadata.mjs";
 import { createLlmSessionRolloutReaders } from "./llm-session-rollout-readers.mjs";
 import { createLlmSessionService } from "./llm-session-service.mjs";
-import { createWorkspaceFilesService, isProbablyBinary } from "./workspace-files.mjs";
+import { createWorkspaceFilesService, isProbablyBinary, isShellScriptPath } from "./workspace-files.mjs";
 import { fetchGitBranches, fetchGitBranchStatus } from "./git-branches.mjs";
 import {
   listRunnerConnectionEvents,
@@ -3354,8 +3354,8 @@ async function resolveWorkspaceShellScriptTarget(rawPath, opts = {}) {
   if (!stat.isFile()) {
     throw makeApiError(400, "not_a_file", "path is not a file");
   }
-  if (!resolved.relativePath.toLowerCase().endsWith(".sh")) {
-    throw makeApiError(400, "script_extension_invalid", "only .sh files can be executed");
+  if (!isShellScriptPath(resolved.relativePath)) {
+    throw makeApiError(400, "script_extension_invalid", "only .sh, .command and .comman files can be executed");
   }
   if (opts.allowedRoot) {
     let allowedRootReal;

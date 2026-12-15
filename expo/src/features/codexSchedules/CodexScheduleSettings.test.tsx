@@ -95,12 +95,14 @@ test("new editor exposes native pickers and reuses directory, model, and effort 
   expect(view.getByLabelText("実行種別")).toBeTruthy();
 });
 
-test("script execution browses the selected directory and saves the chosen .sh action", async () => {
+test("script execution browses the selected directory and saves the chosen script", async () => {
   const directoryResponse = {
     basePath: "/work",
     entries: [
       { kind: "file", name: "ignore.txt", path: "/work/ignore.txt" },
       { kind: "file", name: "scheduled.sh", path: "/work/scheduled.sh" },
+      { kind: "file", name: "scheduled.comman", path: "/work/scheduled.comman" },
+      { kind: "file", name: "scheduled.command", path: "/work/scheduled.command" },
     ],
   };
   const fetchSpy = jest.spyOn(global, "fetch").mockResolvedValue({
@@ -118,8 +120,9 @@ test("script execution browses the selected directory and saves the chosen .sh a
   await act(async () => fireEvent.press(view.getAllByText("実行ファイル").at(-1)!));
   await act(async () => fireEvent.press(view.getByLabelText("実行ファイル")));
   expect(await view.findByText("scheduled.sh")).toBeTruthy();
+  expect(view.getByText("scheduled.comman")).toBeTruthy();
   expect(view.queryByText("ignore.txt")).toBeNull();
-  await act(async () => fireEvent.press(view.getByLabelText("scheduled.shを選択")));
+  await act(async () => fireEvent.press(view.getByLabelText("scheduled.commandを選択")));
   await act(async () => fireEvent.press(view.getByLabelText("編集を閉じる")));
   await act(async () => fireEvent.press(view.getByLabelText("スケジュールを保存")));
   expect(fetchSpy).toHaveBeenCalledWith(
@@ -130,7 +133,7 @@ test("script execution browses the selected directory and saves the chosen .sh a
     expect.anything(),
     0,
     [expect.objectContaining({
-      action: { kind: "script", cwd: "/work", scriptPath: "/work/scheduled.sh" },
+      action: { kind: "script", cwd: "/work", scriptPath: "/work/scheduled.command" },
     })],
   );
 });

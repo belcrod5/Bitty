@@ -1,4 +1,4 @@
-import { normalizeRunnerPath, isAbsoluteRunnerPath, isRunnerPathInsideDirectory, getRunnerFileLocation, buildRunnerMediaFileUrl } from "./runnerFileResources";
+import { normalizeRunnerPath, isAbsoluteRunnerPath, isRunnerPathInsideDirectory, getRunnerFileLocation, buildRunnerMediaFileUrl, isShellScriptPath } from "./runnerFileResources";
 export { normalizeRunnerPath, isRunnerPathInsideDirectory, getRunnerFileLocation, buildRunnerMediaFileUrl } from "./runnerFileResources";
 import { Alert } from "react-native";
 import * as Clipboard from "../clipboard";
@@ -312,7 +312,6 @@ export function openRunnerFileContextMenu(params: RunnerFileActionParams, includ
   const fileName = String(fileNameRaw || "") || getPathLabel(filePath) || filePath || "file";
   if (!filePath) return;
   const fileLocation = getRunnerFileLocation(filePath, rootDir);
-  const isShellScript = allowExecute && filePath.toLowerCase().endsWith(".sh");
   const openPresentation = getRunnerFileOpenPresentation(
     filePath,
     Boolean(onOpenFile),
@@ -463,7 +462,7 @@ export function openRunnerFileContextMenu(params: RunnerFileActionParams, includ
       });
     }
   }
-  if (isShellScript) {
+  if (allowExecute && isShellScriptPath(filePath)) {
     buttons.push({
       text: "実行する",
       style: "destructive",
