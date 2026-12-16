@@ -1467,6 +1467,7 @@ async function listLlmSessionMessages(rawSessionId, opts = {}) {
         cursor,
         sinceCursor,
         sessionId,
+        importImage: opts.importImage,
       }, sourceStat);
       return { result, elapsedMs: Math.max(0, Date.now() - t0) };
     })();

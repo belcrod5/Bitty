@@ -12,6 +12,12 @@ import { createPrivateRunnerAgentRuntime } from "../src/agent/agent-runtime.mjs"
 import { createLlmSessionRolloutReaders } from "../src/llm-session-rollout-readers.mjs";
 import { operationStore, sessionStore } from "./agent-service-fixtures.mjs";
 
+const readers = createLlmSessionRolloutReaders({ makeApiError: (_status, code) => new Error(code),
+  normalizeReasoningEffort: (value) => String(value || ""), normalizeSessionUpdatedAt: (value) => String(value || ""),
+  normalizeTokenCount: (value) => Number(value || 0), parseOpenAICodexModelRef: (value) => ({ modelRef: value }),
+  sessionMessagesPageSize: 20, sessionRolloutMaxReadBytes: 1024 * 1024,
+  sessionSummaryHeadMaxReadBytes: 128 * 1024, sessionSummaryTailMaxReadBytes: 128 * 1024 });
+
 async function fixture(t, options = {}) {
   const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "bitty-agent-media-test-")));
   const media = createChatMediaStore({ directory: path.join(directory, "media"),
@@ -269,7 +275,8 @@ function runtimeForHistory(media, cwd, rows, pageMetadata = {}) {
     createCodexClient: () => { throw new Error("history must not resume native"); }, listCodexModels: async () => [],
     normalizeSessionId: (value) => value, findSession: async () => ({ sessionId: "session-1", cwd }),
     resolveSessionDirectory: (session) => session.cwd, listSessionsForDirectories: async () => [],
-    listMessages: async () => ({ messages: rows(), ...pageMetadata }), resolveCanonicalCwd: async (value) => value,
+    listMessages: async (_id, options) => ({ messages: await rows(options), ...pageMetadata }),
+    resolveCanonicalCwd: async (value) => value,
     json() {}, normalizeSessionListLimit: (value) => value, normalizeSessionMessagesLimit: (value) => value,
     readJsonBody: async () => ({}),
   });
@@ -310,11 +317,7 @@ test("reverse history keeps oversized image records lightweight and does not pai
   ];
   const file = path.join(directory, "synthetic.jsonl");
   await fs.writeFile(file, records.map((record) => JSON.stringify(record)).join("\n") + "\n");
-  const readers = createLlmSessionRolloutReaders({ makeApiError: (_status, code) => new Error(code),
-    normalizeReasoningEffort: (value) => String(value || ""), normalizeSessionUpdatedAt: (value) => String(value || ""),
-    normalizeTokenCount: (value) => Number(value || 0), parseOpenAICodexModelRef: (value) => ({ modelRef: value }),
-    sessionMessagesPageSize: 20, sessionRolloutMaxReadBytes: 1024 * 1024,
-    sessionSummaryHeadMaxReadBytes: 128 * 1024, sessionSummaryTailMaxReadBytes: 128 * 1024 });
+
   const page = await readers.readSessionMessagesFromRolloutFile(file, { sessionId: "session-1", limit: 20 });
   assert.equal(page.messages.filter((message) => message.nativeImagePaths?.length).length, 2);
   assert.equal(page.messages.filter((message) => message.kind === "image").length, 1);
@@ -330,14 +333,18 @@ test("history restores external tool images by native call ID and does not repea
   ] } };
   const adapter = createCodexMediaAdapter({ store: media, owner: "owner", nativeStoreId: "/native" });
   const imported = await adapter.importItem(item, { sessionId: "session-1", turnId: "turn-1", cwd: directory });
-  const runtime = runtimeForHistory(media, directory, () => [
+  const rows = [
     { itemId: "mcp-call-1", role: "assistant", kind: "image", content: "", imageItem: {
       id: "mcp-call-1", type: "mcpToolCall", result: { content: [{ type: "image" }] },
     } },
     { itemId: "native-only", role: "assistant", kind: "image", content: "", imageItem: {
       id: "native-only", type: "imageGeneration", fileId: "unresolvable-native-file",
     } },
-  ]);
+  ];
+  const runtime = runtimeForHistory(media, directory, async ({ importImage }) => {
+    for (const row of rows) await importImage(row.imageItem, { byteLength: 0 });
+    return rows;
+  });
   t.after(() => runtime.close());
   let revision;
   for (let read = 0; read < 2; read += 1) {
@@ -368,11 +375,7 @@ test("real reverse reader restores oversized image-first and caption-first tool 
   }
   const file = path.join(directory, "synthetic-tools.jsonl");
   await fs.writeFile(file, records.map((record) => JSON.stringify(record)).join("\n") + "\n");
-  const readers = createLlmSessionRolloutReaders({ makeApiError: (_status, code) => new Error(code),
-    normalizeReasoningEffort: (value) => String(value || ""), normalizeSessionUpdatedAt: (value) => String(value || ""),
-    normalizeTokenCount: (value) => Number(value || 0), parseOpenAICodexModelRef: (value) => ({ modelRef: value }),
-    sessionMessagesPageSize: 20, sessionRolloutMaxReadBytes: 1024 * 1024,
-    sessionSummaryHeadMaxReadBytes: 128 * 1024, sessionSummaryTailMaxReadBytes: 128 * 1024 });
+
   const actual = await readers.readSessionMessagesFromRolloutFile(file, { sessionId: "session-1", limit: 20 });
   assert.equal(actual.messages.length, 2);
   assert.deepEqual(actual.messages.map((row) => row.imageItem.id), [...expected.keys()]);
@@ -382,6 +385,87 @@ test("real reverse reader restores oversized image-first and caption-first tool 
   const page = await runtime.service.readHistory({ sessionRef: { backendId: "codex", nativeSessionId: "session-1" }, limit: 20 }, { subjectId: "owner" });
   assert.deepEqual(page.items.map((item) => item.content[0].mediaId), [...expected.values()]);
   assert.equal(page.items.every((item) => item.content[0].status === "ready"), true);
+});
+
+test("history imports missed tool images once, including previously unavailable and oversized records", async (t) => {
+  let now = Date.now();
+  let imports = 0;
+  const { directory, media } = await fixture(t, { now: () => now, processImage: async () => {
+    imports++;
+    return { mimeType: "image/png", width: 1, height: 1 };
+  } });
+  const previous = await media.markUnavailable({ owner: "owner", source: { nativeStoreId: "/native",
+    backendId: "codex", sessionId: "session-1", itemId: "large", blockId: "image:0" }, reason: "history_source_unavailable" });
+  await media.markUnavailable({ owner: "owner", source: { nativeStoreId: "/native",
+    backendId: "codex", sessionId: "session-1", itemId: "small", blockId: "image:0" }, reason: "image_import_busy" });
+  const image = (data) => ({ type: "input_image", image_url: `data:image/png;base64,${data}` });
+  const records = [
+    { type: "session_meta", payload: { id: "session-1", cwd: directory } },
+    { type: "response_item", payload: { type: "function_call_output", call_id: "small", output: [image("YWJj")] } },
+    { type: "response_item", payload: { type: "custom_tool_call_output", call_id: "large", output: [
+      { type: "input_text", text: "caption" }, image("A".repeat(400_000)), image("ZGVm"),
+    ] } },
+    { type: "response_item", payload: { type: "image_generation_call", id: "generated", result: "Z2hp" } },
+    { type: "response_item", payload: { type: "function_call_output", call_id: "invalid", output: [image("???")] } },
+  ];
+  const file = path.join(directory, "tool-outputs.jsonl");
+  await fs.writeFile(file, records.map((record) => JSON.stringify(record)).join("\n") + "\n");
+
+  const runtime = runtimeForHistory(media, directory, async (options) => {
+    const page = await readers.readSessionMessagesFromRolloutFile(file, { ...options, sessionId: "session-1" });
+    assert.ok(JSON.stringify(page).length < 6000);
+    return page.messages;
+  });
+  t.after(() => runtime.close());
+  const options = { sessionRef: { backendId: "codex", nativeSessionId: "session-1" }, limit: 20 };
+  const summary = await runtime.service.readConversationHistory(options, { subjectId: "owner" });
+  assert.deepEqual(summary.items.map((item) => item.text), Array(4).fill("画像 1 枚"));
+  assert.equal(imports, 1, "read-only history must not import images");
+  const read = () => runtime.service.readHistory(options, { subjectId: "owner" });
+  const page = await read();
+  assert.deepEqual(page.items.map((item) => item.content.map((block) => block.status)), [
+    ["ready"], ["ready", "ready"], ["ready"], ["unavailable"],
+  ]);
+  assert.equal(page.items[1].content[0].mediaId, previous.mediaId);
+  assert.deepEqual(page.items[1].content.map((block) => block.byteSize), [300_000, 3]);
+  assert.ok(!JSON.stringify(page).includes("base64"));
+  assert.deepEqual(await read(), page);
+  assert.equal(imports, 5, "fixture upload and four restored images");
+  now += 31 * 86400_000;
+  await media.collectGarbage();
+  assert.ok((await read()).items.every((item) => item.content.every((block) => block.status === "unavailable")));
+  assert.equal(imports, 5, "history must not revive expired images");
+});
+
+test("oversized tool history retries a deferred second image without importing the first again", async (t) => {
+  const { directory, media } = await fixture(t);
+  const file = path.join(directory, "deferred.jsonl");
+  const records = [
+    { type: "session_meta", payload: { id: "session-1", cwd: directory } },
+    { type: "response_item", payload: { type: "function_call_output", call_id: "call-1", output: [
+      { type: "input_image", image_url: `data:image/png;base64,${"A".repeat(400_000)}` },
+      { type: "input_image", image_url: "data:image/png;base64,YWJj" },
+    ] } },
+  ];
+  await fs.writeFile(file, records.map((record) => JSON.stringify(record)).join("\n") + "\n");
+  const attempts = [];
+  const store = { ...media, importGenerated: async (request) => {
+    attempts.push(request.source.blockId);
+    if (attempts.length === 2) throw Object.assign(new Error("busy"), { code: "media_intake_busy" });
+    return media.importGenerated(request);
+  } };
+  const runtime = runtimeForHistory(store, directory, async (options) =>
+    (await readers.readSessionMessagesFromRolloutFile(file, { ...options, sessionId: "session-1" })).messages);
+  t.after(() => runtime.close());
+  const read = async () => (await runtime.service.readHistory(
+    { sessionRef: { backendId: "codex", nativeSessionId: "session-1" }, limit: 20 }, { subjectId: "owner" })).items[0].content;
+  const first = await read();
+  assert.deepEqual(first.map((block) => block.status), ["ready", "unavailable"]);
+  const second = await read();
+  assert.deepEqual(second.map((block) => block.status), ["ready", "ready"]);
+  assert.deepEqual(second.map((block) => block.mediaId), first.map((block) => block.mediaId));
+  assert.deepEqual(await read(), second);
+  assert.deepEqual(attempts, ["image:0", "image:1", "image:1"]);
 });
 
 test("pinned Codex local image framing pairs with native event paths without exposing private tags", async (t) => {
@@ -406,11 +490,7 @@ test("pinned Codex local image framing pairs with native event paths without exp
   ], internal_chat_message_metadata_passthrough: { content_item_kinds: ["user.text"] } } });
   const file = path.join(directory, "synthetic-framing.jsonl");
   await fs.writeFile(file, records.map((record) => JSON.stringify(record)).join("\n") + "\n");
-  const readers = createLlmSessionRolloutReaders({ makeApiError: (_status, code) => new Error(code),
-    normalizeReasoningEffort: (value) => String(value || ""), normalizeSessionUpdatedAt: (value) => String(value || ""),
-    normalizeTokenCount: (value) => Number(value || 0), parseOpenAICodexModelRef: (value) => ({ modelRef: value }),
-    sessionMessagesPageSize: 20, sessionRolloutMaxReadBytes: 1024 * 1024,
-    sessionSummaryHeadMaxReadBytes: 128 * 1024, sessionSummaryTailMaxReadBytes: 128 * 1024 });
+
   const actual = await readers.readSessionMessagesFromRolloutFile(file, { sessionId: "session-1", limit: 20 });
   const runtime = runtimeForHistory(media, directory, () => actual.messages);
   t.after(() => runtime.close());

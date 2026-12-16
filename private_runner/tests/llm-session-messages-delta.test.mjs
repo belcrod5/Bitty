@@ -50,6 +50,17 @@ async function appendRecords(filePath, records) {
 
 const sessionMeta = { timestamp: "2026-07-01T00:00:00.000Z", type: "session_meta", payload: { id: "thread-1" } };
 
+test("a cursor from before inline image retention forces a fresh history page", async (t) => {
+  const { filePath } = await makeRollout(t, [sessionMeta, messageRecord(1)]);
+  const readers = createReaders();
+  const options = { sessionId: "thread-1", limit: 20 };
+  const { latestCursor } = await readers.readSessionMessagesFromRolloutFile(filePath, options);
+  const previous = { ...JSON.parse(Buffer.from(latestCursor, "base64url")), v: 1 };
+  const sinceCursor = Buffer.from(JSON.stringify(previous)).toString("base64url");
+  await assert.rejects(readers.readSessionMessagesFromRolloutFile(filePath, { ...options, sinceCursor }),
+    { apiCode: "invalid_history_cursor" });
+});
+
 test("sinceCursor with no appended rows returns an empty delta and a reusable latestCursor", async (t) => {
   const { filePath } = await makeRollout(t, [
     sessionMeta,

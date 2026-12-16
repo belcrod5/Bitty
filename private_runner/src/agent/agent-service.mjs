@@ -2011,7 +2011,7 @@ export function createAgentService({
       const backend = await readyHistoryBackend(sessionRef);
       const canonicalCwd = await resolveNativeSessionCwd(sessionRef, backend, { reconcileIdle: true });
       await workspaceAdmission.assertAllowed(String(context.subjectId || "").trim(), canonicalCwd);
-      const page = await backend.readHistory({ ...options, sessionRef });
+      const page = await backend.readHistory({ ...options, sessionRef, importImages: true });
       const binding = await sessionStore.getBinding(sessionRef);
       return {
         ...page,

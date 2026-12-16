@@ -175,6 +175,32 @@ function nativeClient(notifications) {
   };
 }
 
+test("live tool outputs use the same call and block IDs as restored history", async () => {
+  const sources = [];
+  const media = createCodexMediaAdapter({ owner: "owner", nativeStoreId: "/codex", store: fakeMediaStore({
+    importGenerated: async ({ source, data }) => {
+      assert.deepEqual(data, fixture);
+      sources.push([source.itemId, source.blockId]);
+      return descriptor;
+    },
+  }) });
+  const item = { type: "function_call_output", call_id: "call-1", output: [
+    { type: "input_image", image_url: `data:image/png;base64,${encoded}` },
+  ] };
+  const client = nativeClient([
+    { method: "item/completed", params: { item } },
+    { method: "turn/completed", params: { turn: { status: "completed", items: [item] } } },
+  ]);
+  const backend = createCodexBackend({ createClient: () => client, resolveSessionCwd: async () => "/work", media });
+  const events = [];
+  await backend.startTurn({ runId: "run-1", cwd: "/work", input: { blocks: [{ type: "text", text: "test" }] },
+    resolveSession: async () => {}, emit: (type, payload) => events.push({ type, payload }) });
+  assert.deepEqual(sources, [["call-1", "image:0"]]);
+  assert.equal(events.find((event) => event.type === "item.completed").payload.itemId, "call-1");
+  assert.ok(!JSON.stringify(events).includes(encoded));
+  await backend.close();
+});
+
 test("late image import keeps text flowing and settles before backend completion with no duplicate rows", async () => {
   let finishImport;
   const pending = new Promise((resolve) => { finishImport = resolve; });

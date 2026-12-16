@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isValidUserInputResponse } from "./codex-user-input.mjs";
 import { createCodexSessionChildrenObserver } from "./codex-session-children.mjs";
-import { codexMediaItems } from "./codex-media.mjs";
+import { codexMediaItemId, codexMediaItems } from "./codex-media.mjs";
 
 export const APP_CONTROL_UNAVAILABLE_INSTRUCTION = "No app control context is available for this turn. Never reuse references from earlier turns.";
 
@@ -226,7 +226,7 @@ function codexTurnCompletedUsage(paramsRaw) {
 }
 
 function codexItemId(params, fallback) {
-  return firstNonEmptyString(params?.item?.id, params?.itemId, params?.item_id, fallback);
+  return firstNonEmptyString(codexMediaItemId(params?.item), params?.itemId, params?.item_id, fallback);
 }
 
 function codexCommandText(itemRaw) {
@@ -504,7 +504,7 @@ export function createCodexBackend({
       }
       if (method === "turn/completed" || method === "turn/interrupted") {
         for (const item of params?.turn?.items || []) {
-          if (media && codexMediaItems({ params: { item } }).length && !state.completingMedia.has(item.id)) {
+          if (media && codexMediaItems({ params: { item } }).length && !state.completingMedia.has(codexMediaItemId(item))) {
             applyNotification("item/completed", { threadId: state.threadId, turnId: state.turnId, item });
           }
         }
