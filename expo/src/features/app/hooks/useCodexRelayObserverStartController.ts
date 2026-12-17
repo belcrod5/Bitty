@@ -316,16 +316,14 @@ export function useCodexRelayObserverStartController({
     const initialTargetConversation = shouldProjectRelayToTarget()
       ? readTargetConversation()
       : [];
-    const initialPanelAssistant = shouldProjectRelayToTarget() && observerReason === "session_restored_running_turn"
+    const restoredAssistant = observerReason === "session_restored_running_turn"
       ? findLatestAssistantMessage(initialTargetConversation)
       : null;
+    // Questions are complete items. A replay uses their own item id, while a followup starts a new bubble.
+    const initialPanelAssistant = restoredAssistant?.questions?.length ? null : restoredAssistant;
     const defaultRelayAssistantMessageId = String(initialPanelAssistant?.id || "").trim() ||
       `assistant-stream-relay-${threadId}-${Date.now()}`;
-    let restoredReplayPrefixRemaining = observerReason === "session_restored_running_turn"
-      ? String(initialPanelAssistant?.content || "")
-      : "";
-    const initialRelayReply = restoredReplayPrefixRemaining ||
-      String(codexRelayObserverReplyByThreadRef.current[threadId] || reply || "");
+    let restoredReplayPrefixRemaining = String(initialPanelAssistant?.content || "");
     let currentAgentMessageItemId = "";
     const agentMessageOrder: string[] = [];
     const agentMessageContentById = new Map<string, string>();
@@ -534,9 +532,9 @@ export function useCodexRelayObserverStartController({
         sessionId: threadId,
       });
     };
-    codexRelayObserverReplyByThreadRef.current[threadId] = shouldDiscardRestoredReplyPrefix
+    codexRelayObserverReplyByThreadRef.current[threadId] = shouldDiscardRestoredReplyPrefix || restoredAssistant?.questions?.length
       ? ""
-      : initialRelayReply;
+      : restoredReplayPrefixRemaining || String(codexRelayObserverReplyByThreadRef.current[threadId] || reply || "");
     // resumeFromSeq未指定(または0)ならwatermark(実受信済みseq)から差分再開する。
     // replayAfterSeq=0はサーバー側で「現行turn全イベント再送」に補正されるため、
     // observer再生成のたびに全再送となるのを避ける。

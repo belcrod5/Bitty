@@ -654,22 +654,34 @@ describe("useCodexRelayObserverStartController message ids", () => {
   });
 });
 
-test("a restored live observer retains async choices through subsequent text and turn settlement", async () => {
-  const harness = createHarness([]);
+test.each(["live", "watermark", "replay"])("retains question, answer and followup in order on %s", async (mode) => {
   const questions = [{ title: "Which?", options: ["A", "B"] }];
+  const questionId = codexItemMessageId("thread-1", "question");
+  const harness = createHarness(mode === "live" ? [] : [
+    message({ id: questionId, role: "assistant", content: "Which?", questions }),
+  ]);
+  if (mode === "watermark") {
+    harness.options.codexRelayWatermarkByThreadRef.current["thread-1"] = { relayId: "run", seq: 5 };
+    harness.options.codexRelayObserverReplyByThreadRef.current["thread-1"] = "Which?";
+  }
   const { result } = await renderHook(() => useCodexRelayObserverStartController(harness.options as any));
   await act(async () => {
     result.current.startCodexRelayObserverForSession("thread-1", { reason: "session_restored_running_turn", directory: "/workspace" });
-    harness.getObserverOptions().onAgentMessageCompleted("Which?", { item: { id: "question", questions } });
+    if (mode !== "watermark") {
+      harness.getObserverOptions().onAgentMessageCompleted("Which?", { item: { id: "question", questions } });
+    }
     harness.getObserverOptions().onEvent("item/completed", {
       item: { id: "answer", type: "userReply", content: [{ type: "text", text: "Which?: B" }] },
     });
+    harness.getObserverOptions().onEvent("item/started", { item: { type: "agentMessage", id: "followup" } });
+    harness.getObserverOptions().onDelta("Continued", { itemId: "followup" });
+    expect(harness.getSessionConversation().map(({ content }) => content)).toEqual(["Which?", "Which?: B", "Continued"]);
     harness.getObserverOptions().onAgentMessageCompleted("Continued work", { item: { id: "followup" } });
     harness.getObserverOptions().onTurnCompleted({ outcome: "completed" });
   });
   expect(harness.getSessionConversation()).toEqual([
-    expect.objectContaining({ content: "Which?", questions }),
+    expect.objectContaining({ id: questionId, content: "Which?", questions }),
     expect.objectContaining({ id: codexItemMessageId("thread-1", "answer"), role: "user", content: "Which?: B" }),
-    expect.objectContaining({ content: "Continued work" }),
+    expect.objectContaining({ id: codexItemMessageId("thread-1", "followup"), content: "Continued work" }),
   ]);
 });
