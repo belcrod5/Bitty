@@ -2,8 +2,9 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { ReplyQuestion } from "../../agent/questions";
 import { useVisualTheme } from "../theme/VisualThemeContext";
 
-export function ReplyQuestions({ questions, onSelect }: {
+export function ReplyQuestions({ questions, disabled, onSelect }: {
   questions: ReplyQuestion[];
+  disabled: boolean;
   onSelect: (answer: string) => void;
 }) {
   const { theme } = useVisualTheme();
@@ -13,9 +14,11 @@ export function ReplyQuestions({ questions, onSelect }: {
       <View style={styles.options}>
         {question.options?.map((option, optionIndex) => <Pressable key={optionIndex} accessibilityRole="button"
           accessibilityLabel={`${question.title}: ${option}`}
+          disabled={disabled}
           onPress={() => onSelect(`${question.title}: ${option}`)}
-          style={[styles.option, { borderColor: theme.colors.borderStrong, backgroundColor: theme.colors.surface }]}>
-          <Text style={{ color: theme.colors.textPrimary }}>{option}</Text>
+          style={[styles.option, disabled ? { borderColor: theme.colors.borderSubtle }
+            : { borderColor: theme.colors.borderStrong, backgroundColor: theme.colors.surface }]}>
+          <Text style={{ color: disabled ? theme.colors.textMuted : theme.colors.textPrimary }}>{option}</Text>
         </Pressable>)}
       </View>
     </View>)}

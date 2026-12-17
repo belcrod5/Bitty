@@ -12,6 +12,8 @@
 
 非同期質問を出したモデルが `clock.sleep` で回答を待つと、通常送信はターン終了まで使えず、待機を解除できなかった。実行中は選択肢をタップして下書きを編集し、「入力欄の回答を送信」でテキストを送れる。画像は添付できない。ターン終了後は従来どおり通常の送信ボタンで次のターンを開始する。
 
+選択肢は最後のユーザー発言より後にある最新の質問で使える。実行中はRunnerが回答を受け付けている質問に限る。選択だけなら下書きを変更できる。送信中は選択肢を無効にし、失敗時は再試行できる。回答後は履歴を開き直しても質問と選択肢を読めるが、選択肢は押せない。
+
 Runner は最新の質問に対して既存の `user_input` 購読に `blocking: false` の回答要求を公開する。再接続時も `activeActions` から取得でき、モデルの処理とタイマーは継続する。回答は `action.respond` の `result.text` を元の `threadId` と `expectedTurnId` を指定した `turn/steer` で渡す。回答の受理、次の非同期質問、ターン終了のいずれかで受付を閉じる。
 
 非同期質問への回答は `turn/steer.clientUserMessageId` に `bitty-reply:` と要求IDを指定する。CodexがこのIDを付けた `userMessage` を確定したら、Runnerは `userReply` として本文を配信する。履歴では同じ回答の `response_item` と `item_completed` をまとめ、ライブと同じ `UserMessage.id` を使う。再接続時は同じIDの発言だけを重複排除する。

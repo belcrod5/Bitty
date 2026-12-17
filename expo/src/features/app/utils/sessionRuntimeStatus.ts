@@ -32,6 +32,20 @@ export function settleRunningCommandExecution(
   };
 }
 
+// The Runner accepts only the latest question. A later user message closes it even after a reload.
+export function selectableQuestionId(
+  messages: readonly ConversationMessage[],
+  pending?: { threadId: string; itemId: string },
+): string | undefined {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (message.role === "user") return;
+    if (!message.questions?.length || message.inheritedFromParent) continue;
+    if (pending && message.itemId !== pending.itemId && message.id !== codexItemMessageId(pending.threadId, pending.itemId)) return;
+    return message.id;
+  }
+}
+
 export function appendQuestionReply<T extends { id: string }>(
   messages: T[],
   threadId: string,

@@ -1,3 +1,4 @@
+import { selectableQuestionId } from "../utils/sessionRuntimeStatus";
 import { parseSlashCommandInput } from "../utils/statusText";
 import { useRunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketContext";
 import { useChatMediaDraft } from "../hooks/useChatMediaDraft";
@@ -611,8 +612,10 @@ export function ChatScreen({
   const canSendForView = draftReady && hasComposerTextForView && (!replyLoadingForView || codexCompactRunningForView)
     && (!mediaDraft.unknown || mediaDraft.retryReady);
   const [sendingReply, setSendingReply] = useState<typeof replyRequest>();
-  const canReply = draftReady && userInput.connected && !mediaDraft.unknown && !mediaDraft.images.length
-    && sendingReply !== replyRequest;
+  const submittingReply = sendingReply && sendingReply.requestId === replyRequest?.requestId;
+  const canReply = draftReady && userInput.connected && !mediaDraft.unknown && !mediaDraft.images.length && !submittingReply;
+  const selectableQuestion = submittingReply || (replyLoadingForView && !replyRequest)
+    ? undefined : selectableQuestionId(allConversationMessagesForView, replyRequest);
   const replyDisabled = !canReply || !hasComposerTextForView;
   const selectedSessionExecutionFactForView = useMemo(() => {
     if (!isMiniBoardPopupMode) return selectedSessionExecutionFact;
@@ -1897,7 +1900,7 @@ export function ChatScreen({
               onSelectedTextTtsPress={(selectedText) => readSelectedMessageText(message, selectedText)}
             />
           ) : null}
-          {showReplyQuestions ? <ReplyQuestions questions={message.questions!}
+          {showReplyQuestions ? <ReplyQuestions questions={message.questions!} disabled={message.id !== selectableQuestion}
             onSelect={(answer) => {
               const draft = replyDraftRef.current;
               if (draft.scope === replyDraftScope) draft.changeText(draft.text ? `${draft.text}\n${answer}` : answer);
@@ -2297,7 +2300,7 @@ export function ChatScreen({
               onStartReachedThreshold={0.1}
               estimatedItemSize={CHAT_ESTIMATED_ITEM_SIZE}
               estimatedListSize={estimatedChatListSize}
-              extraData={`${chatListExtraData}|media:${mediaSnapshot.revisionKey}`}
+              extraData={`${chatListExtraData}|media:${mediaSnapshot.revisionKey}|question:${selectableQuestion || ""}`}
               getItemType={(item) => "browserInput" in item ? "browser_input" : getConversationMessageItemType(item)}
               getEstimatedItemSize={(index, item, type) => "browserInput" in item ? 280 : getEstimatedConversationMessageSize(index, item, type)}
               suggestEstimatedItemSize={__DEV__}

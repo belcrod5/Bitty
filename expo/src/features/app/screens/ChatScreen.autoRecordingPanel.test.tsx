@@ -1321,14 +1321,23 @@ describe("ChatScreen voice input", () => {
   it("protects a changed draft while an active answer is being submitted", async () => {
     let accept!: () => void;
     const respond = jest.fn(() => new Promise<void>((resolve) => { accept = resolve; }));
-    mockPanelResponding = true;
+    mockPanelResponding = mockRenderMessageRows = true;
+    mockPanelConversationMessages = [{ id: "codex-item-session-1-question", role: "assistant", content: "Which?",
+      questions: [{ title: "Which?", options: ["A", "B"] }] }];
     mockChatInput = { connected: true, error: undefined, retry: jest.fn(), respond, requests: [], replyRequest };
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
-    await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "answer");
+    await fireEvent.press(screen.getByLabelText("Which?: A"));
+    expect(screen.getByLabelText("Which?: B")).toBeEnabled();
+    const beforeSend = mockLegendListProps.current?.extraData;
     await fireEvent.press(screen.getByText("入力欄の回答を送信"));
     expect(screen.getByText("入力欄の回答を送信")).toBeDisabled();
+    expect(screen.getByLabelText("Which?: B")).toBeDisabled();
+    expect(mockLegendListProps.current?.extraData).not.toBe(beforeSend);
     await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "next draft");
+    mockChatInput.replyRequest = undefined;
     await act(async () => { accept(); });
+    expect(screen.getByLabelText("Which?: A")).toBeDisabled();
+    await fireEvent.press(screen.getByLabelText("Which?: A"));
     expect(screen.getByTestId("chat-composer-input").props.value).toBe("next draft");
     await screen.unmount();
   });
@@ -1347,6 +1356,7 @@ describe("ChatScreen voice input", () => {
     await fireEvent.press(screen.getByText("入力欄の回答を送信"));
     expect(respond).toHaveBeenCalledWith(replyRequest, { text: "Which?: A" });
     expect(screen.getByTestId("chat-composer-input").props.value).toBe("Which?: A");
+    expect(screen.getByLabelText("Which?: B")).toBeEnabled();
     await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "edited answer");
     await fireEvent.press(screen.getByText("入力欄の回答を送信"));
     expect(respond).toHaveBeenLastCalledWith(replyRequest, { text: "edited answer" });
@@ -1355,12 +1365,51 @@ describe("ChatScreen voice input", () => {
     await screen.unmount();
   });
 
+  it("keeps answered choices readable but inactive across live updates and history restores", async () => {
+    mockPanelResponding = mockRenderMessageRows = true;
+    const question: ConversationMessage = { id: "codex-item-session-1-question", role: "assistant", content: "Which?",
+      questions: [{ title: "Which?", options: ["A", "B"] }] };
+    const followup: ConversationMessage = { id: "next", itemId: "next", role: "assistant", content: "Next?",
+      questions: [{ title: "Next?", options: ["A"] }] };
+    mockPanelConversationMessages = [question];
+    mockChatInput = { connected: true, error: undefined, retry: jest.fn(), respond: jest.fn(), requests: [], replyRequest };
+    const chat = <ChatScreen mode="mini_board_popup" panelId="panel-a" />;
+    const screen = await render(chat);
+    const beforeAnswer = mockLegendListProps.current?.extraData;
+    expect(screen.getByLabelText("Which?: A")).toBeEnabled();
+
+    mockPanelConversationMessages = [question, { id: "answer", role: "user", content: "free-form reply" }];
+    await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    expect(mockLegendListProps.current?.extraData).not.toBe(beforeAnswer);
+    expect(screen.getByLabelText("Which?: A")).toBeDisabled();
+    expect(screen.getByText("Which?")).toBeTruthy();
+    await fireEvent.press(screen.getByLabelText("Which?: A"));
+    expect(screen.getByTestId("chat-composer-input").props.value).toBe("");
+
+    mockPanelConversationMessages = [...mockPanelConversationMessages, followup];
+    await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    expect(screen.getByLabelText("Next?: A")).toBeDisabled();
+    mockChatInput.replyRequest = { ...replyRequest, requestId: "new", itemId: "next" };
+    await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    expect(screen.getByLabelText("Next?: A")).toBeEnabled();
+    expect(screen.getByLabelText("Which?: B")).toBeDisabled();
+    await screen.unmount();
+
+    mockPanelResponding = false;
+    mockChatInput = undefined;
+    const restored = await render(chat);
+    expect(restored.getByLabelText("Which?: A")).toBeDisabled();
+    expect(restored.getByLabelText("Next?: A")).toBeEnabled();
+    await restored.unmount();
+  });
+
   it("keeps async choices usable across chat switches, appends to the current draft and leaves sending explicit", async () => {
-    const question: ConversationMessage = { id: "question", role: "assistant", content: "Which?\n- A\n- B",
+    const question: ConversationMessage = { id: "question", itemId: "question", role: "assistant", content: "Which?\n- A\n- B",
       questions: [{ title: "Which?", options: ["A", "B"] }, { title: "Anything else?" }] };
     mockRenderMessageRows = true;
     mockPanelConversationMessages = [question];
     mockPanelResponding = true;
+    mockChatInput = { connected: true, error: undefined, retry: jest.fn(), respond: jest.fn(), requests: [], replyRequest };
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
     expect(screen.queryByText("Which?\n- A\n- B")).toBeNull();
     expect(screen.getAllByText("Which?")).toHaveLength(1);
