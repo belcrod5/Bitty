@@ -1290,7 +1290,7 @@ describe("ChatScreen voice input", () => {
 
   it("answers a blocking question inline while ordinary chat sending is blocked by the active turn", async () => {
     const respond = jest.fn(async () => {});
-    mockChatInput = { connected: true, error: undefined, retry: jest.fn(), respond, requests: [{ requestId: "input", runId: "run-1", subscriptionId: "sub-1",
+    mockChatInput = { connected: true, error: undefined, replyRequest: undefined, retry: jest.fn(), respond, requests: [{ requestId: "input", runId: "run-1", subscriptionId: "sub-1",
       threadId: "session-1", startedAtMs: 1, questions: [{ id: "q1", header: "Choice", question: "Which?", isOther: false,
         isSecret: false, options: [{ label: "A", description: "First" }] }] }] };
     mockRenderMessageRows = true; mockPanelResponding = true;
@@ -1301,6 +1301,57 @@ describe("ChatScreen voice input", () => {
     expect(respond).toHaveBeenCalledWith(mockChatInput.requests[0], { answers: { q1: { answers: ["free-form answer"] } } });
     expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
     expect(screen.getByTestId("chat-composer-input").props.value).toBe("");
+    await screen.unmount();
+  });
+
+  const replyRequest = { requestId: "reply", runId: "run-1", subscriptionId: "sub-1", threadId: "session-1", startedAtMs: 1, itemId: "question" };
+
+  it("does not send an attached draft as a text-only answer", async () => {
+    const respond = jest.fn();
+    mockPanelResponding = true;
+    mockChatInput = { connected: true, error: undefined, retry: jest.fn(), respond, requests: [], replyRequest };
+    mockMediaDraft = { images: [{ uploadId: "i", mimeType: "image/png" }], managed: true } as unknown as typeof mockMediaDraft;
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    expect(screen.getByText("回答には画像を添付できません")).toBeDisabled();
+    await fireEvent.press(screen.getByText("回答には画像を添付できません"));
+    expect(respond).not.toHaveBeenCalled();
+    await screen.unmount();
+  });
+
+  it("protects a changed draft while an active answer is being submitted", async () => {
+    let accept!: () => void;
+    const respond = jest.fn(() => new Promise<void>((resolve) => { accept = resolve; }));
+    mockPanelResponding = true;
+    mockChatInput = { connected: true, error: undefined, retry: jest.fn(), respond, requests: [], replyRequest };
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "answer");
+    await fireEvent.press(screen.getByText("入力欄の回答を送信"));
+    expect(screen.getByText("入力欄の回答を送信")).toBeDisabled();
+    await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "next draft");
+    await act(async () => { accept(); });
+    expect(screen.getByTestId("chat-composer-input").props.value).toBe("next draft");
+    await screen.unmount();
+  });
+
+  it("sends the edited async answer during a running turn, retaining stop and the draft on failure", async () => {
+    const respond = jest.fn(async () => {}).mockRejectedValueOnce(new Error("offline"));
+    mockChatInput = { connected: true, error: undefined, retry: jest.fn(), respond, requests: [], replyRequest };
+    mockPanelResponding = mockRenderMessageRows = true;
+    mockPanelConversationMessages = [{ id: "question", role: "assistant", content: "Which?", itemId: "question",
+      questions: [{ title: "Which?", options: ["A", "B"] }] }];
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    expect(screen.getByText("入力欄の回答を送信")).toBeDisabled();
+    await fireEvent.press(screen.getByLabelText("Which?: A"));
+    expect(respond).not.toHaveBeenCalled();
+    expect(screen.getByTestId("chat-composer-action")).toHaveTextContent("stop");
+    await fireEvent.press(screen.getByText("入力欄の回答を送信"));
+    expect(respond).toHaveBeenCalledWith(replyRequest, { text: "Which?: A" });
+    expect(screen.getByTestId("chat-composer-input").props.value).toBe("Which?: A");
+    await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "edited answer");
+    await fireEvent.press(screen.getByText("入力欄の回答を送信"));
+    expect(respond).toHaveBeenLastCalledWith(replyRequest, { text: "edited answer" });
+    expect(screen.getByTestId("chat-composer-input").props.value).toBe("");
+    expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
     await screen.unmount();
   });
 

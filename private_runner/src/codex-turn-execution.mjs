@@ -403,7 +403,7 @@ export function createCodexBackend({
     return { ...session, isActive: true };
   });
 
-  async function startTurn({ runId, sessionRef, cwd, input, model, effort, serviceTier, policyProfileId, signal, resolveSession, emit, onUserItem, onNativeTurnStarted, trustedInstructions = "" }) {
+  async function startTurn({ runId, sessionRef, cwd, input, model, effort, serviceTier, policyProfileId, signal, resolveSession, emit, regularChat, onUserItem, onNativeTurnStarted, trustedInstructions = "" }) {
     if (signal?.aborted) {
       const error = new Error("Codex turn was interrupted before start");
       error.nativeActivity = "not_started";
@@ -417,6 +417,13 @@ export function createCodexBackend({
       threadId: String(sessionRef?.nativeSessionId || "").trim(),
       turnId: "",
       actionById: new Map(),
+      replyRequestId: "",
+      finishReply(outcome) {
+        const requestId = state.replyRequestId;
+        if (!requestId) return;
+        state.replyRequestId = "";
+        emit("action.resolved", { requestId, outcome });
+      },
       itemIds: new Set(),
       commandByToolCallId: new Map(),
       bufferedNotifications: [],
@@ -537,7 +544,10 @@ export function createCodexBackend({
         const nativeItemType = String(params?.item?.type || "");
         const itemId = codexItemId(params, `${state.turnId}:${nativeItemType || "item"}`);
         if (nativeItemType === "userMessage" && onUserItem) {
-          state.pendingMedia.push(Promise.resolve().then(() => onUserItem(params.item))
+          // Only the initial user message owns the draft and attachments. Steers are separate items.
+          const bindInitialInput = onUserItem;
+          onUserItem = undefined;
+          state.pendingMedia.push(Promise.resolve().then(() => bindInitialInput(params.item))
             .catch((error) => { state.mediaError = error; }));
         }
         if (nativeItemType === "commandExecution") {
@@ -567,6 +577,7 @@ export function createCodexBackend({
           state.pendingMedia.push(saved);
           return;
         }
+        const questions = nativeItemType === "agentMessage" ? params.item.questions : undefined;
         const text = nativeItemType === "agentMessage"
           ? extractCodexAgentMessageText(params.item)
           : "";
@@ -575,8 +586,17 @@ export function createCodexBackend({
           itemType,
           snapshotRevision: 1,
           ...(text ? { content: [{ type: "text", text }] } : {}),
-          ...(nativeItemType === "agentMessage" && params.item.questions?.length ? { questions: params.item.questions } : {}),
+          ...(questions?.length ? { questions } : {}),
         });
+        if (regularChat && questions?.length) {
+          // Async questions keep running. Offer one text reply to the current turn without pausing its deadline.
+          state.finishReply("expired");
+          state.replyRequestId = generateActionId();
+          emit("action.requested", {
+            requestId: state.replyRequestId, kind: "user_input", decisions: ["result"], blocking: false,
+            input: { method: "turn/steer", params: { threadId: state.threadId, turnId: state.turnId, itemId } },
+          });
+        }
       }
     };
     const announceAction = (requestId, action) => {
@@ -755,6 +775,7 @@ export function createCodexBackend({
       throw error;
     } finally {
       identityReadyResolve();
+      state.finishReply("expired");
       await Promise.allSettled(state.pendingMedia);
       for (const action of state.actionById.values()) {
         if (action.kind === "user_input") {
@@ -935,6 +956,15 @@ export function createCodexBackend({
     },
     async respondToAction({ runId, requestId, decision, result }) {
       const state = activeRuns.get(runId);
+      if (state?.replyRequestId && state.replyRequestId === requestId && !state.terminalNotification) {
+        const text = firstNonEmptyString(result?.text);
+        if (decision !== "result" || !text) throw new Error("Invalid Codex question reply");
+        await state.client.request("turn/steer", {
+          threadId: state.threadId, expectedTurnId: state.turnId, input: [{ type: "text", text }],
+        });
+        if (state.replyRequestId === requestId) state.finishReply("completed");
+        return;
+      }
       const action = state?.actionById.get(requestId);
       if (!action) throw new Error("Codex approval expired");
       if (action.kind === "user_input") {

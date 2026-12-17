@@ -6,6 +6,8 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { createAgentService } from "../src/agent/agent-service.mjs";
+import { operationStore, sessionStore, startRequest } from "./agent-service-fixtures.mjs";
 import { createCodexAppServerClient } from "../src/codex-app-server-client.mjs";
 import { createCodexBackend, executeCodexTurn } from "../src/codex-turn-execution.mjs";
 import { createLlmSessionRolloutReaders } from "../src/llm-session-rollout-readers.mjs";
@@ -21,7 +23,7 @@ async function freePort() {
   return result;
 }
 
-async function createQuestionRuntime(t, { blocking, startupConfig } = {}) {
+async function createQuestionRuntime(t, { blocking, startupConfig, sleepAfterQuestion } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "bitty-questions-provider-"));
   const codexHome = path.join(root, "codex-home");
   await fs.mkdir(codexHome, { mode: 0o700 });
@@ -32,13 +34,20 @@ async function createQuestionRuntime(t, { blocking, startupConfig } = {}) {
     for await (const chunk of request) chunks.push(chunk);
     modelRequests.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
 
-    const item = modelRequests.length % 2 === 1
-      ? { id: `fc_${modelRequests.length}`, type: "function_call", call_id: `call_${modelRequests.length}`,
+    const ask = sleepAfterQuestion ? modelRequests.length === 1 : modelRequests.length % 2 === 1;
+    let item;
+    if (sleepAfterQuestion && modelRequests.length === 2) {
+      item = { id: "fc_2", type: "function_call", call_id: "sleep_call", namespace: "clock", name: "sleep",
+        arguments: JSON.stringify({ duration_ms: 60000 }) };
+    } else if (ask) {
+      item = { id: `fc_${modelRequests.length}`, type: "function_call", call_id: `call_${modelRequests.length}`,
         name: blocking ? "request_user_input" : "request_user_input_async", arguments: JSON.stringify({ questions: blocking
           ? [{ id: "choice", header: "Choice", question: "Which?", options: [{ label: "A", description: "First" }, { label: "B", description: "Second" }] }]
-          : [{ title: "Which?", options: ["A", "B"] }] }) }
-      : { id: `msg_${modelRequests.length}`, type: "message", role: "assistant", status: "completed",
+          : [{ title: "Which?", options: ["A", "B"] }] }) };
+    } else {
+      item = { id: `msg_${modelRequests.length}`, type: "message", role: "assistant", status: "completed",
         content: [{ type: "output_text", text: "MOCK_REPLY" }] };
+    }
     const completed = { id: `response_${modelRequests.length}`, object: "response", created_at: Math.floor(Date.now() / 1000),
       model: "gpt-6-luna", status: "completed", output: [item], usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } };
     response.writeHead(200, { "content-type": "text/event-stream" });
@@ -150,6 +159,42 @@ for (const blocking of [false, true]) test(`isolated Codex ${blocking ? "blockin
     assert.equal(modelRequests.length, 4);
     assert.equal(modelRequests[2].input.filter((item) => item.role === "user").at(-1).content[0].text, "Which?: B",
       "a later async answer reaches the model as an ordinary user message");
+  });
+
+test("a resumed chat can answer an async question during clock.sleep without starting another turn",
+  { skip: !enabled, timeout: 20000 }, async (t) => {
+    const { root, modelRequests, startAppServer } = await createQuestionRuntime(t, { sleepAfterQuestion: true });
+    const { client } = await startAppServer();
+    const backend = createCodexBackend({ createClient: () => client, resolveSessionCwd: async () => root,
+      getStatus: async () => ({ available: true, readiness: { ready: true } }) });
+    t.after(() => backend.close());
+    const service = createAgentService({ backends: [backend], operationStore: operationStore(), sessionStore: sessionStore(),
+      resolveCanonicalCwd: async (cwd) => cwd, workspaceAdmission: { assertAllowed: async () => root } });
+    const owner = { subjectId: "owner", regularChat: true };
+    const run = await service.startTurn(startRequest({ backendId: "codex", cwd: root }), owner);
+    let sessionRef;
+    for await (const event of run.events) {
+      if (event.type === "item.started" && event.payload.itemType === "sleep") {
+        sessionRef = event.sessionRef;
+        break;
+      }
+    }
+    assert.ok(sessionRef, "expected clock.sleep");
+    assert.equal(service.getActiveRun(sessionRef, owner).waitingForAction, false);
+    const actionConsumerId = {};
+    const resumed = service.subscribe(run.runId, { actionConsumerId, actionScope: "user_input", onEvent() {} }, owner);
+    const [question] = resumed.activeActions;
+    assert.equal(question.input.method, "turn/steer");
+    assert.equal(question.input.params.threadId, sessionRef.nativeSessionId);
+    const reply = { runId: run.runId, requestId: question.requestId, decision: "result", result: { text: "Which?: B" } };
+    await service.respondToAction(reply, { ...owner, actionConsumerId });
+    await assert.rejects(service.respondToAction(reply, { ...owner, actionConsumerId }), (error) => error.code === "action_expired");
+    assert.equal((await run.completion).outcome, "completed");
+    assert.equal(modelRequests.length, 3);
+    const input = modelRequests[2].input;
+    assert.match(input.find((item) => item.type === "function_call_output" && item.call_id === "sleep_call").output, /interrupted by new input/i);
+    assert.equal(input.filter((item) => item.role === "user").at(-1).content[0].text, "Which?: B");
+    resumed.unsubscribe();
   });
 
 for (const configuredStartup of [false, true]) test(`Codex observer loads a persisted thread before its owner with ${configuredStartup ? "configured" : "default"} startup`,

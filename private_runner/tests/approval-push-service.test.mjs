@@ -225,6 +225,9 @@ test("pending questions send one default-tap notification to their chat without 
   const { service, sent, actions } = createHarness();
   const question = { ...approvalEvent({ backendId: "codex" }), payload: { requestId: "question", kind: "user_input", decisions: ["result"],
     input: { params: { questions: [{ question: "Which option?" }] } } } };
+  service.onRunEvent({ ...question, payload: { ...question.payload, requestId: "optional", blocking: false } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(sent.length, 0, "optional replies do not trigger approval or blocking question notifications");
   service.onRunEvent(question);
   service.onRunEvent({ ...question, sequence: 123 });
   await waitFor(() => sent.length === 1);

@@ -132,7 +132,7 @@ export function createApprovalPushService({
       }
       return;
     }
-    const question = event?.type === "action.requested" && event.payload?.kind === "user_input"
+    const question = event?.type === "action.requested" && event.payload?.kind === "user_input" && event.payload.blocking !== false
       && runId && requestId && event.sessionRef?.backendId && event.sessionRef?.nativeSessionId;
     if (!question && !isNeutralApprovalEvent(event)) return;
     if (Array.from(pendingAgentRequests.values()).some((entry) => (

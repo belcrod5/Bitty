@@ -604,13 +604,16 @@ export function ChatScreen({
     ? Platform.OS === "macos" || panelComposerFocused
     : showComposerFullscreenToggle;
   const hasRunnerWsEndpoint = !!suggestRunnerWsUrlFromRunnerUrl(runnerUrl);
-  const baseCanSendForView = usesPanelComposerState
-    ? hasComposerTextForView && !replyLoadingForView && !llmSessionRestoreLoadingForView && hasRunnerWsEndpoint
-    : (hasComposerTextForView && !replyLoadingForView && !llmSessionRestoreLoadingForView && hasRunnerWsEndpoint);
-  const canSendForView = (codexCompactRunningForView
-    ? hasComposerTextForView && !llmSessionRestoreLoadingForView && hasRunnerWsEndpoint
-    : baseCanSendForView) && !mediaDraft.busy && !mediaDraft.conflict
-      && (!mediaDraft.unknown || mediaDraft.retryReady) && !mediaDraft.pending && panelSnapshot.historyVerified !== false;
+  const replyRequest = replyLoadingForView && !codexCompactRunningForView && !userInput.requests.length
+    ? userInput.replyRequest : undefined;
+  const draftReady = !llmSessionRestoreLoadingForView && hasRunnerWsEndpoint && panelSnapshot.historyVerified !== false
+    && !mediaDraft.busy && !mediaDraft.conflict && !mediaDraft.pending;
+  const canSendForView = draftReady && hasComposerTextForView && (!replyLoadingForView || codexCompactRunningForView)
+    && (!mediaDraft.unknown || mediaDraft.retryReady);
+  const [sendingReply, setSendingReply] = useState<typeof replyRequest>();
+  const canReply = draftReady && userInput.connected && !mediaDraft.unknown && !mediaDraft.images.length
+    && sendingReply !== replyRequest;
+  const replyDisabled = !canReply || !hasComposerTextForView;
   const selectedSessionExecutionFactForView = useMemo(() => {
     if (!isMiniBoardPopupMode) return selectedSessionExecutionFact;
     const panelSessionId = String(panelSnapshot.selectedSessionId || "").trim();
@@ -1211,6 +1214,24 @@ export function ChatScreen({
     transcriptForView,
     usesPanelComposerState,
   ]);
+  const sendAnswer = async (value = transcriptForView, onAccepted?: () => void) => {
+    if (!replyRequest || !canReply || !value.trim()) return;
+    setSendingReply(replyRequest);
+    try {
+      await userInput.respond(replyRequest, { text: value.trim() });
+      const draft = replyDraftRef.current;
+      if (draft.scope !== replyDraftScope) return;
+      if (onAccepted) onAccepted();
+      else if (draft.text === value) draft.changeText("");
+      showChatBottomToast("assistant", "回答を送信しました");
+    } catch (error) {
+      if (replyDraftRef.current.scope === replyDraftScope) {
+        showChatBottomToast("assistant", error instanceof Error ? error.message : String(error));
+      }
+    } finally {
+      setSendingReply((current) => current === replyRequest ? undefined : current);
+    }
+  };
   const streamingSttFooterRef = useRef<StreamingSttFooterHandle>(null);
   const handleStreamingSttSample = useCallback((sample: number) => {
     streamingSttFooterRef.current?.pushSample(sample);
@@ -2562,6 +2583,14 @@ export function ChatScreen({
           ) : (
           <View>
           {composerAttachments}
+          {replyRequest ? (
+            <View style={styles.chatActionRow}>
+              <TouchableOpacity style={[styles.chatPrimaryButton, replyDisabled && styles.buttonDisabled]}
+                accessibilityRole="button" disabled={replyDisabled} onPress={() => void sendAnswer()}>
+                <Text style={styles.chatButtonText}>{mediaDraft.images.length ? "回答には画像を添付できません" : "入力欄の回答を送信"}</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
           <View testID="chat-composer-input-wrapper" style={[styles.chatInputWrapper, fastModeActive && styles.chatInputWrapperFast]}>
             <ChatComposerInput
                 pasteScope={JSON.stringify([runnerUrl, backendIdForView, selectedSessionIdForView, mediaDraft.identity])}
@@ -2579,7 +2608,7 @@ export function ChatScreen({
                   if (usesPanelComposerState) setPanelComposerFocused(false);
                   setComposerInputFocused(false);
                 }}
-                onSubmit={sendReplyTranscriptByPanel}
+                onSubmit={replyRequest ? sendAnswer : sendReplyTranscriptByPanel}
                 submitRequestId={composerSubmitRequestId}
                 onOpenFullscreen={openComposerFullscreenForView}
               />
@@ -2703,7 +2732,7 @@ export function ChatScreen({
           value={transcriptForView}
           history={composerMessageHistory}
           onChangeText={setTranscriptForView}
-          onSubmit={sendReplyTranscriptByPanel}
+          onSubmit={replyRequest ? sendAnswer : sendReplyTranscriptByPanel}
           submitKeyEvents={Platform.OS === "macos" ? MACOS_CHAT_SUBMIT_KEY_EVENTS : undefined}
           onClose={closePopupComposerFullscreen}
           onFocus={() => {

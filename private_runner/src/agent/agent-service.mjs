@@ -249,7 +249,7 @@ export function createAgentService({
       state: run.state,
       startedAt: run.startedAt,
       updatedAt: run.updatedAt,
-      waitingForAction: run.activeActions.size > 0,
+      waitingForAction: Array.from(run.activeActions.values()).some((action) => action.payload.blocking !== false),
     };
   }
 
@@ -705,6 +705,7 @@ export function createAgentService({
         input,
         runId: run.runId,
         signal: run.abortController.signal,
+        regularChat: run.regularChat,
         trustedInstructions: run.appControl?.instruction || "",
         resolveSession: (sessionRef) => bindResolvedSession(run, sessionRef),
         setNativeProcessIdentity: async (identity) => {
@@ -922,6 +923,7 @@ export function createAgentService({
         sessionKey: request.sessionRef ? sessionKey(request.sessionRef) : "",
         cwd: canonicalCwd,
         isSubagent,
+        regularChat: context.regularChat === true,
         titleInput: context.regularChat === true && !request.sessionRef && !isSubagent
           ? request.input.blocks.filter((block) => block.type === "text").map((block) => block.text).join("\n").trim()
           : "",
