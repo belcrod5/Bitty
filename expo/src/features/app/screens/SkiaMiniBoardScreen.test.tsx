@@ -386,6 +386,7 @@ jest.mock("../components/WorkspaceTextFileEditor", () => {
 });
 
 const mockMoveBoardCard = jest.fn();
+const mockMoveBoardItems = jest.fn();
 const mockAddBoardSection = jest.fn();
 const mockUpdateBoardSection = jest.fn();
 const mockRemoveBoardSection = jest.fn();
@@ -465,6 +466,7 @@ jest.mock("../hooks/useSkiaMiniChatSessions", () => ({
     cardTextScale: 1,
     setBoardCardTextScale: mockSetBoardCardTextScale,
     moveBoardCard: mockMoveBoardCard,
+    moveBoardItems: mockMoveBoardItems,
     addBoardSection: mockAddBoardSection,
     updateBoardSection: mockUpdateBoardSection,
     removeBoardSection: mockRemoveBoardSection,
@@ -504,6 +506,7 @@ beforeEach(() => {
   (globalThis as Record<string, unknown>).__skiaBoardDisposedParagraphs = 0;
   (globalThis as Record<string, unknown>).__skiaBoardDisposedRenderedParagraphs = 0;
   mockMoveBoardCard.mockClear();
+  mockMoveBoardItems.mockClear();
   mockAddBoardSection.mockClear();
   mockUpdateBoardSection.mockClear();
   mockRemoveBoardSection.mockClear();
@@ -2301,7 +2304,39 @@ test("does not create a section over a card or after a multi-touch sequence", as
   expect(mockAddBoardSection).not.toHaveBeenCalled();
 });
 
-test("moves and resizes only the selected section", async () => {
+test("drags the inner section with touching cards, leaving the parent and new contacts behind", async () => {
+  mockSections = [
+    mockSectionAt(260, 80, 200, 150),
+    { ...mockSectionAt(0, 0, 800, 400), id: "outer" },
+    { ...mockSectionAt(500, 80, 200, 150), id: "later" },
+  ];
+  await render(<SkiaMiniBoardScreen onStartNewSessionInDirectory={jest.fn()} openSessionHistoryPopup={jest.fn()} />);
+  const { Pan, Tap } = gestureRegistry();
+  await act(async () => { Tap.onEnd({ x: 380, y: 160 }, true); });
+  await act(async () => {
+    Pan.onTouchesDown({ numberOfTouches: 1 });
+    Pan.onBegin({ x: 380, y: 160 });
+    Pan.onStart();
+    Pan.onUpdate({ numberOfPointers: 1, translationX: 120, translationY: 30 });
+    Pan.onUpdate({ numberOfPointers: 1, translationX: 288, translationY: 130 });
+    expect(mockMoveBoardItems).not.toHaveBeenCalled();
+    Pan.onFinalize({}, true);
+  });
+  expect(mockMoveBoardItems).toHaveBeenCalledTimes(1);
+  expect(mockMoveBoardItems).toHaveBeenCalledWith(["section:1"], ["session:session-1"], 1, 1);
+  // ヒット位置もドラッグ開始時のカード位置からの差分で更新される。
+  await act(async () => { Tap.onEnd({ x: 320, y: 160 }, true); });
+  await act(async () => {
+    Pan.onTouchesDown({ numberOfTouches: 1 });
+    Pan.onBegin({ x: 320, y: 160 });
+    Pan.onStart();
+    Pan.onUpdate({ numberOfPointers: 1, translationX: 20, translationY: 10 });
+    Pan.onFinalize({}, true);
+  });
+  expect(mockMoveBoardCard).toHaveBeenCalledWith("session:session-1", 1 + 20 / 288, 1 + 10 / 130);
+});
+
+test("moves an empty section and resizes it at the new position", async () => {
   mockSections = [mockSectionAt(300, 250, 200, 150)];
   await render(<SkiaMiniBoardScreen onStartNewSessionInDirectory={jest.fn()} openSessionHistoryPopup={jest.fn()} />);
   const registry = gestureRegistry();
@@ -2315,12 +2350,8 @@ test("moves and resizes only the selected section", async () => {
     registry.Pan.onUpdate({ numberOfPointers: 1, translationX: 40, translationY: 30 });
     registry.Pan.onFinalize();
   });
-  expect(mockUpdateBoardSection).toHaveBeenLastCalledWith(
-    "section:1",
-    gridFromSectionRect({ id: "section:1", x: 340, y: 280, width: 200, height: 150 }, 270)
-  );
-
-  mockUpdateBoardSection.mockClear();
+  expect(mockMoveBoardItems).toHaveBeenCalledWith(["section:1"], [], 40 / 288, 30 / 130);
+  expect(mockUpdateBoardSection).not.toHaveBeenCalled();
   await act(async () => {
     registry.Pan.onTouchesDown({ numberOfTouches: 1 });
     registry.Pan.onBegin({ x: 540, y: 430 });
@@ -2335,7 +2366,10 @@ test("moves and resizes only the selected section", async () => {
 });
 
 test("restores a moved section when a second pointer turns the drag into a pinch", async () => {
-  mockSections = [mockSectionAt(300, 250, 200, 150)];
+  mockSections = [
+    mockSectionAt(300, 250, 200, 150),
+    { ...mockSectionAt(270, 100, 80, 150), id: "touching" },
+  ];
   await render(<SkiaMiniBoardScreen onStartNewSessionInDirectory={jest.fn()} openSessionHistoryPopup={jest.fn()} />);
   const pan = gestureRegistry().Pan;
   await act(async () => {
@@ -2345,12 +2379,12 @@ test("restores a moved section when a second pointer turns the drag into a pinch
     pan.onTouchesDown({ numberOfTouches: 1 });
     pan.onBegin({ x: 380, y: 320 });
     pan.onStart();
-    pan.onUpdate({ numberOfPointers: 1, translationX: 40, translationY: 30 });
+    pan.onUpdate({ numberOfPointers: 1, translationX: -200, translationY: -200 });
     pan.onTouchesDown({ numberOfTouches: 2 });
     pan.onFinalize();
   });
   expect(mockUpdateBoardSection).not.toHaveBeenCalled();
-
+  expect(mockMoveBoardItems).not.toHaveBeenCalled();
   // 復元済みなら元の右下端(500, 400)からリサイズが始まる。
   await act(async () => {
     pan.onTouchesDown({ numberOfTouches: 1 });
@@ -2363,6 +2397,16 @@ test("restores a moved section when a second pointer turns the drag into a pinch
     "section:1",
     gridFromSectionRect({ id: "section:1", x: 300, y: 250, width: 260, height: 200 }, 270)
   );
+  expect(mockMoveBoardItems).not.toHaveBeenCalled();
+  // 接していた別セクションとそのカードも元の位置で再び対象に入る。
+  await act(async () => {
+    pan.onTouchesDown({ numberOfTouches: 1 });
+    pan.onBegin({ x: 380, y: 320 });
+    pan.onStart();
+    pan.onUpdate({ numberOfPointers: 1, translationX: 40, translationY: 30 });
+    pan.onFinalize();
+  });
+  expect(mockMoveBoardItems).toHaveBeenCalledWith(["section:1", "touching"], ["session:session-1"], 40 / 288, 30 / 130);
 });
 
 test("does not dispose a rendered paragraph when a section label changes", async () => {

@@ -4,6 +4,8 @@ import {
   pointIsInsideCard,
   pointIsInsideSection,
   sectionDragActionAtPoint,
+  sectionIndexAtPoint,
+  sectionMoveTargets,
   sectionRectFromGrid,
   sectionRectFromPoints,
   SKIA_BOARD_CARD_GAP,
@@ -76,6 +78,40 @@ describe("Skia board section geometry", () => {
     expect(sectionDragActionAtPoint(section, 340, 160, 1)).toBe("resize-e");
     // 2倍ズームではボード座標上の判定幅を半分にして、画面上の幅を維持する。
     expect(sectionDragActionAtPoint(section, 110, 160, 2)).toBe("move");
+  });
+
+  it("selects nested sections regardless of creation order and preserves stacking for partial overlaps", () => {
+    const inner = { id: "inner", x: 120, y: 80, width: 90, height: 100 };
+    const peer = { ...section, id: "peer", x: 130 };
+    expect(sectionIndexAtPoint([inner, section], 160, 130)).toBe(0);
+    expect(sectionIndexAtPoint([section, inner], 160, 130)).toBe(1);
+    expect(sectionIndexAtPoint([section, peer], 160, 130)).toBe(1);
+  });
+
+  it("follows touching sections once, skipping enclosing parents even through another section", () => {
+    const rects = [
+      section,
+      { id: "outer", x: 0, y: 0, width: 700, height: 800 },
+      { id: "nested", x: 370, y: 120, width: 60, height: 60 },
+      { id: "overlap", x: 339, y: 80, width: 200, height: 150 },
+      { id: "corner", x: 539, y: 230, width: 100, height: 100 },
+      { id: "apart", x: 640, y: 230, width: 60, height: 100 },
+    ];
+    const targets = sectionMoveTargets(0, rects,
+      [{ x: 340, y: 200 }, { x: 639, y: 330 }, { x: 640, y: 330 }],
+      ["shared", "indirect", "outside"], 150, [112, 112, 112]);
+    expect(targets.sections.map(({ rect }) => rect.id).sort()).toEqual(["corner", "nested", "overlap", "section:1"]);
+    expect(targets.cards.map(({ id }) => id)).toEqual(["shared", "indirect"]);
+    expect(sectionMoveTargets(1, rects, [], [], 150, []).sections).toHaveLength(rects.length);
+  });
+
+  it("uses actual file and directory heights and includes edge contact", () => {
+    const top = section.y - skiaBoardCardHeight("file");
+    const targets = sectionMoveTargets(0, [section],
+      [{ x: 100, y: top }, { x: 100, y: top - 1 }, { x: 100, y: top - 1 }],
+      ["file", "directory", "session"], 150,
+      [skiaBoardCardHeight("file"), skiaBoardCardHeight("directory"), skiaBoardCardHeight("session")]);
+    expect(targets.cards.map(({ id }) => id)).toEqual(["file", "session"]);
   });
 
   it("moves and resizes without crossing the minimum size", () => {

@@ -121,6 +121,70 @@ export function pointIsInsideSection(
     && y <= section.y + section.height;
 }
 
+// グリッドとの往復で、同じ辺の座標に生じる丸め誤差だけを吸収する。
+const EDGE_EPSILON = 1e-7;
+
+function sectionContains(outer: SkiaBoardSectionRect, inner: SkiaBoardSectionRect) {
+  "worklet";
+  return outer.x <= inner.x + EDGE_EPSILON && outer.y <= inner.y + EDGE_EPSILON
+    && outer.x + outer.width + EDGE_EPSILON >= inner.x + inner.width
+    && outer.y + outer.height + EDGE_EPSILON >= inner.y + inner.height
+    && (outer.width > inner.width + EDGE_EPSILON || outer.height > inner.height + EDGE_EPSILON);
+}
+
+export function sectionIndexAtPoint(sections: SkiaBoardSectionRect[], x: number, y: number) {
+  "worklet";
+  // 入れ子では作成順によらず内側を選択し、それ以外は手前を優先する。
+  let hit = -1;
+  for (let index = sections.length - 1; index >= 0; index -= 1) {
+    const rect = sections[index];
+    if (pointIsInsideSection(rect, x, y) && (hit < 0 || sectionContains(sections[hit], rect))) {
+      hit = index;
+    }
+  }
+  return hit;
+}
+
+function touches(a: SkiaBoardSectionRect, b: { x: number; y: number }, width: number, height: number) {
+  "worklet";
+  return a.x <= b.x + width + EDGE_EPSILON && b.x <= a.x + a.width + EDGE_EPSILON
+    && a.y <= b.y + height + EDGE_EPSILON && b.y <= a.y + a.height + EDGE_EPSILON;
+}
+
+export function sectionMoveTargets(
+  selectedIndex: number,
+  rects: SkiaBoardSectionRect[],
+  positions: { x: number; y: number }[],
+  cardIds: string[],
+  cardWidth: number,
+  cardHeights: number[],
+) {
+  "worklet";
+  const selected = rects[selectedIndex];
+  const sections = [{ index: selectedIndex, rect: selected }];
+  const seen = new Set([selectedIndex]);
+  // 開始時の接触だけを辿る。選択したセクションを囲む親は経由もしない。
+  for (let cursor = 0; cursor < sections.length; cursor += 1) {
+    const current = sections[cursor].rect;
+    for (let index = 0; index < rects.length; index += 1) {
+      if (seen.has(index)) continue;
+      const rect = rects[index];
+      if (!touches(current, rect, rect.width, rect.height) || sectionContains(rect, selected)) continue;
+      seen.add(index);
+      sections.push({ index, rect });
+    }
+  }
+
+  const cards = [];
+  for (let index = 0; index < cardIds.length; index += 1) {
+    const position = positions[index];
+    if (position && sections.some(({ rect }) => touches(rect, position, cardWidth, cardHeights[index]))) {
+      cards.push({ index, id: cardIds[index], ...position });
+    }
+  }
+  return { sections, cards };
+}
+
 export function sectionDragActionAtPoint(
   section: SkiaBoardSectionRect,
   x: number,

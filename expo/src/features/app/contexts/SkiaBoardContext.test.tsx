@@ -2,6 +2,8 @@ import { act, renderHook } from "@testing-library/react-native";
 import { AppState, type AppStateStatus } from "react-native";
 import { SkiaBoardProvider, useSkiaBoard } from "./SkiaBoardContext";
 import { fetchSkiaBoard, postSkiaBoardOps } from "../utils/skiaBoardRunnerApi";
+import { applySkiaBoardOpsLocally } from "../utils/skiaBoardRunnerOps";
+import type { SkiaBoardState } from "../utils/skiaBoardState";
 
 const mockSnapshots = new Set<() => void>();
 let mockCredentials = { runnerUrl: "http://runner", runnerToken: "token" };
@@ -96,4 +98,31 @@ test("a failed edit during local-to-cloud handover stays queued and retries with
   expect(jest.mocked(postSkiaBoardOps).mock.calls[1][1].ops).toEqual(jest.mocked(postSkiaBoardOps).mock.calls[0][1].ops);
   expect(hook.result.current.hasSession("edited")).toBe(true);
   await hook.unmount(); spy.mockRestore();
+});
+
+test.each([2, 100])("saves a section and %i cards together within the runner batch limit", async (count) => {
+  const spy = jest.spyOn(AppState, "addEventListener").mockReturnValue({ remove: jest.fn() });
+  mockSnapshot = { connectionState: "connecting", generation: 0 };
+  let board: SkiaBoardState = {
+    sections: [{ id: "s", col: 1, row: 2, colSpan: 4, rowSpan: 8, label: "work",
+      color: "#334455", borderOnly: true, opacity: 0.5 }],
+    cards: Array.from({ length: count }, (_, row) => ({ kind: "session", sessionId: String(row), col: 0, row })),
+    excludedSessionIds: [], ingestedUpdatedAtMs: 0, cardTextScale: 1,
+  };
+  jest.mocked(fetchSkiaBoard).mockReset().mockResolvedValue({ initialized: true, revision: 1, board });
+  const post = jest.mocked(postSkiaBoardOps).mockReset().mockImplementation(async (_, { baseRevision, ops }) => {
+    board = applySkiaBoardOpsLocally(board, ops);
+    return { status: "ok", snapshot: { initialized: true, revision: baseRevision + 1, board } };
+  });
+  const wrapper = ({ children }: { children: React.ReactNode }) => <SkiaBoardProvider>{children}</SkiaBoardProvider>;
+  const hook = await renderHook(useSkiaBoard, { wrapper });
+  await act(async () => {
+    hook.result.current.moveItems(["s"], board.cards.map((_, i) => "session:" + i), 0.5, -1);
+  });
+  expect(post.mock.calls.map(([, body]) => [body.baseRevision, body.ops.length]))
+    .toEqual(count === 2 ? [[1, 3]] : [[1, 100], [2, 1]]);
+  expect(hook.result.current.state?.sections[0]).toMatchObject({ col: 1.5, row: 1, label: "work", colSpan: 4 });
+  expect(hook.result.current.state?.cards.at(-1)).toMatchObject({ col: 0.5, row: count - 2 });
+  await hook.unmount();
+  spy.mockRestore();
 });

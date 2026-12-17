@@ -31,6 +31,7 @@ import {
 import {
   normalizeSkiaBoardTextScale,
   SKIA_BOARD_DEFAULT_TEXT_SCALE,
+  skiaBoardCardId,
   skiaBoardDirectoryId,
   skiaBoardFileId,
   type SkiaBoardFileCard,
@@ -65,6 +66,7 @@ type SkiaBoardContextValue = {
     appearance: Pick<SkiaBoardFileCard, "displayNameOverride" | "imagePath">
   ) => void;
   moveCard: (cardId: string, col: number, row: number) => void;
+  moveItems: (sectionIds: string[], cardIds: string[], deltaCol: number, deltaRow: number) => void;
   addSection: (section: SkiaBoardSection) => void;
   updateSection: (sectionId: string, update: Partial<Omit<SkiaBoardSection, "id">>) => void;
   removeSection: (sectionId: string) => void;
@@ -75,6 +77,8 @@ type SkiaBoardContextValue = {
 const SkiaBoardContext = createContext<SkiaBoardContextValue | null>(null);
 
 const MAX_CONFLICT_RETRIES = 3;
+// private_runner/src/skia-board-service.mjs の SKIA_BOARD_MAX_OPS_PER_REQUEST に合わせる。
+const MAX_OPS_PER_REQUEST = 100;
 
 type ServerBoardState = {
   synced: boolean;
@@ -190,8 +194,9 @@ export function SkiaBoardProvider({ children }: { children: ReactNode }) {
       while (mountedRef.current && pendingOpsRef.current.length > 0) {
         const auth = authRef.current;
         if (!auth.runnerUrl.trim() || !auth.runnerToken.trim()) break;
-        const batch = pendingOpsRef.current;
-        pendingOpsRef.current = [];
+        const batch = pendingOpsRef.current.splice(
+          0, serverRef.current.initialized ? MAX_OPS_PER_REQUEST : pendingOpsRef.current.length
+        );
         try {
           if (!serverRef.current.initialized) {
             // 未初期化ボードへの最初の編集は、楽観stateごとimportして初期化する。
@@ -407,6 +412,27 @@ export function SkiaBoardProvider({ children }: { children: ReactNode }) {
     if (!Number.isFinite(col) || !Number.isFinite(row)) return;
     dispatchOps([{ type: "moveCard", cardId, col, row }]);
   }, [dispatchOps]);
+  const moveItems = useCallback((sectionIds: string[], cardIds: string[], deltaCol: number, deltaRow: number) => {
+    const board = stateRef.current;
+    if (!board || !Number.isFinite(deltaCol) || !Number.isFinite(deltaRow)) return;
+    const sections = new Set(sectionIds);
+    const cards = new Set(cardIds);
+    const ops: SkiaBoardOp[] = [];
+    for (const section of board.sections) {
+      if (!sections.has(section.id)) continue;
+      ops.push({
+        type: "upsertSection",
+        section: { ...section, col: section.col + deltaCol, row: section.row + deltaRow },
+      });
+    }
+    for (const card of board.cards) {
+      const cardId = skiaBoardCardId(card);
+      if (cards.has(cardId)) {
+        ops.push({ type: "moveCard", cardId, col: card.col + deltaCol, row: card.row + deltaRow });
+      }
+    }
+    dispatchOps(ops);
+  }, [dispatchOps]);
   const addSection = useCallback((section: SkiaBoardSection) => {
     dispatchOps([{ type: "upsertSection", section }]);
   }, [dispatchOps]);
@@ -475,6 +501,7 @@ export function SkiaBoardProvider({ children }: { children: ReactNode }) {
     hasFile,
     updateCardAppearance,
     moveCard,
+    moveItems,
     addSection,
     updateSection,
     removeSection,
@@ -491,6 +518,7 @@ export function SkiaBoardProvider({ children }: { children: ReactNode }) {
     markFileUnavailable,
     renameFile,
     moveCard,
+    moveItems,
     addSection,
     updateSection,
     removeSection,
