@@ -1,11 +1,11 @@
 ---
 name: playwright-browser
-description: Use the installed Playwright MCP for browser tasks, select the requested Chrome profile, diagnose connection failures, and close disposable task tabs when finished. Preserve tabs needed for continuation or user handoff; specialized browser workflows keep their own connection rules.
+description: Use Playwright MCP for browser tasks, Chrome profile selection and connection diagnosis. Automatically close finished task tabs, keep tabs awaiting user input and handle requests to clean up leftover Chrome tabs and saved groups (「Playwright のタブやグループを掃除して」).
 ---
 
 # Playwright browser tasks
 
-Use the installed official Playwright MCP tools. Keep the selected connection throughout the browser task unless the user changes the requested profile. This skill does not change connection approval or replace specialized browser workflows.
+Use the installed official Playwright MCP tools for browsing. Keep the selected connection throughout the browser task unless the user changes the requested profile. This skill does not change connection approval or replace specialized browser workflows. While a private Bitty control panel is pending or active, suspend all browser observation and actions, including cleanup.
 
 ## Select the Chrome profile
 
@@ -35,14 +35,29 @@ Request manual connection approval or authentication only after confirming the a
 
 At the first tab listing, distinguish existing user tabs from tabs opened for this task, including a new blank bootstrap tab when its origin is known. A tab being visible to this MCP connection does not make it disposable. Keep this distinction as navigation and new tabs change the list.
 
-Before finishing browser work, decide whether each task tab is still needed:
+Close each disposable tab you opened as soon as its work is done, without waiting for a cleanup request. A reply can end while browser work continues.
 
 - Keep tabs the user asked to retain, results the user still needs to inspect or act on, and tabs needed for an ongoing task.
-- Keep the original tab and connection during authentication, clarification, or manual browser handoff. A pending or active private control panel can outlive the AI turn; follow its own skill and do not inspect or close its tab.
-- Close only disposable task tabs once their browser work is complete. An AI reply ending is not itself the end of the browser task. Existing user tabs stay open unless the user explicitly requested their closure.
+- Keep the original tab and connection during handoff or while waiting for user input or confirmation, including login, form entry and clarification. After resuming, close the task tab once it is no longer needed.
+- Keep existing user tabs unless the user explicitly requests their closure.
 
 Use `browser_tabs` with `action: "close"` and the confirmed tab index on the original connection. Use the latest tab list already returned by a tool, requesting a fresh list only when needed. Closing a tab renumbers the remaining tabs: use the updated response for the next close, or close confirmed indices in descending order from the same unchanged list. Stop on unexpected list changes or uncertain ownership; keep ambiguous tabs and report the limitation briefly.
 
 Close tabs explicitly **before** disconnecting. In extension mode, `browser_close` or `Browser.close()` can end the connection while leaving real Chrome tabs and their group open. A missing page after reconnect or `Page.isClosed()` alone does not prove physical closure. Use successful explicit tab-close responses to check the remaining targets. After the last target closes, stop; another tab-list or page action can create a new blank tab.
 
-If the connection was lost before cleanup, do not create a replacement connection merely to search for leftovers, sweep Chrome groups by name, or claim they were closed. Briefly report that cleanup could not be verified. Retaining a tab deliberately is a valid outcome, not a cleanup failure.
+If the connection was lost, report unverified cleanup. Never start a new MCP connection to look for leftovers. It has its own tabs and can create another group.
+
+## On request — clean up leftovers
+
+For a preview or unclear scope, list candidates only and ask for any missing scope before acting. Use the original live connection for known task tabs as above. For leftovers outside it, use the Mac `computer-use` skill to operate Chrome's own UI only on request. If unavailable or access is denied, report what could not be done. Leave Chrome's profile database and MCP settings untouched.
+
+Verify the intended Chrome profile in the window. Inspect the tab strip and **⋮ → Tab groups**. Look for the configured `--session-name` or `PLAYWRIGHT_MCP_SESSION_NAME`, or the default `Playwright · <client>`. A gray group can indicate disconnection. Names and colors alone never establish ownership. Check members against the task and the Playwright extension's **Manage clients**. Never emit tokens or raw configuration or client-page output. Close the inspection tab only if you opened it.
+
+Apply the same protections after disconnect, including pending user input or confirmation. Keep tabs unless you can rule out active clients. Summarize candidates by profile, group and tab count. If ownership is unclear, ask the user to identify the targets. Skip indistinguishable duplicates. Never act on a whole group with unrelated or uncertain tabs.
+
+Choose one action per target and recheck its identity and members immediately before acting.
+
+- **Close only** — Close individual confirmed disposable tabs with their own **×**. For a wholly disposable open group, right-click its header and choose **Close group**. This keeps the saved group.
+- **Remove a saved group** — Go directly to **⋮ → Tab groups** and right-click the entry. Before **Delete group**, identify the exact group, explain that deletion can also close open tabs and remove the group across synced devices, and obtain explicit confirmation at that point. A general cleanup request does not authorize deletion. Recheck after confirmation. Any change to the target or membership invalidates approval.
+
+Inspect the updated UI after each action. Stop on unexpected changes or unsaved work. Report verified closures, saved-group deletions and skipped items separately.
