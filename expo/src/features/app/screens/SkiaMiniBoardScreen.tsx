@@ -457,9 +457,11 @@ const BoardCard = memo(function BoardCard({
       : item.subagentLoading
         ? "..."
         : item.subagentTotalCount === undefined ? "—" : `${item.subagentRunningCount}/${item.subagentTotalCount}`;
+  const waitingForUserInput = item.kind === "session" && item.waitingForUserInput;
+  const answerLabelWidth = waitingForUserInput ? 4 * bodyFontSize + 4 : 0;
   const subagentTextWidth = useMemo(
-    () => (subagentText ? paragraphTextWidth(subagentText, bodyFontSize) : 0),
-    [bodyFontSize, subagentText],
+    () => subagentText ? Math.min(paragraphTextWidth(subagentText, bodyFontSize), cardWidth - 54 - answerLabelWidth) : 0,
+    [bodyFontSize, subagentText, cardWidth, answerLabelWidth],
   );
   const subagentIconX = cardWidth - 30 - subagentTextWidth;
   const footerRightStart =
@@ -469,7 +471,7 @@ const BoardCard = memo(function BoardCard({
   const header = item.kind === "session" ? item.directoryName : "";
   const title = item.kind === "session" ? item.title : item.name;
   const detail = item.kind === "session" ? "" : skiaBoardCardDirectory(item);
-  const footer = item.kind === "session" ? item.updatedAtLabel : "";
+  const footer = waitingForUserInput ? "回答待ち" : item.kind === "session" ? item.updatedAtLabel : "";
   const isSession = item.kind === "session";
   const isResponding = isSession && item.isResponding;
   const hasScheduledExecution = isSession && item.hasScheduledExecution;
@@ -527,11 +529,13 @@ const BoardCard = memo(function BoardCard({
           };
 
           drawCardRect(2, 4, fillPaint(theme.colors.shadow, 0.16));
-          drawCardRect(0, 0, fillPaint(theme.board.cardSurface));
-          if (isResponding) {
+          drawCardRect(0, 0, fillPaint(waitingForUserInput ? theme.tones.warning.background : theme.board.cardSurface));
+          if (isResponding && !waitingForUserInput) {
             drawCardRect(0, 0, fillPaint(theme.tones.progress.border, 0.24));
           }
-          drawCardRect(0, 0, strokePaint(theme.board.cardBorder, theme.borders.thin));
+          drawCardRect(0, 0, waitingForUserInput
+            ? strokePaint(theme.tones.warning.border, theme.borders.focus)
+            : strokePaint(theme.board.cardBorder, theme.borders.thin));
           if (!isSession) {
             if (boardImage) {
               const imageWidth = boardImage.width();
@@ -613,14 +617,17 @@ const BoardCard = memo(function BoardCard({
             });
           });
           canvas.drawLine(16, 88, cardWidth - 16, 88, strokePaint(theme.colors.borderSubtle, theme.borders.thin));
-          drawText(footer, 16, 100 - bodyFontSize, Math.max(20, footerRightStart - 24), {
+          drawText(footer, 16, 100 - bodyFontSize, answerLabelWidth || Math.max(20, footerRightStart - 24), {
             fontSize: bodyFontSize,
-            color: cardMutedTextColor,
+            bold: waitingForUserInput,
+            color: waitingForUserInput ? theme.tones.warning.foreground : cardMutedTextColor,
           });
           activityTrail.forEach((activity, iconIndex) => {
+            const x = footerRightStart + iconIndex * 15;
+            if (waitingForUserInput && x < 20 + answerLabelWidth) return;
             drawFooterIcon(
               activity.kind,
-              footerRightStart + iconIndex * 15,
+              x,
               activity.active ? theme.colors.activityActive : theme.colors.borderStrong,
             );
           });
@@ -665,6 +672,8 @@ const BoardCard = memo(function BoardCard({
       // activityTrailは内容ベースのactivityTrailKeyで代表する(参照は毎回変わるため)。
       activityTrailKey,
       activityBadgeKey,
+      waitingForUserInput,
+      answerLabelWidth,
       bodyFontSize,
       boardImage,
       cardHeight,

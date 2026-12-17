@@ -416,6 +416,7 @@ const mockDefaultSession = {
   markerColor: "none" as const,
   unread: false,
   isResponding: false,
+  waitingForUserInput: false,
   hasScheduledExecution: false,
   activityTrail: [] as Array<{
     kind: "reading" | "writing" | "thinking" | "web";
@@ -2130,6 +2131,22 @@ test.each(["standard", "cyberpunk"] as const)("uses %s progress color for the st
   globals.__skiaBoardRRectPaints = [];
   const screen = await render(tree());
   expect(screen.getAllByTestId("skia-icon-path")[0].props.accessibilityLabel).toBe(activityColor);
+  expect(globals.__skiaBoardRRectPaints).toContainEqual({ color: effectColor, alpha: 0.24 });
+
+  const warning = VISUAL_THEMES[themeId].tones.warning;
+  globals.__skiaBoardRRectPaints = [];
+  mockSessions = [{ ...mockSessions[0], waitingForUserInput: true }];
+  await screen.rerender(tree());
+  expect(screen.getByTestId("skia-text:回答待ち")).toBeTruthy();
+  expect(globals.__skiaBoardRRectPaints).toContainEqual(expect.objectContaining({ color: warning.background }));
+  expect(globals.__skiaBoardRRectPaints).toContainEqual(expect.objectContaining({ color: warning.border }));
+  expect(globals.__skiaBoardRRectPaints).not.toContainEqual({ color: effectColor, alpha: 0.24 });
+
+  globals.__skiaBoardRRectPaints = [];
+  mockSessions = [{ ...mockSessions[0], waitingForUserInput: false }];
+  await screen.rerender(tree());
+  expect(screen.queryByTestId("skia-text:回答待ち")).toBeNull();
+  expect(screen.getByTestId("skia-text:1分前")).toBeTruthy();
   expect(globals.__skiaBoardRRectPaints).toContainEqual({ color: effectColor, alpha: 0.24 });
 
   globals.__skiaBoardRRectPaints = [];

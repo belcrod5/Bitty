@@ -20,6 +20,7 @@ import { serviceTierForModel } from "../modelOptions";
 import { codexItemMessageId } from "../utils/codexItemMessageId";
 import { resolveCodexItemRuntimeStatus } from "../utils/statusIcons";
 import {
+  appendQuestionReply,
   settleRunningCommandExecution,
   upsertCommandExecutionMessage,
 } from "../utils/sessionRuntimeStatus";
@@ -1212,6 +1213,11 @@ export function useCodexReplyRequest<
           }
           if (method === "item/completed") {
             const item = (payload as any)?.item;
+            if (item?.type === "userReply") {
+              const messages = appendQuestionReply(getConversationMessagesForRequest(), trackedThreadId, item, current.buildConversationMessage);
+              setConversationMessagesForPanel(requestPanelId, messages, buildPanelConversationWriteOptions());
+              return;
+            }
             const images = parseMediaImages(item?.content);
             if (images.length && item?.id) updatePanelLiveAgentMessage(String(item.id), "", { images, itemId: String(item.id),
               ...(typeof item.storeId === "string" && typeof item.subjectId === "string" ? {

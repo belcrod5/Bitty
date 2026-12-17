@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { isValidUserInputResponse } from "./codex-user-input.mjs";
+import { CODEX_REPLY_PREFIX, codexQuestionReplyText, isValidUserInputResponse } from "./codex-user-input.mjs";
 import { createCodexSessionChildrenObserver } from "./codex-session-children.mjs";
 import { codexMediaItemId, codexMediaItems } from "./codex-media.mjs";
 
@@ -403,7 +403,7 @@ export function createCodexBackend({
     return { ...session, isActive: true };
   });
 
-  async function startTurn({ runId, sessionRef, cwd, input, model, effort, serviceTier, policyProfileId, signal, resolveSession, emit, onUserItem, onNativeTurnStarted, trustedInstructions = "" }) {
+  async function startTurn({ runId, sessionRef, cwd, input, model, effort, serviceTier, policyProfileId, signal, resolveSession, emit, regularChat, onUserItem, onNativeTurnStarted, trustedInstructions = "" }) {
     if (signal?.aborted) {
       const error = new Error("Codex turn was interrupted before start");
       error.nativeActivity = "not_started";
@@ -417,6 +417,13 @@ export function createCodexBackend({
       threadId: String(sessionRef?.nativeSessionId || "").trim(),
       turnId: "",
       actionById: new Map(),
+      replyRequestId: "",
+      finishReply(outcome) {
+        const requestId = state.replyRequestId;
+        if (!requestId) return;
+        state.replyRequestId = "";
+        emit("action.resolved", { requestId, outcome });
+      },
       itemIds: new Set(),
       commandByToolCallId: new Map(),
       bufferedNotifications: [],
@@ -522,22 +529,26 @@ export function createCodexBackend({
         });
         return;
       }
+      if (method !== "item/started" && method !== "item/completed") return;
+      const nativeItemType = String(params?.item?.type || "");
+      const replyText = nativeItemType === "userMessage" ? codexQuestionReplyText(params.item) : "";
+      const itemType = replyText ? "userReply" : nativeItemType === "agentMessage" ? "assistant" : (nativeItemType || "item");
       if (method === "item/started") {
         const itemId = codexItemId(params, "");
-        const nativeItemType = String(params?.item?.type || "");
         if (nativeItemType === "commandExecution") {
           emitToolStarted(itemId, codexCommandText(params.item));
           return;
         }
-        const itemType = nativeItemType === "agentMessage" ? "assistant" : (nativeItemType || "item");
         if (itemId) emitItemStarted(itemId, itemType);
         return;
       }
       if (method === "item/completed") {
-        const nativeItemType = String(params?.item?.type || "");
         const itemId = codexItemId(params, `${state.turnId}:${nativeItemType || "item"}`);
-        if (nativeItemType === "userMessage" && onUserItem) {
-          state.pendingMedia.push(Promise.resolve().then(() => onUserItem(params.item))
+        if (itemType === "userMessage" && onUserItem) {
+          // Only the initial user message owns the draft and attachments. Steers are separate items.
+          const bindInitialInput = onUserItem;
+          onUserItem = undefined;
+          state.pendingMedia.push(Promise.resolve().then(() => bindInitialInput(params.item))
             .catch((error) => { state.mediaError = error; }));
         }
         if (nativeItemType === "commandExecution") {
@@ -551,7 +562,6 @@ export function createCodexBackend({
           });
           return;
         }
-        const itemType = nativeItemType === "agentMessage" ? "assistant" : (nativeItemType || "item");
         emitItemStarted(itemId, itemType);
         if (media && codexMediaItems({ params }).length) {
           if (state.completingMedia.has(itemId)) return;
@@ -567,16 +577,27 @@ export function createCodexBackend({
           state.pendingMedia.push(saved);
           return;
         }
+        const questions = nativeItemType === "agentMessage" ? params.item.questions : undefined;
         const text = nativeItemType === "agentMessage"
           ? extractCodexAgentMessageText(params.item)
-          : "";
+          : replyText;
         emit("item.completed", {
           itemId,
           itemType,
           snapshotRevision: 1,
           ...(text ? { content: [{ type: "text", text }] } : {}),
-          ...(nativeItemType === "agentMessage" && params.item.questions?.length ? { questions: params.item.questions } : {}),
+          ...(questions?.length ? { questions } : {}),
         });
+        if (regularChat && questions?.length) {
+          // Async questions keep running. Offer one text reply to the current turn without pausing its deadline.
+          state.finishReply("expired");
+          state.replyRequestId = generateActionId();
+          emit("action.requested", {
+            requestId: state.replyRequestId, kind: "user_input", decisions: ["result"], blocking: false,
+            title: firstNonEmptyString(questions[0]?.title),
+            input: { method: "turn/steer", params: { threadId: state.threadId, turnId: state.turnId, itemId } },
+          });
+        }
       }
     };
     const announceAction = (requestId, action) => {
@@ -608,7 +629,7 @@ export function createCodexBackend({
             kind: "user_input",
             announced: false,
             decisions: ["result"],
-            title: "Question",
+            title: firstNonEmptyString(request.params?.questions?.[0]?.question),
             request,
             startedAtMs: Date.now(),
             finish(result, outcome) {
@@ -755,6 +776,7 @@ export function createCodexBackend({
       throw error;
     } finally {
       identityReadyResolve();
+      state.finishReply("expired");
       await Promise.allSettled(state.pendingMedia);
       for (const action of state.actionById.values()) {
         if (action.kind === "user_input") {
@@ -935,6 +957,16 @@ export function createCodexBackend({
     },
     async respondToAction({ runId, requestId, decision, result }) {
       const state = activeRuns.get(runId);
+      if (state?.replyRequestId && state.replyRequestId === requestId && !state.terminalNotification) {
+        const text = firstNonEmptyString(result?.text);
+        if (decision !== "result" || !text) throw new Error("Invalid Codex question reply");
+        await state.client.request("turn/steer", {
+          threadId: state.threadId, expectedTurnId: state.turnId,
+          clientUserMessageId: CODEX_REPLY_PREFIX + requestId, input: [{ type: "text", text }],
+        });
+        if (state.replyRequestId === requestId) state.finishReply("completed");
+        return;
+      }
       const action = state?.actionById.get(requestId);
       if (!action) throw new Error("Codex approval expired");
       if (action.kind === "user_input") {

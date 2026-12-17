@@ -36,6 +36,39 @@ function harness() {
   };
 }
 
+const replyAction = { kind: "user_input", requestId: "reply", input: { method: "turn/steer",
+  params: { threadId: "session-1", turnId: "turn", itemId: "question" } } };
+
+test("an async question uses the active run through reconnect and sends plain text separately from blocking answers", async () => {
+  const h = harness();
+  h.pending.set("session-1", [replyAction]);
+  const view = await renderHook(() => useChatUserInput(h.manager, "codex", "session-1"));
+  expect(view.result.current.requests).toEqual([]);
+  const first = view.result.current.replyRequest!;
+  expect(first.itemId).toBe("question");
+  await act(async () => { h.connection(false); });
+  await act(async () => { h.connection(true); });
+  const restored = view.result.current.replyRequest!;
+  expect(restored.subscriptionId).not.toBe(first.subscriptionId);
+  await expect(view.result.current.respond(first, { text: "stale" })).rejects.toThrow();
+  await act(async () => { await view.result.current.respond(restored, { text: "Which?: B" }); });
+  expect(h.request).toHaveBeenCalledWith(expect.objectContaining({ op: "action.respond", streamId: "run-session-1",
+    payload: { runId: "run-session-1", subscriptionId: restored.subscriptionId, requestId: "reply", decision: "result", result: { text: "Which?: B" } } }));
+  expect(view.result.current.replyRequest).toBeUndefined();
+});
+
+test("expired or completed async questions never acknowledge the draft as sent", async () => {
+  const h = harness();
+  h.pending.set("session-1", []);
+  const view = await renderHook(() => useChatUserInput(h.manager, "codex", "session-1"));
+  await act(async () => { h.emit("action.requested", replyAction); });
+  h.request.mockResolvedValueOnce({ op: "error", payload: { code: "action_expired" } });
+  await act(async () => { await expect(view.result.current.respond(view.result.current.replyRequest!, { text: "B" })).rejects.toThrow("受付が終了"); });
+  expect(view.result.current.replyRequest).toBeUndefined();
+  await act(async () => { h.emit("action.requested", replyAction); h.emit("turn.completed", {}); });
+  expect(view.result.current.replyRequest).toBeUndefined();
+});
+
 test("old pending questions can be answered after switching chats and acquiring a new subscriber", async () => {
   const h = harness();
   const view = await renderHook<ReturnType<typeof useChatUserInput>, { id: string }>(({ id }) => useChatUserInput(h.manager, "codex", id), { initialProps: { id: "session-1" } });

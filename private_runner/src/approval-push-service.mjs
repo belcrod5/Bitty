@@ -144,7 +144,7 @@ export function createApprovalPushService({
       requestId,
       sessionRef: event.sessionRef,
       kind: question ? "user_input" : "approval",
-      title: question ? String(event.payload.input?.params?.questions?.[0]?.question || "回答待ちの質問があります") : String(event.payload.title || ""),
+      title: String(event.payload.title || ""),
       responding: false,
     };
     pendingAgentRequests.set(approvalId, entry);

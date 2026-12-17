@@ -221,10 +221,10 @@ test("keeps shared APNs 410 cleanup behavior", async () => {
 });
 
 
-test("pending questions send one default-tap notification to their chat without approval actions", async () => {
+for (const mode of ["async", "blocking"]) test(`pending ${mode} questions send one default-tap notification to their chat without approval actions`, async () => {
   const { service, sent, actions } = createHarness();
   const question = { ...approvalEvent({ backendId: "codex" }), payload: { requestId: "question", kind: "user_input", decisions: ["result"],
-    input: { params: { questions: [{ question: "Which option?" }] } } } };
+    title: "Which option?", ...(mode === "async" ? { blocking: false } : {}) } };
   service.onRunEvent(question);
   service.onRunEvent({ ...question, sequence: 123 });
   await waitFor(() => sent.length === 1);

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useCodexSchedules } from "../../codexSchedules/CodexSchedulesContext";
 import { useRunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketContext";
+import { PendingUserInputSessionsContext } from "./useRegisteredDirectoryActiveSessionCount";
 import { useSessionChildCounts } from "./useSessionChildCounts";
 import { useChatScreen } from "../contexts/ChatScreenContext";
 import { useConversation } from "../contexts/ConversationContext";
@@ -46,6 +47,7 @@ export type SkiaMiniChatSession = {
   updatedAtLabel: string;
   unread: boolean;
   isResponding: boolean;
+  waitingForUserInput: boolean;
   hasScheduledExecution: boolean;
   activityTrail: Array<{ kind: SessionActivity; active: boolean }>;
   subagentLoading: boolean;
@@ -114,6 +116,7 @@ function sameBoardSession(a: SkiaMiniChatSession, b: SkiaMiniChatSession) {
 }
 
 export function useSkiaMiniChatSessions() {
+  const pendingUserInput = useContext(PendingUserInputSessionsContext);
   const { scheduledThreadIds } = useCodexSchedules();
   const {
     registeredDirectories,
@@ -415,7 +418,8 @@ export function useSkiaMiniChatSessions() {
     const nextByCardId = new Map<string, SkiaMiniChatSession>();
     const list = assignedSessions.map(({ card, candidate, panelId, title }) => {
       const snapshot = getPreview(panelId);
-      const count = childCounts.counts.get(runnerSessionKey(candidate.backendId, candidate.sessionId));
+      const sessionKey = runnerSessionKey(candidate.backendId, candidate.sessionId);
+      const count = childCounts.counts.get(sessionKey);
       const holdsSession = snapshot.selectedSessionId === candidate.sessionId;
       const isResponding = holdsSession && snapshot.isResponding;
       const runtimeActivityTrail = holdsSession ? snapshot.runtimeActivityTrail || [] : [];
@@ -435,6 +439,7 @@ export function useSkiaMiniChatSessions() {
         updatedAtLabel: formatSkiaMiniChatUpdatedAt(candidate.updatedAt, nowMs),
         unread: isLlmSessionUnread(candidate),
         isResponding,
+        waitingForUserInput: pendingUserInput?.has(sessionKey) ?? false,
         hasScheduledExecution: candidate.backendId === "codex" && scheduledThreadIds.has(candidate.sessionId),
         activityTrail: runtimeActivityTrail.map((kind, index) => ({
           kind,
@@ -460,6 +465,7 @@ export function useSkiaMiniChatSessions() {
   }, [
     assignedSessions,
     childCounts,
+    pendingUserInput,
     getPreview,
     runtimeRevision,
     nowMs,

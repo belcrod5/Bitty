@@ -29,6 +29,7 @@ import { useConversationRuntimeStoreController } from "./useConversationRuntimeS
 import type { PanelRuntimePreview, PanelRuntimeSnapshot } from "../contexts/PanelRuntimeStoreContext";
 import type { SkiaBoardCard, SkiaBoardState } from "../utils/skiaBoardState";
 
+import { PendingUserInputSessionsContext } from "./useRegisteredDirectoryActiveSessionCount";
 import { useSessionChildCounts } from "./useSessionChildCounts";
 jest.mock("./useSessionChildCounts", () => ({
   ...jest.requireActual("./useSessionChildCounts"),
@@ -260,6 +261,24 @@ function BoardWrapper({ children }: PropsWithChildren) {
 }
 
 describe("useSkiaMiniChatSessions", () => {
+  it("marks a read card before panel hydration, independent of unread state and backend collisions", async () => {
+    seedRunnerBoard([sessionCard("session-1", 0, 0), sessionCard("session-2", 1, 0)]);
+    mockConversation([{ ...session(1), lastReadAt: session(1).updatedAt }, session(2)]);
+    let waiting = new Set(['["codex","session-1"]', '["claude","session-2"]']);
+    const wrapper = ({ children }: PropsWithChildren) => (
+      <PendingUserInputSessionsContext.Provider value={waiting}><BoardWrapper>{children}</BoardWrapper></PendingUserInputSessionsContext.Provider>
+    );
+    const { result, rerender } = await renderHook(useSkiaMiniChatSessions, { wrapper });
+    await flush();
+    const before = result.current.sessions;
+    expect(before).toMatchObject([{ waitingForUserInput: true, unread: false, isResponding: false },
+      { waitingForUserInput: false, unread: true }]);
+    waiting = new Set();
+    await rerender({});
+    expect(result.current.sessions[0]).toMatchObject({ waitingForUserInput: false, unread: false });
+    expect(result.current.sessions[1]).toBe(before[1]);
+  });
+
   it("updates only the scheduled card and leaves other backends unmarked", async () => {
     seedRunnerBoard([{ ...sessionCard("session-1", 0, 0), backendId: "codex" },
       { ...sessionCard("session-2", 1, 0), backendId: "claude" }]);

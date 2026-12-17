@@ -117,6 +117,8 @@ export function createLlmSessionHistoryPageReader(deps) {
         const response = candidate.source === "response_message" ? candidate : older;
         resolved.push({
           row: { ...response.row,
+            // A steered answer has a different response_item id. Keep the live UserMessage id across replay.
+            ...(candidate.userItemId || older.userItemId ? { itemId: candidate.userItemId || older.userItemId } : {}),
             ...(candidate.row.questions || older.row.questions ? { questions: candidate.row.questions || older.row.questions } : {}) },
           start: Math.min(candidate.start, older.start),
           end: Math.max(candidate.lineEnd || 0, older.lineEnd || 0),
@@ -562,6 +564,7 @@ export function createLlmSessionHistoryPageReader(deps) {
           }
         }
         if (!row) return shouldStopScan();
+        const userItemId = source === "event_message" && row.role === "user" ? row.itemId : undefined;
         if (row.kind === "image" && !row.itemId) {
           row.itemId = `image-record-${fingerprint([String(stat.dev), String(stat.ino), String(start)])}`;
           row.imageItem.id = row.itemId;
@@ -579,6 +582,7 @@ export function createLlmSessionHistoryPageReader(deps) {
           source,
           pairRole,
           confirmedUserText,
+          userItemId,
           recordIndex: scannedLineCount,
         });
         return shouldStopScan();

@@ -172,11 +172,60 @@ test("async question metadata remains on the assistant item after the turn compl
   await backend.close();
 });
 
+test("only the latest async question can steer, preserving the original media binding and allowing retry on error", async () => {
+  const client = fakeClient([]);
+  const backend = createCodexBackend({ createClient: () => client, resolveSessionCwd: async () => "/workspace" });
+  const started = Promise.withResolvers();
+  const completion = Promise.withResolvers();
+  client.waitForTurnCompletion = () => ({ promise: completion.promise, pauseTimeout: () => assert.fail("not a blocking RPC") });
+  const events = [], bound = [];
+  const turn = backend.startTurn({ runId: "async", regularChat: true, cwd: "/workspace", resolveSession() {},
+    input: { blocks: [{ type: "text", text: "ask" }, { type: "image", localRef: "/workspace/input.png" }] },
+    onUserItem: (item) => bound.push(item.id), emit(type, payload) {
+      events.push({ type, payload });
+      if (type === "turn.started") started.resolve();
+    } });
+  await started.promise;
+  const notify = (item) => {
+    for (const listener of client.listeners) listener("item/completed", { threadId: "thread-new", turnId: "turn-1", item });
+  };
+  notify({ id: "initial", type: "userMessage", content: [{ type: "text", text: "ask" }] });
+  for (const id of ["one", "two"]) notify({ id, type: "agentMessage", questions: [{ title: id }] });
+  const [first, latest] = events.filter((event) => event.type === "action.requested").map((event) => event.payload);
+  assert.equal(latest.title, "two");
+  assert.deepEqual(latest.input, { method: "turn/steer", params: { threadId: "thread-new", turnId: "turn-1", itemId: "two" } });
+  const reply = (requestId, text) => backend.respondToAction({ runId: "async", requestId, decision: "result", result: { text } });
+  await assert.rejects(reply(first.requestId, "stale"));
+  await assert.rejects(reply(latest.requestId, "   "));
+  const originalRequest = client.request;
+  client.request = async () => { throw new Error("temporary failure"); };
+  await assert.rejects(reply(latest.requestId, "B"), /temporary failure/);
+  client.request = originalRequest;
+  await reply(latest.requestId, "B");
+  assert.deepEqual(client.calls.filter((call) => call.method === "turn/steer"), [{ kind: "request", method: "turn/steer",
+    params: { threadId: "thread-new", expectedTurnId: "turn-1",
+      clientUserMessageId: `bitty-reply:${latest.requestId}`, input: [{ type: "text", text: "B" }] } }]);
+  assert.equal(events.some((event) => event.payload.itemType === "userReply"), false);
+  notify({ id: "internal", type: "userMessage", clientId: "other", content: [{ type: "text", text: "hidden" }] });
+  notify({ id: "reply", type: "userMessage", clientId: `bitty-reply:${latest.requestId}`, content: [{ type: "text", text: "B" }] });
+  assert.deepEqual(events.filter((event) => event.type === "item.completed" && event.payload.content)
+    .map(({ payload }) => [payload.itemId, payload.itemType, payload.content]), [["reply", "userReply", [{ type: "text", text: "B" }]]]);
+  notify({ id: "unanswered", type: "agentMessage", questions: [{ title: "Third?" }] });
+  for (const listener of client.listeners) listener("turn/completed", { threadId: "thread-new", turnId: "turn-1", turn: { status: "completed" } });
+  completion.resolve();
+  assert.equal((await turn).outcome, "completed");
+  assert.deepEqual(events.filter((event) => event.type === "action.resolved").map((event) => event.payload.outcome),
+    ["expired", "completed", "expired"]);
+  assert.deepEqual(bound, ["initial"]);
+  await backend.close();
+});
+
 test("Codex questions use the existing result action and preserve the native request", async () => {
   const run = startCodexActionRun({ method: "item/tool/requestUserInput", decision: "result", requestParams: questionParams });
   const result = { answers: { q1: { answers: ["B"] } } };
   const request = await run.respond({ result });
   assert.equal(request.kind, "user_input");
+  assert.equal(request.title, "Which?");
   assert.deepEqual(request.decisions, ["result"]);
   assert.equal(typeof request.startedAtMs, "number");
   assert.deepEqual(request.input, { method: "item/tool/requestUserInput", params: questionParams });

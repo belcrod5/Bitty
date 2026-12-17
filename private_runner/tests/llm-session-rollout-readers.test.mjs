@@ -1065,6 +1065,27 @@ for (const paired of [false, true]) test(`async questions survive saved rollout 
   assert.deepEqual(reopened.messages, page.messages);
 });
 
+test("a question reply resolves the previous response id when the cursor splits the pair", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "bitty-answer-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const filePath = path.join(directory, "rollout.jsonl");
+  const line = (type, payload) => JSON.stringify({ timestamp: "2026-12-06T00:00:00Z", type, payload }) + "\n";
+  await fs.writeFile(filePath, line("session_meta", { id: "questions", cwd: directory })
+    + line("response_item", { type: "message", id: "msg_answer", role: "user", content: [{ type: "input_text", text: "Yes" }],
+      internal_chat_message_metadata_passthrough: { content_item_kinds: ["user.text"] } }));
+  const readers = createReaders();
+  const read = (sinceCursor) => readers.readSessionMessagesFromRolloutFile(filePath, { sessionId: "questions", limit: 20, sinceCursor });
+  const initial = await read();
+  const item = { type: "UserMessage", id: "live-answer", client_id: "bitty-reply:1", content: [{ type: "text", text: "Yes" }] };
+  await fs.appendFile(filePath, line("event_msg", { type: "item_completed", item })
+    + line("event_msg", { type: "item_completed", item: { ...item, client_id: null, id: "unrelated" } }));
+  const delta = await read(initial.latestCursor);
+  assert.equal(delta.messages.length, 1);
+  assert.equal(delta.messages[0].replacesItemId, "msg_answer");
+  assert.equal(delta.messages[0].itemId, "live-answer");
+  assert.deepEqual((await read()).messages.map(({ itemId, role, content }) => [itemId, role, content]), [["live-answer", "user", "Yes"]]);
+});
+
 for (const eventFirst of [false, true]) test(`async question metadata crosses a saved delta cursor (eventFirst=${eventFirst})`, async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "bitty-question-delta-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
