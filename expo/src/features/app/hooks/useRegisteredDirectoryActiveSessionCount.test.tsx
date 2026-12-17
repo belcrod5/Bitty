@@ -1,7 +1,7 @@
-import type { ReactNode } from "react";
+import { useContext, type ReactNode } from "react";
 import { Text } from "react-native";
 import { act, render, renderHook, waitFor } from "@testing-library/react-native";
-import { RegisteredDirectoryActiveSessionCountProvider, useRegisteredDirectoryActiveSessionCount } from "./useRegisteredDirectoryActiveSessionCount";
+import { PendingUserInputSessionsContext, RegisteredDirectoryActiveSessionCountProvider, useRegisteredDirectoryActiveSessionCount } from "./useRegisteredDirectoryActiveSessionCount";
 
 let mockDirectories = [{ path: "/one" }, { path: "/two" }];
 let mockAppState = "active";
@@ -52,6 +52,26 @@ test("requests the Runner's registered directory count and refreshes after share
   await act(async () => { mockHandlers.get("sessions_active_changed")?.({}); });
   await waitFor(() => expect(hook.result.current).toBe(3));
   hook.unmount();
+});
+
+test("refreshes pending answers without a count change, restoring on reconnect and clearing on older responses", async () => {
+  const waiting = { ...result(2), payload: { count: 2, pendingUserInputSessions: [{ backendId: "codex", nativeSessionId: "chat" }] } };
+  const hook = await renderHook(() => useContext(PendingUserInputSessionsContext), { wrapper });
+  expect(hook.result.current).toBeNull();
+  mockRequest.mockResolvedValue(waiting);
+  await act(async () => { mockHandlers.get("sessions_active_changed")?.({}); });
+  expect(hook.result.current).toEqual(new Set(['["codex","chat"]']));
+  mockConnected = false;
+  await hook.rerender({});
+  expect(hook.result.current).toBeNull();
+  mockConnected = true;
+  mockGeneration++;
+  await hook.rerender({});
+  expect(hook.result.current).toEqual(new Set(['["codex","chat"]']));
+  mockRequest.mockResolvedValue(result(2));
+  await act(async () => { mockHandlers.get("sessions_active_changed")?.({}); });
+  expect(hook.result.current).toBeNull();
+  await hook.unmount();
 });
 
 test("coalesces lifecycle changes across a slow in-memory count request", async () => {

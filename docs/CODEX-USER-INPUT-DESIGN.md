@@ -12,7 +12,9 @@
 
 非同期質問を出したモデルが `clock.sleep` で回答を待つと、通常送信はターン終了まで使えず、待機を解除できなかった。実行中は選択肢をタップして下書きを編集し、「入力欄の回答を送信」でテキストを送れる。画像は添付できない。ターン終了後は従来どおり通常の送信ボタンで次のターンを開始する。
 
-Runner は最新の質問に対して既存の `user_input` 購読に `blocking: false` の回答要求を公開する。再接続時も `activeActions` から取得でき、待機型の通知やタイマー停止は発生しない。回答は `action.respond` の `result.text` を元の `threadId` と `expectedTurnId` を指定した `turn/steer` で渡す。回答の受理、次の非同期質問、ターン終了のいずれかで受付を閉じる。
+Runner は最新の質問に対して既存の `user_input` 購読に `blocking: false` の回答要求を公開する。再接続時も `activeActions` から取得でき、モデルの処理とタイマーは継続する。回答は `action.respond` の `result.text` を元の `threadId` と `expectedTurnId` を指定した `turn/steer` で渡す。回答の受理、次の非同期質問、ターン終了のいずれかで受付を閉じる。
+
+同期・非同期ともに `USER_INPUT_REQUEST` で先頭の質問を通知する。Skia ボードは `sessions_active_changed` 通知時と再接続時に `sessions.active-count` を取得し、`pendingUserInputSessions` のカードを回答待ちとして表示する。この一覧は接続ユーザーが回答できるセッションの識別子だけを含み、空なら省略する。登録ディレクトリの実行件数と承認待ちの判定は変えない。
 
 ## 2026-12-06: 読み込み順に依存せず同期質問を有効化
 

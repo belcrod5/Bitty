@@ -1,8 +1,10 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useRunnerWebSocketManager, useRunnerWebSocketSnapshot } from "../../runnerWs/RunnerWebSocketContext";
 import { useConversation } from "../contexts/ConversationContext";
+import { runnerSessionKey } from "../utils/runnerClientState";
 
 const ActiveSessionCountContext = createContext<number | null>(null);
+export const PendingUserInputSessionsContext = createContext<ReadonlySet<string> | null>(null);
 
 export function RegisteredDirectoryActiveSessionCountProvider({ children }: { children: ReactNode }) {
   const { registeredDirectories } = useConversation();
@@ -11,11 +13,11 @@ export function RegisteredDirectoryActiveSessionCountProvider({ children }: { ch
   const directoryKey = useMemo(() => Array.from(new Set(
     registeredDirectories.map(({ path }) => path.trim()).filter(Boolean)
   )).sort().join("\u0000"), [registeredDirectories]);
-  const [count, setCount] = useState<number | null>(null);
+  const [activity, setActivity] = useState<{ count: number; pending: ReadonlySet<string> | null } | null>(null);
 
   useEffect(() => {
     if (!connected || appState !== "active") {
-      setCount(null);
+      setActivity(null);
       return;
     }
     let current = true;
@@ -32,12 +34,17 @@ export function RegisteredDirectoryActiveSessionCountProvider({ children }: { ch
         op: "sessions.active-count",
       }, { timeoutMs: 60_000 }).then((response) => {
         if (!current || refreshPending) return;
-        const value = response.op === "sessions.active-count.result"
-          ? (response.payload as { count?: unknown })?.count
+        const payload = response.op === "sessions.active-count.result"
+          ? response.payload as { count?: unknown; pendingUserInputSessions?: unknown }
           : null;
-        setCount(typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null);
+        const count = payload?.count;
+        const sessions = payload?.pendingUserInputSessions;
+        const pending = Array.isArray(sessions) ? new Set(sessions
+          .filter((ref) => typeof ref?.backendId === "string" && typeof ref.nativeSessionId === "string")
+          .map((ref) => runnerSessionKey(ref.backendId, ref.nativeSessionId))) : null;
+        setActivity(typeof count === "number" && Number.isInteger(count) && count >= 0 ? { count, pending } : null);
       }).catch(() => {
-        if (current && !refreshPending) setCount(null);
+        if (current && !refreshPending) setActivity(null);
       }).finally(() => {
         inFlight = false;
         if (current && refreshPending) {
@@ -46,7 +53,7 @@ export function RegisteredDirectoryActiveSessionCountProvider({ children }: { ch
         }
       });
     };
-    setCount(null);
+    setActivity(null);
     refresh();
     const unsubscribeChanged = manager.subscribe({ channel: "control", op: "sessions_active_changed" }, refresh);
     return () => {
@@ -55,7 +62,11 @@ export function RegisteredDirectoryActiveSessionCountProvider({ children }: { ch
     };
   }, [appState, connected, directoryKey, generation, manager]);
 
-  return <ActiveSessionCountContext.Provider value={count}>{children}</ActiveSessionCountContext.Provider>;
+  return <ActiveSessionCountContext.Provider value={activity?.count ?? null}>
+    <PendingUserInputSessionsContext.Provider value={activity?.pending ?? null}>
+      {children}
+    </PendingUserInputSessionsContext.Provider>
+  </ActiveSessionCountContext.Provider>;
 }
 
 export function useRegisteredDirectoryActiveSessionCount() {

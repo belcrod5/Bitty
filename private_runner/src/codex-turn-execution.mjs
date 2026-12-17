@@ -594,6 +594,7 @@ export function createCodexBackend({
           state.replyRequestId = generateActionId();
           emit("action.requested", {
             requestId: state.replyRequestId, kind: "user_input", decisions: ["result"], blocking: false,
+            title: firstNonEmptyString(questions[0]?.title),
             input: { method: "turn/steer", params: { threadId: state.threadId, turnId: state.turnId, itemId } },
           });
         }
@@ -628,7 +629,7 @@ export function createCodexBackend({
             kind: "user_input",
             announced: false,
             decisions: ["result"],
-            title: "Question",
+            title: firstNonEmptyString(request.params?.questions?.[0]?.question),
             request,
             startedAtMs: Date.now(),
             finish(result, outcome) {

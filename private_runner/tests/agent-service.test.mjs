@@ -93,6 +93,47 @@ test("resumed question actions keep their timestamp and accept results only from
 });
 
 
+test("active snapshots report only the owner's pending user input and refresh on changes", async () => {
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  const sessionRef = { backendId: "test", nativeSessionId: "chat" };
+  const owner = { subjectId: "owner" };
+  let changes = 0;
+  const service = createAgentService({ operationStore: operationStore(), sessionStore: sessionStore(), resolveCanonicalCwd: async (cwd) => cwd,
+    onActiveSessionsChanged: () => { changes++; },
+    backends: [{ backendId: "test", getStatus: async () => status(), resolveSessionCwd: async () => "/workspace",
+      async startTurn({ emit, resolveSession }) {
+        await resolveSession(sessionRef);
+        emit("turn.started", {});
+        started.resolve(emit);
+        await finish.promise;
+        return { outcome: "completed" };
+      },
+    }] });
+  const run = await service.startTurn(startRequest(), owner);
+  const emit = await started.promise;
+  changes = 0;
+  emit("action.requested", { requestId: "approve", kind: "approval" });
+  assert.deepEqual(await service.countActiveSessions({}, owner), { count: 0 });
+  assert.equal(changes, 0);
+  const pending = { count: 0, pendingUserInputSessions: [sessionRef] };
+  emit("action.requested", { requestId: "async", kind: "user_input", title: "Private", blocking: false });
+  assert.equal(changes, 1);
+  assert.deepEqual(await service.countActiveSessions({}, owner), pending, "unregistered cards are independent of the registered session count");
+  assert.deepEqual(await service.countActiveSessions({}, { subjectId: "other" }), { count: 0 });
+  emit("action.requested", { requestId: "sync", kind: "user_input" });
+  assert.deepEqual(await service.countActiveSessions({}, owner), pending);
+  emit("action.resolved", { requestId: "async" });
+  assert.deepEqual(await service.countActiveSessions({}, owner), pending);
+  changes = 0;
+  emit("action.resolved", { requestId: "sync" });
+  assert.equal(changes, 1);
+  assert.deepEqual(await service.countActiveSessions({}, owner), { count: 0 });
+  emit("action.requested", { requestId: "expired", kind: "user_input" });
+  finish.resolve();
+  await run.completion;
+  assert.deepEqual(await service.countActiveSessions({}, owner), { count: 0 });
+});
+
 test("question subscribers share pending inputs across detach/resume without claiming tools or approvals", async () => {
   let finish, nativeEmit;
   const gate = new Promise((resolve) => { finish = resolve; });

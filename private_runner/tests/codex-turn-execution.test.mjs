@@ -192,6 +192,7 @@ test("only the latest async question can steer, preserving the original media bi
   notify({ id: "initial", type: "userMessage" });
   for (const id of ["one", "two"]) notify({ id, type: "agentMessage", questions: [{ title: id }] });
   const [first, latest] = events.filter((event) => event.type === "action.requested").map((event) => event.payload);
+  assert.equal(latest.title, "two");
   assert.deepEqual(latest.input, { method: "turn/steer", params: { threadId: "thread-new", turnId: "turn-1", itemId: "two" } });
   const reply = (requestId, text) => backend.respondToAction({ runId: "async", requestId, decision: "result", result: { text } });
   await assert.rejects(reply(first.requestId, "stale"));
@@ -219,6 +220,7 @@ test("Codex questions use the existing result action and preserve the native req
   const result = { answers: { q1: { answers: ["B"] } } };
   const request = await run.respond({ result });
   assert.equal(request.kind, "user_input");
+  assert.equal(request.title, "Which?");
   assert.deepEqual(request.decisions, ["result"]);
   assert.equal(typeof request.startedAtMs, "number");
   assert.deepEqual(request.input, { method: "item/tool/requestUserInput", params: questionParams });

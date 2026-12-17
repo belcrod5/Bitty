@@ -610,12 +610,13 @@ export function createAgentService({
         claimState: null,
         event: null,
       });
-    }
-    if (type === "action.resolved") {
+      if (payload.kind === "user_input") notifyActiveSessionsChanged();
+    } else if (type === "action.resolved") {
       const requestId = String(payload?.requestId || "").trim();
-      if (!run.activeActions.delete(requestId)) {
-        throw agentError("protocol_error", "Backend resolved an inactive action", { backendId: run.backendId });
-      }
+      const action = run.activeActions.get(requestId);
+      if (!action) throw agentError("protocol_error", "Backend resolved an inactive action", { backendId: run.backendId });
+      run.activeActions.delete(requestId);
+      if (action.payload.kind === "user_input") notifyActiveSessionsChanged();
     }
     publish(run, type, payload);
   }
@@ -1973,8 +1974,14 @@ export function createAgentService({
       }
       const allowedCwds = new Set(cwds);
       const activeSessions = new Set();
+      const pendingUserInputSessions = [];
       for (const run of runs.values()) {
-        if (run.terminal || run.subjectId !== subjectId || run.isSubagent || !allowedCwds.has(run.cwd)) continue;
+        if (run.terminal || run.subjectId !== subjectId) continue;
+        // Board cards may outlive a directory registration or represent a child session.
+        if (run.sessionRef && Array.from(run.activeActions.values()).some((action) => action.payload.kind === "user_input")) {
+          pendingUserInputSessions.push(run.sessionRef);
+        }
+        if (run.isSubagent || !allowedCwds.has(run.cwd)) continue;
         activeSessions.add(run.sessionRef ? sessionKey(run.sessionRef) : `run:${run.runId}`);
       }
       for (const backend of registry.values()) {
@@ -1987,7 +1994,10 @@ export function createAgentService({
         if (session.isSubagent || session.parentSessionRef || !allowedCwds.has(session.canonicalCwd)) continue;
         activeSessions.add(sessionKey(session.sessionRef));
       }
-      return { count: activeSessions.size + getAdditionalActiveSessionCount({ subjectId }) };
+      return {
+        count: activeSessions.size + getAdditionalActiveSessionCount({ subjectId }),
+        ...(pendingUserInputSessions.length ? { pendingUserInputSessions } : {}),
+      };
     },
     async validateAppControlTarget(target, context = {}) {
       const sessionRef = normalizeAgentSessionRef(target.sessionRef);
