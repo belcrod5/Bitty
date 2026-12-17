@@ -1,6 +1,7 @@
 import type { ConversationMessage } from "../types/appTypes";
 import type { CodexCommandExecutionInfo } from "../../codex/client/types";
-import { extractCommandText } from "../../codex/client/helpers";
+import { codexItemMessageId } from "./codexItemMessageId";
+import { extractCommandText, extractUserMessageText } from "../../codex/client/helpers";
 
 export function isCommandExecutionMessage(
   message: { commandExecution?: CodexCommandExecutionInfo } | null | undefined
@@ -29,6 +30,20 @@ export function settleRunningCommandExecution(
     ...commandExecution,
     status: settledLlmStatus === "error" ? "failed" : "completed",
   };
+}
+
+export function appendQuestionReply<T extends { id: string }>(
+  messages: T[],
+  threadId: string,
+  item: { id?: string },
+  buildMessage: (role: "user", content: string, extra: { itemId: string }) => T,
+): T[] {
+  const itemId = String(item.id || "").trim();
+  const text = extractUserMessageText(item);
+  if (!threadId || !itemId || !text) return messages;
+  const id = codexItemMessageId(threadId, itemId);
+  if (messages.some((message) => message.id === id)) return messages;
+  return [...messages, { ...buildMessage("user", text, { itemId }), id }];
 }
 
 export function upsertCommandExecutionMessage<T extends {

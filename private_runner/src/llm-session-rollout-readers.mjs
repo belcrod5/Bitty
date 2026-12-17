@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
+import { codexQuestionReplyText } from "./codex-user-input.mjs";
 import { createLlmSessionHistoryPageReader } from "./llm-session-history-page-reader.mjs";
 import { openLlmSessionRollout, withLlmSessionRollout } from "./llm-session-rollout-file.mjs";
 import { parseLlmSessionRelationship } from "./llm-session-metadata.mjs";
@@ -183,6 +184,11 @@ export function createLlmSessionRolloutReaders(deps) {
         imageItem: { id: nativeItemId, type: "imageGeneration", status: payload.status,
           ...(payload.saved_path ? { savedPath: payload.saved_path } : {}),
           ...(payload.file_id ? { fileId: payload.file_id } : {}) } };
+    }
+    if (eventType === "item_completed" && payload.item?.type === "UserMessage") {
+      const content = codexQuestionReplyText(payload.item);
+      return content && payload.item.id ? { role: "user", content, itemId: payload.item.id,
+        at: normalizeSessionUpdatedAt(parsed.timestamp) || "" } : null;
     }
     if (eventType === "item_completed" && payload.item?.type === "AgentMessage" && payload.item.questions?.length) {
       const item = payload.item;

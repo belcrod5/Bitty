@@ -243,6 +243,7 @@ export function createPrivateRunnerAgentRuntime({
       return {
         items: messages.map((message, index) => ({
           id: String(message.itemId || `${sessionRef.nativeSessionId}:${index}`),
+          ...(message.replacesItemId ? { replacesItemId: message.replacesItemId } : {}),
           role: String(message.role || "assistant"),
           content: historyContent(message),
           ...(message.questions?.length ? { questions: message.questions } : {}),

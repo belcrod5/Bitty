@@ -15,6 +15,16 @@ import { createLlmSessionRolloutReaders } from "../src/llm-session-rollout-reade
 const enabled = process.env.RUN_CODEX_QUESTIONS_INTEGRATION === "1";
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+function createReaders() {
+  return createLlmSessionRolloutReaders({
+    makeApiError: (_status, _code, message) => new Error(message),
+    normalizeReasoningEffort: (value) => String(value || ""), normalizeSessionUpdatedAt: (value) => String(value || ""),
+    normalizeTokenCount: (value) => Number(value || 0), parseOpenAICodexModelRef: (value) => ({ modelRef: String(value || "") }),
+    sessionMessagesPageSize: 20, sessionRolloutMaxReadBytes: 1024 * 1024,
+    sessionSummaryHeadMaxReadBytes: 128 * 1024, sessionSummaryTailMaxReadBytes: 128 * 1024,
+  });
+}
+
 async function freePort() {
   const server = net.createServer();
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -110,13 +120,7 @@ for (const blocking of [false, true]) test(`isolated Codex ${blocking ? "blockin
     const { client } = await startAppServer();
     const backend = createCodexBackend({ createClient: () => client, resolveSessionCwd: async () => root });
     t.after(() => backend.close());
-    const readers = createLlmSessionRolloutReaders({
-      makeApiError: (_status, _code, message) => new Error(message),
-      normalizeReasoningEffort: (value) => String(value || ""), normalizeSessionUpdatedAt: (value) => String(value || ""),
-      normalizeTokenCount: (value) => Number(value || 0), parseOpenAICodexModelRef: (value) => ({ modelRef: String(value || "") }),
-      sessionMessagesPageSize: 20, sessionRolloutMaxReadBytes: 1024 * 1024,
-      sessionSummaryHeadMaxReadBytes: 128 * 1024, sessionSummaryTailMaxReadBytes: 128 * 1024,
-    });
+    const readers = createReaders();
     const questions = [{ title: "Which?", options: ["A", "B"] }];
     let sessionRef;
     for (const runId of ["new-chat", "resumed-chat"]) {
@@ -163,12 +167,16 @@ for (const blocking of [false, true]) test(`isolated Codex ${blocking ? "blockin
 
 test("a resumed chat can answer an async question during clock.sleep without starting another turn",
   { skip: !enabled, timeout: 20000 }, async (t) => {
-    const { root, modelRequests, startAppServer } = await createQuestionRuntime(t, { sleepAfterQuestion: true });
+    const { root, codexHome, modelRequests, startAppServer } = await createQuestionRuntime(t, { sleepAfterQuestion: true });
     const { client } = await startAppServer();
     const backend = createCodexBackend({ createClient: () => client, resolveSessionCwd: async () => root,
       getStatus: async () => ({ available: true, readiness: { ready: true } }) });
     t.after(() => backend.close());
+    const replies = [];
     const service = createAgentService({ backends: [backend], operationStore: operationStore(), sessionStore: sessionStore(),
+      onRunEvent(event) {
+        if (event.type === "item.completed" && event.payload.itemType === "userReply") replies.push(event.payload);
+      },
       resolveCanonicalCwd: async (cwd) => cwd, workspaceAdmission: { assertAllowed: async () => root } });
     const owner = { subjectId: "owner", regularChat: true };
     const run = await service.startTurn(startRequest({ backendId: "codex", cwd: root }), owner);
@@ -194,6 +202,13 @@ test("a resumed chat can answer an async question during clock.sleep without sta
     const input = modelRequests[2].input;
     assert.match(input.find((item) => item.type === "function_call_output" && item.call_id === "sleep_call").output, /interrupted by new input/i);
     assert.equal(input.filter((item) => item.role === "user").at(-1).content[0].text, "Which?: B");
+    assert.equal(replies.length, 1);
+    assert.deepEqual(replies[0].content, [{ type: "text", text: "Which?: B" }]);
+    const rollout = (await fs.readdir(codexHome, { recursive: true })).find((file) => file.endsWith(`${sessionRef.nativeSessionId}.jsonl`));
+    const saved = await createReaders().readSessionMessagesFromRolloutFile(path.join(codexHome, rollout), { sessionId: sessionRef.nativeSessionId, limit: 20 });
+    const users = saved.messages.filter((message) => message.role === "user");
+    assert.deepEqual(users.map((message) => message.content), ["hello", "Which?: B"]);
+    assert.equal(users[1].itemId, replies[0].itemId, "replay and saved history must identify the same answer");
     resumed.unsubscribe();
   });
 

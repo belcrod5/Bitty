@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { isValidUserInputResponse } from "./codex-user-input.mjs";
+import { CODEX_REPLY_PREFIX, codexQuestionReplyText, isValidUserInputResponse } from "./codex-user-input.mjs";
 import { createCodexSessionChildrenObserver } from "./codex-session-children.mjs";
 import { codexMediaItemId, codexMediaItems } from "./codex-media.mjs";
 
@@ -529,21 +529,22 @@ export function createCodexBackend({
         });
         return;
       }
+      if (method !== "item/started" && method !== "item/completed") return;
+      const nativeItemType = String(params?.item?.type || "");
+      const replyText = nativeItemType === "userMessage" ? codexQuestionReplyText(params.item) : "";
+      const itemType = replyText ? "userReply" : nativeItemType === "agentMessage" ? "assistant" : (nativeItemType || "item");
       if (method === "item/started") {
         const itemId = codexItemId(params, "");
-        const nativeItemType = String(params?.item?.type || "");
         if (nativeItemType === "commandExecution") {
           emitToolStarted(itemId, codexCommandText(params.item));
           return;
         }
-        const itemType = nativeItemType === "agentMessage" ? "assistant" : (nativeItemType || "item");
         if (itemId) emitItemStarted(itemId, itemType);
         return;
       }
       if (method === "item/completed") {
-        const nativeItemType = String(params?.item?.type || "");
         const itemId = codexItemId(params, `${state.turnId}:${nativeItemType || "item"}`);
-        if (nativeItemType === "userMessage" && onUserItem) {
+        if (itemType === "userMessage" && onUserItem) {
           // Only the initial user message owns the draft and attachments. Steers are separate items.
           const bindInitialInput = onUserItem;
           onUserItem = undefined;
@@ -561,7 +562,6 @@ export function createCodexBackend({
           });
           return;
         }
-        const itemType = nativeItemType === "agentMessage" ? "assistant" : (nativeItemType || "item");
         emitItemStarted(itemId, itemType);
         if (media && codexMediaItems({ params }).length) {
           if (state.completingMedia.has(itemId)) return;
@@ -580,7 +580,7 @@ export function createCodexBackend({
         const questions = nativeItemType === "agentMessage" ? params.item.questions : undefined;
         const text = nativeItemType === "agentMessage"
           ? extractCodexAgentMessageText(params.item)
-          : "";
+          : replyText;
         emit("item.completed", {
           itemId,
           itemType,
@@ -961,7 +961,8 @@ export function createCodexBackend({
         const text = firstNonEmptyString(result?.text);
         if (decision !== "result" || !text) throw new Error("Invalid Codex question reply");
         await state.client.request("turn/steer", {
-          threadId: state.threadId, expectedTurnId: state.turnId, input: [{ type: "text", text }],
+          threadId: state.threadId, expectedTurnId: state.turnId,
+          clientUserMessageId: CODEX_REPLY_PREFIX + requestId, input: [{ type: "text", text }],
         });
         if (state.replyRequestId === requestId) state.finishReply("completed");
         return;

@@ -10,6 +10,7 @@ import type { RunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketManag
 import type { ConversationMessage, SessionRuntimeStatus } from "../types/appTypes";
 import { codexItemMessageId } from "../utils/codexItemMessageId";
 import {
+  appendQuestionReply,
   findLatestAssistantMessageIndex,
   upsertCommandExecutionMessage,
 } from "../utils/sessionRuntimeStatus";
@@ -703,6 +704,14 @@ export function useCodexRelayObserverStartController({
           }
           if (method === "item/completed") {
             const item = (payload as any)?.item;
+            if (item?.type === "userReply" && shouldProjectRelayToTarget()) {
+              const messages = relayPanelConversationDraft.length ? relayPanelConversationDraft : readTargetConversation();
+              relayPanelConversationDraft = appendQuestionReply(messages, threadId, item, buildConversationMessage);
+              writeTargetConversation(relayPanelConversationDraft, {
+                isResponding: true, selectedThreadStatusType: "active", sessionId: threadId,
+              });
+              return;
+            }
             const images = parseMediaImages(item?.content);
             if (images.length && item?.id) {
               observedAgentMessage = true;

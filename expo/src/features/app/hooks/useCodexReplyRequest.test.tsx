@@ -292,10 +292,16 @@ describe("useCodexReplyRequest onAgentMessageCompleted", () => {
     const questions = [{ title: "Which?", options: ["A", "B"] }];
     await act(async () => {
       harness.getTurnOptions().onAgentMessageCompleted("Which?", { item: { id: "question", questions } });
+      const answer = { item: { id: "answer", type: "userReply", content: [{ type: "text", text: "Which?: A" }] } };
+      harness.getTurnOptions().onEvent("item/completed", answer);
+      harness.getTurnOptions().onEvent("item/completed", answer);
+      expect(harness.panelMessages("panel-1").at(-1)).toMatchObject({ role: "user", content: "Which?: A" });
       harness.getTurnOptions().onAgentMessageCompleted("Continued work", { item: { id: "followup" } });
       harness.resolveTurn({ threadId: "thread-1", turnId: "turn-1", reply: "Continued work" });
       await sendPromise;
     });
+    expect(harness.panelMessages("panel-1").filter((message) => message.content).map((message) => message.content))
+      .toEqual(["hello", "Which?", "Which?: A", "Continued work"]);
     expect(harness.store["panel-1"]).toEqual(expect.arrayContaining([
       expect.objectContaining({ content: "Which?", questions }),
       expect.objectContaining({ content: "Continued work" }),

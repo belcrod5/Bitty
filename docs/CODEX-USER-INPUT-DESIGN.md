@@ -14,6 +14,8 @@
 
 Runner は最新の質問に対して既存の `user_input` 購読に `blocking: false` の回答要求を公開する。再接続時も `activeActions` から取得でき、モデルの処理とタイマーは継続する。回答は `action.respond` の `result.text` を元の `threadId` と `expectedTurnId` を指定した `turn/steer` で渡す。回答の受理、次の非同期質問、ターン終了のいずれかで受付を閉じる。
 
+非同期質問への回答は `turn/steer.clientUserMessageId` に `bitty-reply:` と要求IDを指定する。CodexがこのIDを付けた `userMessage` を確定したら、Runnerは `userReply` として本文を配信する。履歴では同じ回答の `response_item` と `item_completed` をまとめ、ライブと同じ `UserMessage.id` を使う。再接続時は同じIDの発言だけを重複排除する。
+
 同期・非同期ともに `USER_INPUT_REQUEST` で先頭の質問を通知する。Skia ボードは `sessions_active_changed` 通知時と再接続時に `sessions.active-count` を取得し、`pendingUserInputSessions` のカードを回答待ちとして表示する。この一覧は接続ユーザーが回答できるセッションの識別子だけを含み、空なら省略する。登録ディレクトリの実行件数と承認待ちの判定は変えない。
 
 ## 2026-12-06: 読み込み順に依存せず同期質問を有効化
