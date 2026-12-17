@@ -81,9 +81,8 @@ export async function registerPushDevice({
   return Boolean(data?.ok);
 }
 
-// Pending questions also need a system alert when the user is viewing another chat.
 export function resolveForegroundNotificationBehavior(categoryIdentifier?: string | null) {
-  const failed = categoryIdentifier === "SCHEDULE_FAILED" || categoryIdentifier === "USER_INPUT_REQUEST";
+  const failed = categoryIdentifier === "SCHEDULE_FAILED";
   return {
     shouldShowBanner: failed,
     shouldShowList: failed,

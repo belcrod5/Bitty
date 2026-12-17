@@ -1362,6 +1362,18 @@ describe("ChatScreen voice input", () => {
     expect(respond).toHaveBeenLastCalledWith(replyRequest, { text: "edited answer" });
     expect(screen.getByTestId("chat-composer-input").props.value).toBe("");
     expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
+
+    mockChatInput.replyRequest = undefined;
+    mockPanelConversationMessages = [...mockPanelConversationMessages, { id: "answer", role: "user", content: "edited answer" }];
+    await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    expect(screen.getByLabelText("Which?: B")).toBeDisabled();
+    mockPanelConversationMessages = [...mockPanelConversationMessages, { id: "followup", role: "assistant", content: "Done" }];
+    mockPanelResponding = false;
+    await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    expect(screen.getByTestId("chat-message-answer")).toBeTruthy();
+    expect(screen.getByTestId("chat-message-followup")).toBeTruthy();
+    expect(mockLegendListProps.current?.data).toEqual(mockPanelConversationMessages);
+    expect(screen.getByLabelText("Which?: B")).toBeDisabled();
     await screen.unmount();
   });
 

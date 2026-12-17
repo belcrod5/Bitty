@@ -38,7 +38,7 @@ Runnerの既存`actionById`/`activeActions`を正本とし、独自60秒期限�
 
 表示中チャットは既存`events.resume`を`user_input`専用scopeで購読する。この購読は承認やtool実行の所有権を取得せず、質問のsnapshot・解除・terminalだけを受ける。同run/同subjectの有効subscriberなら未回答質問へ回答でき、先着回答で解決する。別チャット表示中やアプリ切断中もサーバーへ保持され、チャット復帰・再接続・アプリ再起動後にsnapshotから取り直す。新しい永続ストアや通信路は追加しない。Runner/app-server自体の再起動で失われたRPCの復元は対象外である。
 
-質問着信は既存Push基盤から`USER_INPUT_REQUEST`として通知し、通常タップで対象チャットを開く。foregroundでも通知を表示する。承認のallow/denyアクションへ混ぜず、通知の重複抑止と解決後の送信抑止は既存run/request単位の管理を共用する。通知によって通常チャットの未読件数を増減させない。
+質問着信は既存Push基盤から`USER_INPUT_REQUEST`として通知し、通常タップで対象チャットを開く。実行完了（`TURN_COMPLETED`）と同様、アプリが前面にあるときはバナー・通知一覧・音を抑止し、バッジだけ反映する。承認のallow/denyアクションへ混ぜず、通知の重複抑止と解決後の送信抑止は既存run/request単位の管理を共用する。通知によって通常チャットの未読件数を増減させない。
 
 旧voice/orchestratorの別bridge・60秒期限・モーダルのライフサイクルは今回の対象外として維持する。フォーム本体だけを通常チャットと共有する。
 

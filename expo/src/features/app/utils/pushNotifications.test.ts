@@ -34,24 +34,19 @@ jest.mock("expo-crypto", () => ({
 }));
 
 describe("resolveForegroundNotificationBehavior", () => {
-  it.each(["SCHEDULE_FAILED", "USER_INPUT_REQUEST"])("shows %s while the app is open", (category) => {
-    expect(resolveForegroundNotificationBehavior(category)).toEqual({
+  it("shows schedule failures while the app is open", () => {
+    expect(resolveForegroundNotificationBehavior("SCHEDULE_FAILED")).toEqual({
       shouldShowBanner: true, shouldShowList: true, shouldPlaySound: true, shouldSetBadge: true,
     });
   });
-  it("suppresses foreground presentation but applies the server absolute badge", () => {
-    expect(resolveForegroundNotificationBehavior()).toEqual({
-      shouldShowBanner: false,
-      shouldShowList: false,
-      shouldPlaySound: false,
-      shouldSetBadge: true,
-    });
-  });
-  it("suppresses voice completion presentation while the app is open", () => {
-    expect(resolveForegroundNotificationBehavior("VOICE_COMPLETED")).toEqual({
-      shouldShowBanner: false, shouldShowList: false, shouldPlaySound: false, shouldSetBadge: true,
-    });
-  });
+  it.each([undefined, "USER_INPUT_REQUEST", "TURN_COMPLETED", "VOICE_COMPLETED"])(
+    "suppresses %s while the app is open but applies the server absolute badge",
+    (category) => {
+      expect(resolveForegroundNotificationBehavior(category)).toEqual({
+        shouldShowBanner: false, shouldShowList: false, shouldPlaySound: false, shouldSetBadge: true,
+      });
+    },
+  );
 });
 
 describe("getOrCreatePushDeviceId", () => {

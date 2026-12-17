@@ -143,6 +143,25 @@ describe("fetchRunnerSessionMessagesCached", () => {
     expect(second.moreAfter).toBe(false);
   });
 
+  it("recovers a missing live answer from history and keeps it across restart", async () => {
+    const question = row("question", "Which?", { questions: [{ title: "Which?", options: ["A", "B"] }] });
+    const answer = row("msg_answer", "Which?: B", { role: "user" });
+    const followup = row("followup", "Done");
+    const fetchMock = jest.fn()
+      .mockResolvedValueOnce(makeResult({ messages: [question] }))
+      .mockResolvedValueOnce(makeResult({ messages: [answer, followup], latestCursor: "cursor-2" }))
+      .mockResolvedValueOnce(makeResult({ latestCursor: "cursor-2" }));
+    const controller = makeController(fetchMock);
+    await controller.fetchRunnerSessionMessagesCached(SESSION_ID);
+    const refreshed = await controller.fetchRunnerSessionMessagesCached(SESSION_ID);
+    await controller.flushPendingWrites();
+    const restarted = makeController(fetchMock);
+    const reopened = await restarted.fetchRunnerSessionMessagesCached(SESSION_ID);
+    await restarted.flushPendingWrites();
+    expect(refreshed.messages).toEqual([question, answer, followup]);
+    expect(reopened.messages).toEqual([question, answer, followup]);
+  });
+
   it("passes older paging requests through without touching the cache", async () => {
     const pageResult = makeResult({ messages: [row("z", "older")] });
     const fetchMock = jest.fn().mockResolvedValue(pageResult);
