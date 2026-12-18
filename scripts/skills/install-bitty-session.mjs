@@ -65,7 +65,8 @@ async function main() {
   for (const rel of Object.keys(sourceFiles)) {
     const supported = name === 'bitty-session-orchestrator'
       ? ['scripts/bitty-session.mjs', 'scripts/runner-control.mjs'].includes(rel) || /^references\/[a-z-]+\.md$/.test(rel)
-      : name === 'bitty-browser-control' && rel === 'scripts/bitty-browser-control.mjs';
+      : (name === 'bitty-browser-control' && rel === 'scripts/bitty-browser-control.mjs') ||
+        (name === 'playwright-browser' && rel === 'scripts/close-finished-tabs.mjs');
     if (!(rel === 'SKILL.md' || supported)) {
       throw new Error(`Unexpected source file: ${rel}`);
     }

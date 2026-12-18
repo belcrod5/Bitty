@@ -41,17 +41,38 @@ Close each disposable tab you opened as soon as its work is done, without waitin
 - Keep the original tab and connection during handoff or while waiting for user input or confirmation, including login, form entry and clarification. After resuming, close the task tab once it is no longer needed.
 - Keep existing user tabs unless the user explicitly requests their closure.
 
-Use `browser_tabs` with `action: "close"` and the confirmed tab index on the original connection. Use the latest tab list already returned by a tool, requesting a fresh list only when needed. Closing a tab renumbers the remaining tabs: use the updated response for the next close, or close confirmed indices in descending order from the same unchanged list. Stop on unexpected list changes or uncertain ownership; keep ambiguous tabs and report the limitation briefly.
+When a background recovery may be needed, record the original task's profile, configured session name and current document ID **while still connected**. On the known disposable tab use `browser_evaluate` with `() => navigation.currentEntry?.id ? navigation.currentEntry.id + '@' + performance.timeOrigin : null`. Keep only that task context, never a URL, page contents or token. Refresh the ID after navigation. An ID identifies a document and does not establish ownership or completion.
+
+Even when the Mac is locked, use `browser_tabs` with `action: "close"` and the confirmed tab index on the original connection. Use the latest tab list already returned by a tool, requesting a fresh list only when needed. Closing a tab renumbers the remaining tabs: use the updated response for the next close, or close confirmed indices in descending order from the same unchanged list. Stop on unexpected list changes or uncertain ownership; keep ambiguous tabs and report the limitation briefly.
 
 Close tabs explicitly **before** disconnecting. In extension mode, `browser_close` or `Browser.close()` can end the connection while leaving real Chrome tabs and their group open. A missing page after reconnect or `Page.isClosed()` alone does not prove physical closure. Use successful explicit tab-close responses to check the remaining targets. After the last target closes, stop; another tab-list or page action can create a new blank tab.
 
-If the connection was lost, report unverified cleanup. Never start a new MCP connection to look for leftovers. It has its own tabs and can create another group.
+After a lost connection, report any uncertain close. Never replay it or start an ordinary MCP connection to search for leftovers. It can create another group.
 
 ## On request — clean up leftovers
 
-When the user asks to run 「タブクリーナー」 or 「タブ掃除」, close only finished Playwright tabs. Questions about the skill authorize no cleanup. For a preview or unclear scope, list candidates and ask for missing scope. Use the original live connection for known task tabs. For leftovers outside it, operate Chrome's own UI with the Mac `computer-use` skill. Leave Chrome's profile database and MCP settings untouched.
+When the user asks to run 「タブクリーナー」 or 「タブ掃除」, close only finished Playwright tabs. Questions about the skill authorize no cleanup. For a preview or unclear scope, list candidates and ask for missing scope. Use the original live connection first. Leave Chrome's profile database and MCP settings untouched.
 
-1. Before accessing Chrome's UI, check the screen lock. Parse the plist from `/usr/sbin/ioreg -n Root -d 1 -a` in memory. Read only `CGSSessionScreenIsLocked` on the single `IOConsoleUsers` entry with `kCGSSessionOnConsoleKey` true. Emit only the Boolean or `unknown` for errors, missing or ambiguous data. Never log or save the raw output. If locked, stop and report that the user must unlock the Mac. Never unlock it yourself.
+### Resume a known finished task in the background
+
+Use this path even while locked. For a disconnected task use its exact profile directory and configured session name. Exclude pending, retained, uncertain or already attempted tabs. Never derive targets from the resumed session, scan profiles, or rely on group names and colors alone.
+
+Run once with the trusted installed `@playwright/mcp/cli.js` supporting `--resume-session`, official Chrome extension 0.7.0 or later, and that profile's existing authorized `PLAYWRIGHT_MCP_EXTENSION_TOKEN` in the process environment. Use the configured credential provider without printing the token or placing it on a command line. For example, in an existing Python launcher pass `env=credentials_env(token)` to `subprocess.run` using its existing profile-specific authorization. Do not modify the launcher. Skip this path if these prerequisites are missing.
+
+```sh
+node <skill-directory>/scripts/close-finished-tabs.mjs "$MCP_CLI" "$PROFILE_DIR" "$SESSION_NAME" "$DOCUMENT_ID"
+```
+
+- Pass one or more recorded document IDs as separate arguments for known finished HTTP(S) tabs opened by this task. Never use IDs obtained after reconnecting.
+- For an explicit cleanup of an old Playwright blank with no recorded ID, replace the ID with `--empty-bootstrap`. Use only a known task session. The helper requires a single pristine blank with the matching official extension connection in its navigation history.
+
+The extension resumes only one matching free gray group. Without a unique match it creates a fresh blank, which the helper verifies and closes separately. Never enable `--close-tabs-on-disconnect`, which also closes user-selected tabs. Report `closed`, `skipped` and `bootstrapClosed` (fresh blank only) separately. A failure leaves the outcome unverified. Do not retry.
+
+### Inspect Chrome on an unlocked Mac
+
+Use the Mac `computer-use` skill for UI-only leftovers, saved-group operations and requested screenshot verification.
+
+1. Before accessing Chrome's UI, check the screen lock. Parse the plist from `/usr/sbin/ioreg -n Root -d 1 -a` in memory. Read only `CGSSessionScreenIsLocked` on the single `IOConsoleUsers` entry with `kCGSSessionOnConsoleKey` true. Emit only the Boolean or `unknown` for errors, missing or ambiguous data. Never log or save the raw output. If locked or unknown, skip only the UI steps and report any outstanding verification, including the Mac screenshot. Never unlock the Mac yourself.
 2. Read `sky.get_app_state({ app: "com.google.Chrome" })`. If Computer Use is unavailable or permission is denied, stop and report the blocker. Never retry permissions or switch to Finder.
 3. A missing or hidden window (`cgWindowNotFound`) is a separate case. If the user requested automatic cleanup including foregrounding or reopening Chrome, use that authorization without asking again. Run `/usr/bin/open -b com.google.Chrome` once without a URL, then refresh Chrome's state with Computer Use. Stop if activation was not requested or the window remains unavailable. Never infer a lock from a missing window or replay a close or delete action during recovery.
 
