@@ -746,10 +746,10 @@ export function createCodexBackend({
       emit("turn.started", { nativeTurnId: state.turnId });
       // turnId確定後はliveの通知が直接applyされるため、bufferedのflushはawaitを
       // 挟む前に行う。interrupt要求のawait中にliveが先に適用されると順序が崩れる。
-      for (const [requestId, action] of state.actionById) announceAction(requestId, action);
       for (const notification of state.bufferedNotifications.splice(0)) {
         applyNotification(notification.method, notification.params);
       }
+      for (const [requestId, action] of state.actionById) announceAction(requestId, action);
       if (signal?.aborted) {
         await client.request("turn/interrupt", {
           threadId: state.threadId,

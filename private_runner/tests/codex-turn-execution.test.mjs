@@ -60,7 +60,7 @@ function fakeClient(notifications = [{ method: "turn/completed", params: {} }]) 
 }
 
 function startCodexActionRun({
-  method, decision, dynamicTools = null, requestParams, handleDynamicTool, policyProfileId = "codex-on-request", beforeStart,
+  method, decision, dynamicTools = null, requestParams, handleDynamicTool, policyProfileId = "codex-on-request", earlyNotification,
 }) {
   const client = fakeClient([]);
   let finishTurn;
@@ -79,7 +79,14 @@ function startCodexActionRun({
           ? { tool: "calendar_list_calendars", arguments: {} }
           : { reason: "Approve test action" }),
       });
-      beforeStart?.(client);
+      if (earlyNotification) {
+        for (const listener of client.listeners) listener(earlyNotification.method, earlyNotification.params);
+        if (earlyNotification.method.startsWith("turn/")) {
+          finishTurn();
+          nativeResponse = await response;
+          return;
+        }
+      }
       nativeResponse = await response;
       for (const listener of client.listeners) {
         listener("turn/completed", { threadId: params.threadId, turnId: "turn-1", turn: { status: "completed" } });
@@ -774,16 +781,18 @@ test("unsupported MCP forms are never presented as a yes/no approval", async () 
   }
 });
 
-test("a confirmation already resolved when turn/start returns never reaches the device", async () => {
-  const run = startCodexActionRun({ ...mcpConfirmation, beforeStart(client) {
-    for (const listener of client.listeners) {
-      listener("serverRequest/resolved", { threadId: "thread-new", requestId: "native-request-1" });
-    }
-  } });
-  await run.turn;
-  assert.equal(run.events.some((event) => event.type.startsWith("action.")), false);
-  assert.deepEqual(run.nativeResponse(), { action: "cancel", content: null, _meta: null });
-});
+for (const method of ["serverRequest/resolved", "turn/completed", "turn/interrupted"]) {
+  test(`${method} before turn/start returns prevents a stale MCP approval`, async () => {
+    const params = method === "serverRequest/resolved"
+      ? { threadId: "thread-new", requestId: "native-request-1" }
+      : { threadId: "thread-new", turnId: "turn-1" };
+    const run = startCodexActionRun({ ...mcpConfirmation, earlyNotification: { method, params } });
+    const { outcome } = await run.turn;
+    assert.equal(outcome, method === "turn/interrupted" ? "interrupted" : "completed");
+    assert.equal(run.events.some((event) => event.type.startsWith("action.")), false);
+    assert.deepEqual(run.nativeResponse(), { action: "cancel", content: null, _meta: null });
+  });
+}
 
 for (const reason of ["turn/completed", "serverRequest/resolved"]) {
   test(`${reason} cancels a pending MCP confirmation exactly once`, async () => {
