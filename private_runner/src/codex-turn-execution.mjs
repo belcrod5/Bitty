@@ -5,6 +5,7 @@ import { codexMediaItemId, codexMediaItems } from "./codex-media.mjs";
 
 export const APP_CONTROL_UNAVAILABLE_INSTRUCTION = "No app control context is available for this turn. Never reuse references from earlier turns.";
 
+const MCP_ELICITATION = "mcpServer/elicitation/request";
 const CODEX_EFFORT_OPTIONS = ["low", "medium", "high", "xhigh", "max", "ultra"];
 const VALID_EFFORTS = new Set(CODEX_EFFORT_OPTIONS);
 const SUCCESSFUL_TURN_STATUSES = new Set(["", "completed", "complete", "succeeded", "success"]);
@@ -18,6 +19,31 @@ function firstNonEmptyString(...values) {
     if (normalized) return normalized;
   }
   return "";
+}
+
+// The approval UI can answer a fieldless form, but cannot collect data or follow a URL.
+function mcpConfirmationTitle(params) {
+  const schema = params?.requestedSchema;
+  if (params?.mode !== "form" || schema?.type !== "object" ||
+    !schema.properties || typeof schema.properties !== "object" || Array.isArray(schema.properties) ||
+    Object.keys(schema.properties).length || (schema.required !== undefined &&
+      (!Array.isArray(schema.required) || schema.required.length))) return "";
+
+  const server = firstNonEmptyString(params.serverName);
+  const message = firstNonEmptyString(params.message);
+  if (!server || !message) return "";
+  const meta = params._meta;
+  // Never forward raw tool inputs or approve a generic prompt that omits the arguments.
+  const display = meta?.tool_params_display;
+  for (const key of Object.keys(meta?.tool_params ?? {})) {
+    const field = Array.isArray(display) && display.find((item) => item?.name === key);
+    const value = firstNonEmptyString(field?.value);
+    if (!value || !message.includes(value)) return "";
+  }
+  const scope = Array.isArray(meta?.persist) && meta.persist.includes("session") ? "【セッション中有効な場合あり】" : "";
+  const tool = firstNonEmptyString(meta?.tool_name);
+  const source = tool ? `${server} / ${tool}` : server;
+  return [`${scope}MCP ${source} • ${message}`, firstNonEmptyString(meta?.subtitle)].filter(Boolean).join("\n");
 }
 
 async function initializeCodexClient(client, clientName) {
@@ -414,6 +440,7 @@ export function createCodexBackend({
     const state = {
       client,
       emit,
+      signal,
       threadId: String(sessionRef?.nativeSessionId || "").trim(),
       turnId: "",
       actionById: new Map(),
@@ -458,17 +485,16 @@ export function createCodexBackend({
       });
     };
     const applyNotification = (method, params) => {
-      if (!state.turnId) {
-        state.bufferedNotifications.push({ method, params });
+      // Requests can resolve before turn/start returns. Do not surface a stale approval.
+      if (method === "serverRequest/resolved") {
+        if (params?.threadId !== state.threadId) return;
+        for (const action of state.actionById.values()) {
+          if (action.request.id === params.requestId) action.cancel();
+        }
         return;
       }
-      if (method === "serverRequest/resolved") {
-        if (String(params?.threadId || "") !== state.threadId) return;
-        for (const action of state.actionById.values()) {
-          if (action.kind === "user_input" && String(action.request.id) === String(params?.requestId)) {
-            action.finish({ answers: {} }, "cancelled");
-          }
-        }
+      if (!state.turnId) {
+        state.bufferedNotifications.push({ method, params });
         return;
       }
       if (!codexTurnEventMatches(params, { threadId: state.threadId, turnId: state.turnId })) return;
@@ -602,66 +628,59 @@ export function createCodexBackend({
     };
     const announceAction = (requestId, action) => {
       if (action.announced || !state.turnId) return;
-      if (action.kind === "user_input" &&
-        !codexTurnEventMatches(action.request.params, { threadId: state.threadId, turnId: state.turnId })) {
-        action.finish({ answers: {} }, "cancelled");
+      const { kind, request } = action;
+      const turnScoped = kind === "user_input" || request.method === MCP_ELICITATION;
+      if (signal?.aborted || state.terminalNotification || (turnScoped && !codexTurnEventMatches(request.params, state))) {
+        action.cancel();
         return;
       }
       action.announced = true;
       emit("action.requested", {
-        requestId,
-        kind: action.kind || "approval",
-        title: action.title,
-        decisions: action.decisions,
-        ...(action.startedAtMs !== undefined ? { startedAtMs: action.startedAtMs } : {}),
-        ...(action.request ? {
-          input: { method: action.request.method, params: action.request.params },
-        } : {}),
+        requestId, kind, title: action.title, decisions: action.decisions,
+        ...(kind === "user_input" ? { startedAtMs: action.startedAtMs } : {}),
+        ...(kind === "approval" ? {} : { input: { method: request.method, params: request.params } }),
       });
     };
     const removeNotificationListener = client.addNotificationListener(applyNotification);
     let completion;
-    const removeServerRequestHandler = client.addServerRequestHandler((request) => {
-      if (request?.method === "item/tool/requestUserInput") {
-        const requestId = generateActionId();
-        return new Promise((resolve) => {
-          const action = {
-            kind: "user_input",
-            announced: false,
-            decisions: ["result"],
-            title: firstNonEmptyString(request.params?.questions?.[0]?.question),
-            request,
-            startedAtMs: Date.now(),
-            finish(result, outcome) {
-              if (state.actionById.get(requestId) !== action) return;
-              state.actionById.delete(requestId);
-              if (![...state.actionById.values()].some((pending) => pending.kind === "user_input")) completion?.resumeTimeout?.();
-              resolve(result);
-              if (action.announced) emit("action.resolved", { requestId, outcome });
-            },
-          };
-          state.actionById.set(requestId, action);
-          completion?.pauseTimeout?.();
-          announceAction(requestId, action);
-        });
-      }
-      if (String(request?.method || "") === "item/tool/call" && dynamicTools) {
-        const forwardToClient = () => {
-          if (signal?.aborted) return undefined;
-          const requestId = generateActionId();
-          return new Promise((resolve) => {
-            const action = {
-              resolve,
-              announced: false,
-              kind: "dynamic_tool",
-              decisions: ["result"],
-              title: String(request?.params?.tool || "Tool call"),
-              request,
-            };
-            state.actionById.set(requestId, action);
-            announceAction(requestId, action);
-          });
+    const requestAction = (request, kind, title, decisions) => {
+      const requestId = generateActionId();
+      return new Promise((resolve) => {
+        const action = {
+          request, kind, title, decisions, announced: false, startedAtMs: Date.now(),
+          finish(result, outcome, decision) {
+            if (state.actionById.get(requestId) !== action) return;
+            state.actionById.delete(requestId);
+            if (kind === "user_input" && ![...state.actionById.values()].some((pending) => pending.kind === "user_input")) {
+              completion?.resumeTimeout?.();
+            }
+            resolve(result);
+            if (action.announced) emit("action.resolved", { requestId, outcome, ...(decision ? { decision } : {}) });
+          },
+          cancel() {
+            if (kind === "user_input") return action.finish({ answers: {} }, "cancelled");
+            if (request.method === MCP_ELICITATION) return action.finish({ action: "cancel", content: null, _meta: null }, "cancelled");
+            if (kind === "dynamic_tool") {
+              const error = { code: "request_cancelled", message: "The tool request was cancelled.", retryable: false };
+              const text = JSON.stringify({ ok: false, error });
+              return action.finish({ success: true, contentItems: [{ type: "inputText", text }] }, "cancelled");
+            }
+            action.finish({ decision: "decline" }, "cancelled");
+          },
         };
+        state.actionById.set(requestId, action);
+        if (kind === "user_input") completion?.pauseTimeout?.();
+        announceAction(requestId, action);
+      });
+    };
+    const removeServerRequestHandler = client.addServerRequestHandler((request) => {
+      const method = String(request?.method || "");
+      if (method === "item/tool/requestUserInput") {
+        return requestAction(request, "user_input", firstNonEmptyString(request.params?.questions?.[0]?.question), ["result"]);
+      }
+      if (method === "item/tool/call" && dynamicTools) {
+        const forwardToClient = () => signal?.aborted ? undefined
+          : requestAction(request, "dynamic_tool", String(request.params?.tool || "Tool call"), ["result"]);
         if (!handleDynamicTool) return forwardToClient();
         const actual = getCodexTurnEventIdentity(request.params);
         if (!actual.threadId || !actual.turnId) return undefined;
@@ -671,23 +690,16 @@ export function createCodexBackend({
           return handled ?? forwardToClient();
         });
       }
-      if (!String(request?.method || "").endsWith("requestApproval")) {
-        return { decision: "decline" };
+      if (method === MCP_ELICITATION) {
+        const title = mcpConfirmationTitle(request.params);
+        if (!title || policyProfileId === "codex-never") return { action: "decline", content: null, _meta: null };
+        return requestAction(request, "approval", title, ["allow", "deny"]);
       }
-      const requestId = generateActionId();
-      const method = String(request?.method || "");
-      return new Promise((resolve) => {
-        const action = {
-          resolve,
-          announced: false,
-          decisions: method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval"
-            ? ["allow", "allow_for_session", "deny"]
-            : ["allow", "deny"],
-          title: String(request?.params?.reason || request?.params?.item?.type || "Approval required"),
-        };
-        state.actionById.set(requestId, action);
-        announceAction(requestId, action);
-      });
+      if (!method.endsWith("requestApproval")) return { decision: "decline" };
+      const title = String(request.params?.reason || request.params?.item?.type || "Approval required");
+      return requestAction(request, "approval", title,
+        method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval"
+          ? ["allow", "allow_for_session", "deny"] : ["allow", "deny"]);
     });
     let discardClient = false;
     try {
@@ -778,16 +790,7 @@ export function createCodexBackend({
       identityReadyResolve();
       state.finishReply("expired");
       await Promise.allSettled(state.pendingMedia);
-      for (const action of state.actionById.values()) {
-        if (action.kind === "user_input") {
-          action.finish({ answers: {} }, "cancelled");
-          continue;
-        }
-        action.resolve(action.kind === "dynamic_tool"
-          ? { success: true, contentItems: [{ type: "inputText", text: JSON.stringify({ ok: false, error: { code: "request_cancelled", message: "The tool request was cancelled.", retryable: false } }) }] }
-          : { decision: "decline" });
-      }
-      state.actionById.clear();
+      for (const action of state.actionById.values()) action.cancel();
       removeNotificationListener();
       removeServerRequestHandler();
       releaseOperation(entry, discardClient);
@@ -968,26 +971,23 @@ export function createCodexBackend({
         return;
       }
       const action = state?.actionById.get(requestId);
-      if (!action) throw new Error("Codex approval expired");
+      if (!action?.announced || state.signal?.aborted || state.terminalNotification) throw new Error("Codex approval expired");
+      if (!action.decisions.includes(decision)) throw new Error("Invalid Codex action decision");
       if (action.kind === "user_input") {
-        if (decision !== "result" || !isValidUserInputResponse(action.request.params, result)) {
-          throw new Error("Invalid Codex question answers");
-        }
+        if (!isValidUserInputResponse(action.request.params, result)) throw new Error("Invalid Codex question answers");
         const answers = result.answers;
         action.finish({ answers }, Object.keys(answers).length ? "completed" : "skipped");
         return;
       }
-      state.actionById.delete(requestId);
-      action.resolve(action.kind === "dynamic_tool"
-        ? result
-        : { decision: decision === "allow_for_session" ? "acceptForSession" : decision === "allow" ? "accept" : "decline" });
-      state.emit("action.resolved", {
-        requestId,
-        outcome: action.kind === "dynamic_tool"
-          ? "completed"
-          : decision === "allow" || decision === "allow_for_session" ? "allowed" : "denied",
-        ...(action.kind === "dynamic_tool" ? {} : { decision }),
-      });
+      if (action.kind === "dynamic_tool") {
+        action.finish(result, "completed");
+        return;
+      }
+      const allowed = decision === "allow" || decision === "allow_for_session";
+      const response = action.request.method === MCP_ELICITATION
+        ? { action: allowed ? "accept" : "decline", content: allowed ? {} : null, _meta: null }
+        : { decision: decision === "allow_for_session" ? "acceptForSession" : allowed ? "accept" : "decline" };
+      action.finish(response, allowed ? "allowed" : "denied", decision);
     },
     async recoverSession({ sessionRef }) {
       const client = createClient({});

@@ -59,7 +59,9 @@ function fakeClient(notifications = [{ method: "turn/completed", params: {} }]) 
   };
 }
 
-function startCodexActionRun({ method, decision, dynamicTools = null, requestParams, handleDynamicTool }) {
+function startCodexActionRun({
+  method, decision, dynamicTools = null, requestParams, handleDynamicTool, policyProfileId = "codex-on-request", beforeStart,
+}) {
   const client = fakeClient([]);
   let finishTurn;
   const completion = new Promise((resolve) => { finishTurn = resolve; });
@@ -70,13 +72,15 @@ function startCodexActionRun({ method, decision, dynamicTools = null, requestPar
     client.calls.push({ kind: "request", method: requestMethod, params });
     queueMicrotask(async () => {
       const handler = [...client.serverRequestHandlers][0];
-      nativeResponse = await handler({
+      const response = handler({
         id: "native-request-1",
         method,
         params: requestParams || (method === "item/tool/call"
           ? { tool: "calendar_list_calendars", arguments: {} }
           : { reason: "Approve test action" }),
       });
+      beforeStart?.(client);
+      nativeResponse = await response;
       for (const listener of client.listeners) {
         listener("turn/completed", { threadId: params.threadId, turnId: "turn-1", turn: { status: "completed" } });
       }
@@ -104,7 +108,7 @@ function startCodexActionRun({ method, decision, dynamicTools = null, requestPar
     runId: "run-action",
     cwd: "/work/project",
     input: { blocks: [{ type: "text", text: "run checks" }] },
-    policyProfileId: "codex-on-request",
+    policyProfileId,
     signal: new AbortController().signal,
     resolveSession: async () => {},
     emit(type, payload) {
@@ -698,6 +702,111 @@ test("Codex Backend becomes unavailable instead of falling back when model disco
   assert.equal("capabilities" in status, false);
   assert.equal(closed, true);
 });
+
+const mcpConfirmation = {
+  method: "mcpServer/elicitation/request",
+  requestParams: {
+    threadId: "thread-new", turnId: "turn-1", serverName: "workspace", environmentId: null,
+    mode: "form", message: "Allow access to the editor?", requestedSchema: { type: "object", properties: {} },
+    _meta: { internal: "not for the client" },
+  },
+};
+
+for (const decision of ["allow", "deny"]) {
+  test(`MCP confirmation maps ${decision} through a one-time approval without exposing native data`, async () => {
+    const run = startCodexActionRun({ ...mcpConfirmation, decision });
+    const request = await run.respond();
+    assert.deepEqual(request, {
+      requestId: "action-1", kind: "approval", decisions: ["allow", "deny"],
+      title: "MCP workspace • Allow access to the editor?",
+    });
+    assert.deepEqual(run.nativeResponse(), {
+      action: decision === "allow" ? "accept" : "decline", content: decision === "allow" ? {} : null, _meta: null,
+    });
+    assert.deepEqual(run.events.filter((event) => event.type === "action.resolved").map((event) => event.payload),
+      [{ requestId: "action-1", outcome: decision === "allow" ? "allowed" : "denied", decision }]);
+  });
+}
+
+test("tool confirmation includes the operation, warning and possible session scope without granting persistence", async () => {
+  const run = startCodexActionRun({ ...mcpConfirmation, decision: "allow", requestParams: {
+    ...mcpConfirmation.requestParams, serverName: "node_repl", message: 'Allow Computer Use to use "Editor"?',
+    _meta: {
+      codex_approval_kind: "mcp_tool_call", connector_name: "Computer Use", persist: ["session", "always"],
+      tool_name: "get_app_state", tool_params: { app: "com.example.editor" }, subtitle: "May contain sensitive data.",
+      tool_params_display: [{ name: "app", display_name: "App", value: "Editor" }],
+    },
+  } });
+  const request = await run.respond();
+  assert.equal(request.title, '【セッション中有効な場合あり】MCP node_repl / get_app_state • Allow Computer Use to use "Editor"?\nMay contain sensitive data.');
+  assert.deepEqual(request.decisions, ["allow", "deny"]);
+  assert.deepEqual(run.nativeResponse(), { action: "accept", content: {}, _meta: null });
+});
+
+test("MCP confirmations outside the active thread and turn are cancelled without prompting", async () => {
+  for (const foreign of [{ threadId: "other-thread" }, { turnId: "other-turn" }, { turnId: null }]) {
+    const run = startCodexActionRun({ ...mcpConfirmation, requestParams: { ...mcpConfirmation.requestParams, ...foreign } });
+    await run.turn;
+    assert.equal(run.events.some((event) => event.type.startsWith("action.")), false);
+    assert.deepEqual(run.nativeResponse(), { action: "cancel", content: null, _meta: null });
+  }
+});
+
+test("non-interactive turns do not automatically grant MCP access", async () => {
+  const run = startCodexActionRun({ ...mcpConfirmation, policyProfileId: "codex-never" });
+  await run.turn;
+  assert.equal(run.events.some((event) => event.type.startsWith("action.")), false);
+  assert.deepEqual(run.nativeResponse(), { action: "decline", content: null, _meta: null });
+});
+
+test("unsupported MCP forms are never presented as a yes/no approval", async () => {
+  for (const invalid of [
+    { mode: "url" }, { requestedSchema: { type: "object", properties: {}, required: ["secret"] } },
+    { serverName: "" }, { message: " " }, { requestedSchema: null },
+    { _meta: { tool_params: { code: "hidden" }, tool_params_display: [{ name: "code", value: "hidden" }] } },
+    { _meta: { tool_params: { code: "hidden" } } },
+    { requestedSchema: { type: "object", properties: { name: { type: "string" } } } },
+  ]) {
+    const run = startCodexActionRun({ ...mcpConfirmation, requestParams: { ...mcpConfirmation.requestParams, ...invalid } });
+    await run.turn;
+    assert.equal(run.events.some((event) => event.type.startsWith("action.")), false);
+    assert.deepEqual(run.nativeResponse(), { action: "decline", content: null, _meta: null });
+  }
+});
+
+test("a confirmation already resolved when turn/start returns never reaches the device", async () => {
+  const run = startCodexActionRun({ ...mcpConfirmation, beforeStart(client) {
+    for (const listener of client.listeners) {
+      listener("serverRequest/resolved", { threadId: "thread-new", requestId: "native-request-1" });
+    }
+  } });
+  await run.turn;
+  assert.equal(run.events.some((event) => event.type.startsWith("action.")), false);
+  assert.deepEqual(run.nativeResponse(), { action: "cancel", content: null, _meta: null });
+});
+
+for (const reason of ["turn/completed", "serverRequest/resolved"]) {
+  test(`${reason} cancels a pending MCP confirmation exactly once`, async () => {
+    const run = startCodexActionRun(mcpConfirmation);
+    await run.requested;
+    const respond = (decision) => run.backend.respondToAction({ runId: "run-action", requestId: "action-1", decision });
+    await assert.rejects(respond("allow_for_session"));
+    if (reason === "turn/completed") run.complete();
+    else {
+      for (const listener of run.client.listeners) {
+        listener(reason, { threadId: "thread-new", requestId: "unrelated" });
+        listener(reason, { threadId: "other-thread", requestId: "native-request-1" });
+        assert.equal(run.events.some((event) => event.type === "action.resolved"), false);
+        listener(reason, { threadId: "thread-new", requestId: "native-request-1" });
+      }
+    }
+    await run.turn;
+    assert.deepEqual(run.nativeResponse(), { action: "cancel", content: null, _meta: null });
+    assert.deepEqual(run.events.filter((event) => event.type === "action.resolved").map((event) => event.payload),
+      [{ requestId: "action-1", outcome: "cancelled" }]);
+    await assert.rejects(respond("allow"));
+  });
+}
 
 for (const method of ["item/commandExecution/requestApproval", "item/fileChange/requestApproval"]) {
   test(`Codex Backend maps allow_for_session for ${method}`, async () => {
