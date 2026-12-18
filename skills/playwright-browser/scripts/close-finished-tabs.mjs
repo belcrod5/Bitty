@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 // Runs as a single tool call inside the official MCP server.
@@ -56,7 +59,7 @@ async function closeFinished(page, { finished, started, session }) {
 }
 
 async function resume(cli, profile, session, finished) {
-  const { HOME, PATH, TMPDIR, PLAYWRIGHT_MCP_EXTENSION_TOKEN } = process.env;
+  const { HOME, PATH, PLAYWRIGHT_MCP_EXTENSION_TOKEN } = process.env;
   const emptyOnly = finished.length === 1 && finished[0] === '--empty-bootstrap';
   const documentId = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}@\d{13}(?:\.\d+)?$/;
   if (!PLAYWRIGHT_MCP_EXTENSION_TOKEN?.trim() || !cli?.startsWith('/') || !cli.endsWith('/@playwright/mcp/cli.js') ||
@@ -66,16 +69,20 @@ async function resume(cli, profile, session, finished) {
   }
 
   // A separate stdio server cannot replace a same-named live Playwright CLI daemon.
-  const started = Date.now();
-  const child = spawn(process.execPath, [cli, '--extension', '--background', '--resume-session',
-    '--profile-dir-name', profile, '--session-name', session, '--snapshot-mode', 'none', '--codegen', 'none'], {
-    env: { HOME, PATH, TMPDIR, PLAYWRIGHT_MCP_EXTENSION_TOKEN },
-    stdio: ['pipe', 'pipe', 'ignore'], timeout: 45000,
-  });
-  child.stdin.on('error', () => child.kill());
-  const send = message => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+  // MCP can write console logs even with snapshots disabled.
+  const cwd = await mkdtemp(join(tmpdir(), 'bitty-tab-cleaner-'));
+  let child, exited;
   try {
+    const started = Date.now();
+    child = spawn(process.execPath, [cli, '--extension', '--background', '--resume-session',
+      '--profile-dir-name', profile, '--session-name', session, '--snapshot-mode', 'none', '--codegen', 'none'], {
+      cwd, env: { HOME, PATH, TMPDIR: cwd, PLAYWRIGHT_MCP_EXTENSION_TOKEN },
+      stdio: ['pipe', 'pipe', 'ignore'], timeout: 45000,
+    });
+    exited = new Promise(resolve => child.once('close', resolve));
     await once(child, 'spawn');
+    child.stdin.on('error', () => child.kill());
+    const send = message => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
     send({ id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {},
       clientInfo: { name: 'bitty-tab-cleaner', version: '1' } } });
     let initialized = false;
@@ -98,7 +105,9 @@ async function resume(cli, profile, session, finished) {
     }
     throw new Error('No verified response');
   } finally {
-    child.stdin.end();
+    child?.stdin?.end();
+    await exited;
+    await rm(cwd, { recursive: true, force: true });
   }
 }
 

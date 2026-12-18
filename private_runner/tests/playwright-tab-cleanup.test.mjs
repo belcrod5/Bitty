@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +23,11 @@ async function mockMcp(t, pages, expectedClosed, ...targets) {
   await writeFile(cli, `
     const assert = require('node:assert/strict');
     const vm = require('node:vm');
+    const fs = require('node:fs');
+    fs.mkdtempSync(require('node:path').join(process.env.TMPDIR, 'playwright-artifacts-'));
+    fs.mkdirSync('.playwright-mcp');
+    fs.writeFileSync('.playwright-mcp/console-test.log', 'private-token');
+    if (${pages.length === 0}) process.exit(1);
     const closed = [];
     const tabs = ${JSON.stringify(pages)}.map((p, index) => {
       let reads = 0;
@@ -67,12 +72,17 @@ async function mockMcp(t, pages, expectedClosed, ...targets) {
       const text = '### Result\\n' + JSON.stringify(result) + '\\n### Page\\nprivate-token';
       console.log(JSON.stringify({ id, result: { content: [{ type: 'text', text }] } }));
     });`);
-  const { stdout, stderr } = await promisify(execFile)(process.execPath, [helper, cli, 'Profile 1', 'Task One', ...targets], {
-    env: { ...process.env, PLAYWRIGHT_MCP_EXTENSION_TOKEN: 'private-token', PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT: '1' },
-  });
-  assert.equal(stderr, '');
-  assert.doesNotMatch(stdout, /private-token/);
-  return JSON.parse(stdout);
+  try {
+    const { stdout, stderr } = await promisify(execFile)(process.execPath, [helper, cli, 'Profile 1', 'Task One', ...targets], {
+      cwd: dir,
+      env: { ...process.env, TMPDIR: dir, PLAYWRIGHT_MCP_EXTENSION_TOKEN: 'private-token', PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT: '1' },
+    });
+    assert.equal(stderr, '');
+    assert.doesNotMatch(stdout, /private-token/);
+    return JSON.parse(stdout);
+  } finally {
+    assert.deepEqual(await readdir(dir), ['@playwright']);
+  }
 }
 
 test('close only the finished document and protect edits, duplicates and changes during recheck', async t => {
@@ -98,4 +108,8 @@ test('require explicit, valid, unmixed targets before connecting', async t => {
   for (const args of [[], ['junk'], ['--empty-bootstrap', finished]]) {
     await assert.rejects(mockMcp(t, [{blank: connect}], [], ...args), { code: 1 });
   }
+});
+
+test('remove isolated MCP console logs even when the server exits before initialization', async t => {
+  await assert.rejects(mockMcp(t, [], [], finished), { code: 1 });
 });
