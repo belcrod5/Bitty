@@ -22,28 +22,30 @@ function firstNonEmptyString(...values) {
 }
 
 // The approval UI can answer a fieldless form, but cannot collect data or follow a URL.
-function mcpConfirmationTitle(params) {
+function mcpConfirmation(params) {
   const schema = params?.requestedSchema;
   if (params?.mode !== "form" || schema?.type !== "object" ||
     !schema.properties || typeof schema.properties !== "object" || Array.isArray(schema.properties) ||
     Object.keys(schema.properties).length || (schema.required !== undefined &&
-      (!Array.isArray(schema.required) || schema.required.length))) return "";
+      (!Array.isArray(schema.required) || schema.required.length))) return null;
 
   const server = firstNonEmptyString(params.serverName);
   const message = firstNonEmptyString(params.message);
-  if (!server || !message) return "";
+  if (!server || !message) return null;
   const meta = params._meta;
   // Never forward raw tool inputs or approve a generic prompt that omits the arguments.
   const display = meta?.tool_params_display;
   for (const key of Object.keys(meta?.tool_params ?? {})) {
     const field = Array.isArray(display) && display.find((item) => item?.name === key);
     const value = firstNonEmptyString(field?.value);
-    if (!value || !message.includes(value)) return "";
+    if (!value || !message.includes(value)) return null;
   }
-  const scope = Array.isArray(meta?.persist) && meta.persist.includes("session") ? "【セッション中有効な場合あり】" : "";
+  const allowsSession = Array.isArray(meta?.persist) && meta.persist.includes("session");
+  const scope = allowsSession ? "【セッション中有効な場合あり】" : "";
   const tool = firstNonEmptyString(meta?.tool_name);
   const source = tool ? `${server} / ${tool}` : server;
-  return [`${scope}MCP ${source} • ${message}`, firstNonEmptyString(meta?.subtitle)].filter(Boolean).join("\n");
+  const title = [`${scope}MCP ${source} • ${message}`, firstNonEmptyString(meta?.subtitle)].filter(Boolean).join("\n");
+  return { title, allowsSession };
 }
 
 async function initializeCodexClient(client, clientName) {
@@ -690,16 +692,14 @@ export function createCodexBackend({
           return handled ?? forwardToClient();
         });
       }
-      if (method === MCP_ELICITATION) {
-        const title = mcpConfirmationTitle(request.params);
-        if (!title || policyProfileId === "codex-never") return { action: "decline", content: null, _meta: null };
-        return requestAction(request, "approval", title, ["allow", "deny"]);
+      const mcp = method === MCP_ELICITATION ? mcpConfirmation(request.params) : null;
+      if (method === MCP_ELICITATION && (!mcp || policyProfileId === "codex-never")) {
+        return { action: "decline", content: null, _meta: null };
       }
-      if (!method.endsWith("requestApproval")) return { decision: "decline" };
-      const title = String(request.params?.reason || request.params?.item?.type || "Approval required");
-      return requestAction(request, "approval", title,
-        method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval"
-          ? ["allow", "allow_for_session", "deny"] : ["allow", "deny"]);
+      if (!mcp && !method.endsWith("requestApproval")) return { decision: "decline" };
+      const title = mcp?.title || String(request.params?.reason || request.params?.item?.type || "Approval required");
+      const allowsSession = mcp?.allowsSession || method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval";
+      return requestAction(request, "approval", title, allowsSession ? ["allow", "allow_for_session", "deny"] : ["allow", "deny"]);
     });
     let discardClient = false;
     try {
@@ -983,10 +983,11 @@ export function createCodexBackend({
         action.finish(result, "completed");
         return;
       }
-      const allowed = decision === "allow" || decision === "allow_for_session";
+      const forSession = decision === "allow_for_session";
+      const allowed = decision === "allow" || forSession;
       const response = action.request.method === MCP_ELICITATION
-        ? { action: allowed ? "accept" : "decline", content: allowed ? {} : null, _meta: null }
-        : { decision: decision === "allow_for_session" ? "acceptForSession" : allowed ? "accept" : "decline" };
+        ? { action: allowed ? "accept" : "decline", content: allowed ? {} : null, _meta: forSession ? { persist: "session" } : null }
+        : { decision: forSession ? "acceptForSession" : allowed ? "accept" : "decline" };
       action.finish(response, allowed ? "allowed" : "denied", decision);
     },
     async recoverSession({ sessionRef }) {

@@ -746,8 +746,31 @@ test("tool confirmation includes the operation, warning and possible session sco
   } });
   const request = await run.respond();
   assert.equal(request.title, '【セッション中有効な場合あり】MCP node_repl / get_app_state • Allow Computer Use to use "Editor"?\nMay contain sensitive data.');
-  assert.deepEqual(request.decisions, ["allow", "deny"]);
+  assert.deepEqual(request.decisions, ["allow", "allow_for_session", "deny"]);
   assert.deepEqual(run.nativeResponse(), { action: "accept", content: {}, _meta: null });
+});
+
+for (const persist of [["session"], ["session", "always"]]) {
+  test(`MCP persistence options ${persist} honor an explicit session decision only`, async () => {
+    const requestParams = { ...mcpConfirmation.requestParams, _meta: { persist } };
+    const run = startCodexActionRun({ ...mcpConfirmation, requestParams, decision: "allow_for_session" });
+    assert.deepEqual((await run.respond()).decisions, ["allow", "allow_for_session", "deny"]);
+    assert.deepEqual(run.nativeResponse(), { action: "accept", content: {}, _meta: { persist: "session" } });
+    const denied = startCodexActionRun({ ...mcpConfirmation, requestParams, decision: "deny" });
+    await denied.respond();
+    assert.deepEqual(denied.nativeResponse(), { action: "decline", content: null, _meta: null });
+  });
+}
+
+test("unavailable MCP session persistence cannot be selected", async () => {
+  for (const persist of [["always"], "session"]) {
+    const requestParams = { ...mcpConfirmation.requestParams, _meta: { persist } };
+    const run = startCodexActionRun({ ...mcpConfirmation, requestParams, decision: "allow" });
+    assert.deepEqual((await run.requested).decisions, ["allow", "deny"]);
+    await assert.rejects(run.respond({ decision: "allow_for_session" }), /Invalid Codex action decision/);
+    await run.respond();
+    assert.deepEqual(run.nativeResponse(), { action: "accept", content: {}, _meta: null });
+  }
 });
 
 test("MCP confirmations outside the active thread and turn are cancelled without prompting", async () => {

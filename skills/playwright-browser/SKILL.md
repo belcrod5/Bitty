@@ -1,6 +1,6 @@
 ---
 name: playwright-browser
-description: Use Playwright MCP for browser tasks, Chrome profile selection and connection diagnosis. Automatically close finished task tabs, keep tabs awaiting user input and handle requests to clean up leftover Chrome tabs and saved groups (「Playwright のタブやグループを掃除して」).
+description: Use Playwright MCP for browser tasks, Chrome profile selection and connection diagnosis. Automatically close finished task tabs, keep tabs awaiting user input and handle requests to clean up leftover Chrome tabs and saved groups (「タブクリーナー」「タブ掃除」「Playwright のタブやグループを掃除して」).
 ---
 
 # Playwright browser tasks
@@ -49,7 +49,11 @@ If the connection was lost, report unverified cleanup. Never start a new MCP con
 
 ## On request — clean up leftovers
 
-For a preview or unclear scope, list candidates only and ask for any missing scope before acting. Use the original live connection for known task tabs as above. For leftovers outside it, use the Mac `computer-use` skill to operate Chrome's own UI only on request. If unavailable or access is denied, report what could not be done. Leave Chrome's profile database and MCP settings untouched.
+When the user asks to run 「タブクリーナー」 or 「タブ掃除」, close only finished Playwright tabs. Questions about the skill authorize no cleanup. For a preview or unclear scope, list candidates and ask for missing scope. Use the original live connection for known task tabs. For leftovers outside it, operate Chrome's own UI with the Mac `computer-use` skill. Leave Chrome's profile database and MCP settings untouched.
+
+1. Before accessing Chrome's UI, check the screen lock. Parse the plist from `/usr/sbin/ioreg -n Root -d 1 -a` in memory. Read only `CGSSessionScreenIsLocked` on the single `IOConsoleUsers` entry with `kCGSSessionOnConsoleKey` true. Emit only the Boolean or `unknown` for errors, missing or ambiguous data. Never log or save the raw output. If locked, stop and report that the user must unlock the Mac. Never unlock it yourself.
+2. Read `sky.get_app_state({ app: "com.google.Chrome" })`. If Computer Use is unavailable or permission is denied, stop and report the blocker. Never retry permissions or switch to Finder.
+3. A missing or hidden window (`cgWindowNotFound`) is a separate case. If the user requested automatic cleanup including foregrounding or reopening Chrome, use that authorization without asking again. Run `/usr/bin/open -b com.google.Chrome` once without a URL, then refresh Chrome's state with Computer Use. Stop if activation was not requested or the window remains unavailable. Never infer a lock from a missing window or replay a close or delete action during recovery.
 
 Verify the intended Chrome profile in the window. Inspect the tab strip and **⋮ → Tab groups**. Look for the configured `--session-name` or `PLAYWRIGHT_MCP_SESSION_NAME`, or the default `Playwright · <client>`. A gray group can indicate disconnection. Names and colors alone never establish ownership. Check members against the task and the Playwright extension's **Manage clients**. Never emit tokens or raw configuration or client-page output. Close the inspection tab only if you opened it.
 
@@ -60,4 +64,4 @@ Choose one action per target and recheck its identity and members immediately be
 - **Close only** — Close individual confirmed disposable tabs with their own **×**. For a wholly disposable open group, right-click its header and choose **Close group**. This keeps the saved group.
 - **Remove a saved group** — Go directly to **⋮ → Tab groups** and right-click the entry. Before **Delete group**, identify the exact group, explain that deletion can also close open tabs and remove the group across synced devices, and obtain explicit confirmation at that point. A general cleanup request does not authorize deletion. Recheck after confirmation. Any change to the target or membership invalidates approval.
 
-Inspect the updated UI after each action. Stop on unexpected changes or unsaved work. Report verified closures, saved-group deletions and skipped items separately.
+Inspect the updated UI after each action. Stop on unexpected changes or unsaved work. After cleanup, capture and inspect a fresh Mac screenshot of Chrome via Computer Use. Check the tab strip and, for deletions, the Tab groups menu. Report verified closures, saved-group deletions, skipped items and any unverified result separately.
