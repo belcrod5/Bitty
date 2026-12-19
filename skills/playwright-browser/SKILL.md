@@ -41,7 +41,7 @@ Close each disposable tab you opened as soon as its work is done, without waitin
 - Keep the original tab and connection during handoff or while waiting for user input or confirmation, including login, form entry and clarification. After resuming, close the task tab once it is no longer needed.
 - Keep existing user tabs unless the user explicitly requests their closure.
 
-When a background recovery may be needed, record the original task's profile, configured session name and current document ID **while still connected**. On the known disposable tab use `browser_evaluate` with `() => navigation.currentEntry?.id ? navigation.currentEntry.id + '@' + performance.timeOrigin : null`. Keep only that task context, never a URL, page contents or token. Refresh the ID after navigation. An ID identifies a document and does not establish ownership or completion.
+Automatically record the profile, configured session name and document ID in task context for each disposable HTTP(S) tab **while still connected**. Use `browser_evaluate` on that tab with `() => navigation.currentEntry?.id ? navigation.currentEntry.id + '@' + performance.timeOrigin : null` and refresh after navigation. Never ask the user for IDs or store page contents, URLs or tokens as cleanup evidence. A document ID alone does not establish ownership or completion.
 
 Even when the Mac is locked, use `browser_tabs` with `action: "close"` and the confirmed tab index on the original connection. Use the latest tab list already returned by a tool, requesting a fresh list only when needed. Closing a tab renumbers the remaining tabs: use the updated response for the next close, or close confirmed indices in descending order from the same unchanged list. Stop on unexpected list changes or uncertain ownership; keep ambiguous tabs and report the limitation briefly.
 
@@ -55,7 +55,19 @@ When the user asks to run 「タブクリーナー」 or 「タブ掃除」, clo
 
 ### Resume a known finished task in the background
 
-Use this path even while locked. For a disconnected task use its exact profile directory and configured session name. Exclude pending, retained, uncertain or already attempted tabs. Never derive targets from the resumed session, scan profiles, or rely on group names and colors alone.
+Even while locked, use the original profile directory and configured session name for a task independently known to be finished and disconnected. Exclude pending, retained, uncertain or already attempted tabs. Never derive targets after reconnecting, scan profiles, or infer ownership from names and colors. An unchanged document can still contain unsaved application state. Skip any such risk.
+
+#### Same-named groups with the optional Chrome companion
+
+When installed, use the companion for recorded HTTP(S) tabs, including duplicate group names. It uses Chrome group, tab and document IDs and opens a temporary command window. It skips active tabs and closes only unique matches. Use it once in place of MCP resume. A failure is unverified. Do not replay.
+
+```sh
+node <skill-directory>/scripts/close-finished-tabs.mjs --extension-id "$EXTENSION_ID" "$PROFILE_DIR" "$SESSION_NAME" "$DOCUMENT_ID"
+```
+
+Installation is separate and user-controlled. Never install automatically. On Chrome 137+, the user can load the reviewed `extension/` directory as an unpacked extension at `chrome://extensions` in the intended profile. Use its installed extension ID. It requests tab group and scripting access plus HTTP(S) host access, which permits reading and changing site data. Site access can be restricted to the task sites and `http://127.0.0.1` for the single local exchange. There is no background service. Never enable incognito access.
+
+#### Single matching group with the official Playwright extension
 
 Run once with the trusted installed `@playwright/mcp/cli.js` supporting `--resume-session`, official Chrome extension 0.7.0 or later, and that profile's existing authorized `PLAYWRIGHT_MCP_EXTENSION_TOKEN` in the process environment. Use the configured credential provider without printing the token or placing it on a command line. For example, in an existing Python launcher pass `env=credentials_env(token)` to `subprocess.run` using its existing profile-specific authorization. Do not modify the launcher. Skip this path if these prerequisites are missing.
 

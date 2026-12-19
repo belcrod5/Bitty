@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { randomBytes } from 'node:crypto';
+import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { documentIdentity, validTask } from '../extension/tabs.mjs';
 
 // Runs as a single tool call inside the official MCP server.
-async function closeFinished(page, { finished, started, session }) {
+async function closeFinished(page, { finished, started, session }, documentIdentity) {
   const emptyOnly = finished[0] === '--empty-bootstrap';
   const context = page.context();
   const pages = context.pages();
@@ -27,16 +30,7 @@ async function closeFinished(page, { finished, started, session }) {
       }, { started, session });
     }
     if (emptyOnly || !/^https?:\/\//.test(tab.url())) return null;
-    return tab.evaluate(checkEdits => {
-      const id = navigation.currentEntry?.id + '@' + performance.timeOrigin;
-      if (!checkEdits) return id;
-      if (document.readyState !== 'complete' || document.querySelector('[contenteditable], [role="textbox"]')) return null;
-      for (const field of document.querySelectorAll('input, textarea, option')) {
-        if (field.value !== field.defaultValue && field.matches('textarea, input:not([type=checkbox],[type=radio])')) return null;
-        if (field.checked !== field.defaultChecked || field.selected !== field.defaultSelected) return null;
-      }
-      return id;
-    }, checkEdits);
+    return tab.evaluate(documentIdentity, checkEdits);
   }
 
   const urls = pages.map(tab => tab.url());
@@ -60,12 +54,8 @@ async function closeFinished(page, { finished, started, session }) {
 
 async function resume(cli, profile, session, finished) {
   const { HOME, PATH, PLAYWRIGHT_MCP_EXTENSION_TOKEN } = process.env;
-  const emptyOnly = finished.length === 1 && finished[0] === '--empty-bootstrap';
-  const documentId = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}@\d{13}(?:\.\d+)?$/;
-  if (!PLAYWRIGHT_MCP_EXTENSION_TOKEN?.trim() || !cli?.startsWith('/') || !cli.endsWith('/@playwright/mcp/cli.js') ||
-      !/^(Default|Profile [1-9]\d*)$/.test(profile) || !session?.trim() || session.startsWith('-') ||
-      !finished.length || (!emptyOnly && !finished.every(id => documentId.test(id)))) {
-    throw new Error('Invalid cleanup request');
+  if (!PLAYWRIGHT_MCP_EXTENSION_TOKEN?.trim() || !cli?.startsWith('/') || !cli.endsWith('/@playwright/mcp/cli.js')) {
+    throw new Error('Missing official MCP setup');
   }
 
   // A separate stdio server cannot replace a same-named live Playwright CLI daemon.
@@ -92,7 +82,7 @@ async function resume(cli, profile, session, finished) {
       if (id === 1 && !initialized) {
         initialized = true;
         send({ method: 'notifications/initialized' });
-        const code = 'page => (' + closeFinished + ')(page,' + JSON.stringify({ finished, started, session }) + ')';
+        const code = 'page => (' + closeFinished + ')(page,' + JSON.stringify({ finished, started, session }) + ',' + documentIdentity + ')';
         send({ id: 2, method: 'tools/call', params: { name: 'browser_run_code_unsafe', arguments: { code } } });
       }
       if (id === 2 && initialized) {
@@ -111,10 +101,68 @@ async function resume(cli, profile, session, finished) {
   }
 }
 
-const [cli, profile, session, ...finished] = process.argv.slice(2);
+async function cleanGroups(extensionId, profile, session, finished) {
+  if (!/^[a-p]{32}$/.test(extensionId) || !(await stat(join(homedir(), 'Library/Application Support/Google/Chrome', profile))).isDirectory()) {
+    throw new Error('Missing Chrome setup');
+  }
+  const origin = 'chrome-extension://' + extensionId;
+  const nonce = randomBytes(24).toString('hex');
+  const expires = Date.now() + 20000;
+  const result = Promise.withResolvers();
+  let step = 'task';
+  const server = createServer(async (req, res) => {
+    if (req.method !== 'POST' || req.headers.origin !== origin || req.headers.host !== '127.0.0.1:' + server.address()?.port ||
+        !step || req.url !== '/' + nonce + '/' + step || Date.now() >= expires) {
+      return res.writeHead(403).end();
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    if (step === 'task') {
+      step = 'result';
+      return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ session, finished, expires }));
+    }
+    step = null;
+    try {
+      let body = '';
+      for await (const chunk of req) {
+        if (body.length + chunk.length > 128) throw new Error('Invalid result');
+        body += chunk;
+      }
+      const { closed } = JSON.parse(body);
+      if (!Number.isInteger(closed) || closed < 0 || closed > finished.length) throw new Error('Unverified close');
+      res.writeHead(204).end();
+      result.resolve({ closed, skipped: finished.length - closed });
+    } catch (error) {
+      res.writeHead(400).end();
+      result.reject(error);
+    }
+  });
+  const timer = setTimeout(() => result.reject(new Error('Timeout')), 25000);
+  try {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const url = origin + '/clean.html#' + server.address().port + '/' + nonce;
+    const child = spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      ['--profile-directory=' + profile, '--new-window', '--open-in-background', url], { stdio: 'ignore', env: { HOME: homedir() } });
+    child.once('error', result.reject);
+    child.once('exit', code => { if (code !== 0) result.reject(new Error('Chrome launch failed')); });
+    child.unref();
+    return await result.promise;
+  } finally {
+    clearTimeout(timer);
+    server.close();
+    server.closeAllConnections();
+  }
+}
+
+const useExtension = process.argv[2] === '--extension-id';
+const [client, profile, session, ...finished] = process.argv.slice(useExtension ? 3 : 2);
 try {
-  console.log(JSON.stringify(await resume(cli, profile, session, finished)));
+  const emptyOnly = !useExtension && finished.length === 1 && finished[0] === '--empty-bootstrap';
+  if (!/^(Default|Profile [1-9]\d*)$/.test(profile) || !session?.trim() || session.startsWith('-') ||
+      (!emptyOnly && !validTask(session, finished))) throw new Error('Invalid cleanup request');
+  const run = useExtension ? cleanGroups : resume;
+  console.log(JSON.stringify(await run(client, profile, session, finished)));
 } catch {
-  console.error('Cleanup unverified. Check the authorized MCP setup and task IDs. Do not replay.');
+  console.error('Cleanup unverified. Check the authorized browser setup and task IDs. Do not replay.');
   process.exitCode = 1;
 }

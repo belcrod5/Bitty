@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
+import { closeById, documentIdentity } from '../../skills/playwright-browser/extension/tabs.mjs';
 
 const helper = fileURLToPath(new URL('../../skills/playwright-browser/scripts/close-finished-tabs.mjs', import.meta.url));
 const id = '3020da22-ad45-48f9-bdcc-169aa226104a';
@@ -38,7 +39,7 @@ async function mockMcp(t, pages, expectedClosed, ...targets) {
         evaluate(fn, args) {
           if (${targets[0] === '--empty-bootstrap'}) assert.ok(p.blank);
           const globals = {
-            args, URL, opener: null, history: { length: 2 },
+            args, URL, window: { length: 0 }, opener: null, history: { length: 2 },
             navigation: { entries: () => [{url: p.blank}, {}], currentEntry: {id: p.id ?? '${id}'} },
             performance: {timeOrigin: p.fresh ? Date.now() : ${origin} + (p.changed ? reads++ : 0)},
             document: {
@@ -112,4 +113,150 @@ test('require explicit, valid, unmixed targets before connecting', async t => {
 
 test('remove isolated MCP console logs even when the server exits before initialization', async t => {
   await assert.rejects(mockMcp(t, [], [], finished), { code: 1 });
+});
+
+function chromeFixture(t, rows) {
+  const groups = [1, 2].map(id => ({ id, title: 'Task One', color: 'grey', windowId: 4 }));
+  const tabs = rows.map((row, i) => ({
+    id: i + 101, groupId: 1, windowId: 4, status: 'complete', url: 'https://test.invalid/', receipt: finished, ...row,
+  }));
+  const removed = [];
+  const inspected = [];
+  globalThis.chrome = {
+    tabGroups: {
+      query: async () => structuredClone(groups),
+      get: async id => groups.find(g => g.id === id),
+    },
+    tabs: {
+      getCurrent: async () => ({ windowId: 8 }),
+      query: async ({ groupId, windowId }) => windowId === 8 ? [{ id: 1 }] :
+        tabs.filter(tab => tab.groupId === groupId).map(tab => ({ ...tab })),
+      get: async id => tabs.find(tab => tab.id === id),
+      remove: async id => {
+        const index = tabs.findIndex(tab => tab.id === id);
+        assert.notEqual(index, -1);
+        removed.push(id);
+        tabs.splice(index, 1);
+      },
+    },
+    scripting: {
+      async executeScript({ target, world, func, args }) {
+        assert.equal(world, 'ISOLATED');
+        assert.equal(func, documentIdentity);
+        const tab = tabs.find(tab => tab.id === target.tabId);
+        inspected.push(tab.id);
+        const documentId = 'document-' + tab.id;
+        const check = args[0];
+        if (check) {
+          assert.deepEqual(target.documentIds, [documentId]);
+          tab.onCheck?.(tab, groups, tabs);
+        }
+        return [{ frameId: 0, documentId: check && tab.reloaded ? 'changed' : documentId,
+          result: check && tab.edited ? null : tab.receipt }];
+      },
+    },
+  };
+  t.after(() => { delete globalThis.chrome; });
+  const task = { session: 'Task One', finished: [finished], expires: Date.now() + 15000 };
+  return { groups, removed, inspected, task };
+}
+
+test('same-named groups close only recorded tabs and revalidate remaining members after each close', async t => {
+  const second = id + '@' + (origin + 1);
+  const { task, removed } = chromeFixture(t, [{ receipt: 'other' }, {groupId: 2}, {groupId: 2, receipt: second}]);
+  task.finished.push(second);
+  assert.equal(await closeById(task), 2);
+  assert.deepEqual(removed, [102, 103]);
+});
+
+test('skip protected tabs, shared groups, duplicates and groups not exactly matching the task', async t => {
+  const { groups, removed, inspected, task } = chromeFixture(t, [
+    {}, {}, {active: true}, {incognito: true}, {audible: true}, {discarded: true}, {pinned: true},
+    {status: 'loading'}, {pendingUrl: 'https://pending.invalid/'}, {url: 'about:blank'}, {groupId: 2},
+  ]);
+  for (const group of [{shared: true}, {title: 'Task One*'}, {color: 'blue'}]) {
+    groups[1] = { ...groups[0], id: 2, ...group };
+    assert.equal(await closeById(task), 0);
+  }
+  assert.deepEqual(inspected, [101, 102, 101, 102, 101, 102]);
+  assert.deepEqual(removed, []);
+});
+
+test('skip changes to document, edits, active tab, group, or membership on final recheck', async t => {
+  for (const row of [{reloaded: true}, {edited: true}, {onCheck: tab => { tab.active = true; }},
+    {onCheck: (_, groups) => { groups[0].color = 'blue'; }},
+    {onCheck: (_, groups, tabs) => tabs.push({groupId: 1, id: 999})}]) {
+    const { task, removed } = chromeFixture(t, [row]);
+    assert.equal(await closeById(task), 0);
+    assert.deepEqual(removed, []);
+  }
+});
+
+test('reject malformed or expired extension tasks before touching Chrome', async () => {
+  const task = { session: 'Task One', finished: [finished], expires: Date.now() + 15000 };
+  for (const invalid of [{finished: [null]}, {finished}, {finished: ['--empty-bootstrap']}, {session: ''},
+    {expires: 1}, {expires: Date.now() + 60000}]) {
+    await assert.rejects(closeById({ ...task, ...invalid }), /Invalid cleanup request/);
+  }
+});
+
+test('do not clean if the command displaced another active tab in the same window', async t => {
+  const { task, inspected } = chromeFixture(t, [{}]);
+  chrome.tabs.query = async () => [{ id: 1 }, { id: 2 }];
+  await assert.rejects(closeById(task), /dedicated cleanup window/);
+  assert.deepEqual(inspected, []);
+});
+
+test('companion CLI accepts one request from the intended extension and bounds the reply', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'playwright-command-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await mkdir(join(home, 'Library/Application Support/Google/Chrome/Default'), { recursive: true });
+  const mock = join(home, 'mock.mjs');
+  // Intercept Chrome launch in the child. Exercise the real loopback listener.
+  await writeFile(mock, `
+    import assert from 'node:assert/strict';
+    import cp from 'node:child_process';
+    import { EventEmitter } from 'node:events';
+    import { request } from 'node:http';
+    import { syncBuiltinESMExports } from 'node:module';
+
+    cp.spawn = (binary, args) => {
+      assert.deepEqual(args.slice(0, -1), ['--profile-directory=Default', '--new-window', '--open-in-background']);
+      const [port, nonce] = new URL(args.at(-1)).hash.slice(1).split('/');
+      assert.match(nonce, /^[a-f0-9]{48}$/);
+      const origin = 'chrome-extension://' + 'a'.repeat(32);
+      function post(path, headers = {}, body = '') {
+        return new Promise((resolve, reject) => {
+          request({ host: '127.0.0.1', port, method: 'POST', path: '/' + path, headers: { origin, ...headers } }, res => {
+            let data = '';
+            res.on('data', chunk => data += chunk);
+            res.on('end', () => resolve({ status: res.statusCode, data }));
+          }).on('error', reject).end(body);
+        });
+      }
+      queueMicrotask(async () => {
+        const task = nonce + '/task';
+        assert.equal((await post(task, {origin: 'https://test.invalid'})).status, 403);
+        assert.equal((await post(task, {host: 'test.invalid'})).status, 403);
+        assert.equal((await post('wrong/task')).status, 403);
+        assert.equal((await post(nonce + '/result')).status, 403);
+        assert.deepEqual(JSON.parse((await post(task)).data).finished, ['${finished}']);
+        assert.equal((await post(task)).status, 403);
+        const body = JSON.stringify({closed: 1}) + ' '.repeat(Number(process.env.PADDING));
+        const reply = await post(nonce + '/result', {}, body);
+        assert.equal(reply.status, process.env.PADDING === '0' ? 204 : 400);
+        console.log('verified');
+      });
+      return Object.assign(new EventEmitter(), { unref() {} });
+    };
+    syncBuiltinESMExports();
+  `);
+  for (const padding of ['0', '150']) {
+    const result = await promisify(execFile)(process.execPath,
+      ['--import', mock, helper, '--extension-id', 'a'.repeat(32), 'Default', 'Task One', finished],
+      { env: { HOME: home, PADDING: padding }, timeout: 5000 }).catch(error => error);
+    assert.match(result.stdout, /verified/);
+    if (padding === '0') assert.match(result.stdout, /"closed":1,"skipped":0/);
+    else assert.equal(result.code, 1);
+  }
 });

@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Bitty Playwright Tab Cleaner",
+  "version": "1.0.0",
+  "minimum_chrome_version": "137",
+  "description": "Close verified finished Playwright tabs in disconnected groups on request.",
+  "permissions": ["tabGroups", "scripting"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; object-src 'none'; connect-src http://127.0.0.1:*"
+  }
+}
