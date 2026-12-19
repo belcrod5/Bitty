@@ -8,11 +8,50 @@ import { promisify } from 'node:util';
 import test from 'node:test';
 import { closeById, documentIdentity } from '../../skills/playwright-browser/extension/tabs.mjs';
 
+const launcher = fileURLToPath(new URL('../../skills/playwright-browser/scripts/start-session.mjs', import.meta.url));
 const helper = fileURLToPath(new URL('../../skills/playwright-browser/scripts/close-finished-tabs.mjs', import.meta.url));
 const id = '3020da22-ad45-48f9-bdcc-169aa226104a';
 const origin = 1700000000000.5;
 const finished = id + '@' + origin;
 const connect = 'chrome-extension://mmlmfjhmonkocbjadbfplnigmagldckm/connect.html?tabGroupTitle=Task+One';
+
+test('fresh MCP launches isolate same-label groups without inheriting resume or automatic closure', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'playwright-launch-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const module = join(dir, '@playwright/mcp');
+  await mkdir(module, { recursive: true });
+  const cli = join(module, 'cli.js');
+  await writeFile(cli, `
+    const assert = require('node:assert/strict');
+    assert.equal(process.env.PLAYWRIGHT_MCP_EXTENSION_TOKEN, 'private-token');
+    assert.equal(process.env.PLAYWRIGHT_MCP_BLOCKED_ORIGINS, 'https://blocked.invalid');
+    for (const key of ['CLOSE_TABS_ON_DISCONNECT', 'RESUME_SESSION', 'NO_TAB_GROUP', 'CONFIG', 'CDP_HEADERS'])
+      assert.equal(process.env['PLAYWRIGHT_MCP_' + key], undefined);
+    console.log(JSON.stringify(process.argv.slice(2)));
+  `);
+  const env = {
+    PLAYWRIGHT_MCP_EXTENSION_TOKEN: 'private-token', PLAYWRIGHT_MCP_BLOCKED_ORIGINS: 'https://blocked.invalid',
+    PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT: '1', PLAYWRIGHT_MCP_RESUME_SESSION: '1', PLAYWRIGHT_MCP_NO_TAB_GROUP: '1',
+    PLAYWRIGHT_MCP_CONFIG: 'private-config', PLAYWRIGHT_MCP_CDP_HEADERS: 'private-header',
+  };
+  const start = async (...args) => {
+    const { stdout, stderr } = await promisify(execFile)(process.execPath, [launcher, cli, 'Profile 1', 'Task One', ...args], { env });
+    assert.equal(stderr, '');
+    const argv = JSON.parse(stdout);
+    assert.deepEqual(argv.slice(0, 4), ['--extension', '--profile-dir-name', 'Profile 1', '--session-name']);
+    assert.match(argv[4], /^Task One #[0-9a-f]{24}$/);
+    return argv;
+  };
+  const [first, second] = await Promise.all([start(), start('--output-dir', 'my output', '--output-max-size', '5000')]);
+  assert.notEqual(first[4], second[4]);
+  assert.deepEqual(first.slice(5), []);
+  assert.deepEqual(second.slice(5), ['--output-dir=my output', '--output-max-size=5000']);
+  for (const option of ['--resume-session', '--close-tabs-on-disconnect', '--config']) {
+    await assert.rejects(start(option), { code: 1, stdout: '' });
+  }
+  delete env.PLAYWRIGHT_MCP_EXTENSION_TOKEN;
+  await assert.rejects(start(), { code: 1, stdout: '' });
+});
 
 // Execute the real MCP request against disposable pages. No browser or registered profile is used.
 async function mockMcp(t, pages, expectedClosed, ...targets) {

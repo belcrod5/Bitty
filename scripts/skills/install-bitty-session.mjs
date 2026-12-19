@@ -66,8 +66,8 @@ async function main() {
     const supported = name === 'bitty-session-orchestrator'
       ? ['scripts/bitty-session.mjs', 'scripts/runner-control.mjs'].includes(rel) || /^references\/[a-z-]+\.md$/.test(rel)
       : (name === 'bitty-browser-control' && rel === 'scripts/bitty-browser-control.mjs') ||
-        (name === 'playwright-browser' && ['scripts/close-finished-tabs.mjs', 'extension/manifest.json',
-          'extension/clean.html', 'extension/clean.mjs', 'extension/tabs.mjs'].includes(rel));
+        (name === 'playwright-browser' && ['scripts/start-session.mjs', 'scripts/close-finished-tabs.mjs',
+          'extension/manifest.json', 'extension/clean.html', 'extension/clean.mjs', 'extension/tabs.mjs'].includes(rel));
     if (!(rel === 'SKILL.md' || supported)) {
       throw new Error(`Unexpected source file: ${rel}`);
     }

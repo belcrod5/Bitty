@@ -23,6 +23,16 @@ When MCP configuration has just changed, the new namespace may require a new Cod
 
 Before submitting a login, check the visible website account against the user's intent. A new-profile or sign-up page is not proof that an existing account was found; do not complete registration as a substitute for login.
 
+### Separate groups for new MCP launches
+
+During authorized setup, configure the profile's stdio command with its existing credential provider and trusted absolute `@playwright/mcp/cli.js` path. Keep `PLAYWRIGHT_MCP_EXTENSION_TOKEN` in the environment. Preserve any `--output-dir` and `--output-max-size` options after the label. The launcher ignores other MCP environment overrides except host and origin restrictions and URL redaction.
+
+```sh
+node <skill-directory>/scripts/start-session.mjs "$MCP_CLI" "$PROFILE_DIR" "$LABEL"
+```
+
+Each launch appends a random suffix to the group label so the official extension can resume that group independently. Existing fixed-name launchers remain supported. Never change MCP settings during cleanup.
+
 ## Diagnose connection failures
 
 A connection timeout proves only that the connection was not established. Distinguish launch failure, profile selection, extension connection, and website authentication before asking the user to act. Do not say a connection screen opened or a permission was denied unless the tool result or observed UI establishes that fact.
@@ -41,7 +51,19 @@ Close each disposable tab you opened as soon as its work is done, without waitin
 - Keep the original tab and connection during handoff or while waiting for user input or confirmation, including login, form entry and clarification. After resuming, close the task tab once it is no longer needed.
 - Keep existing user tabs unless the user explicitly requests their closure.
 
-Automatically record the profile, configured session name and document ID in task context for each disposable HTTP(S) tab **while still connected**. Use `browser_evaluate` on that tab with `() => navigation.currentEntry?.id ? navigation.currentEntry.id + '@' + performance.timeOrigin : null` and refresh after navigation. Never ask the user for IDs or store page contents, URLs or tokens as cleanup evidence. A document ID alone does not establish ownership or completion.
+For a launch via `start-session.mjs`, call `browser_evaluate` on the original Playwright blank **before navigating**. Keep only the returned name in task context after checking the configured label and 24-digit hex suffix. If unavailable, skip background resume for this launch. Never guess the name or print the connection URL.
+
+```js
+() => {
+  const entries = navigation.entries();
+  const previous = entries[0]?.url;
+  if (location.href !== 'about:blank' || entries.length !== 2 ||
+      previous?.split('?')[0] !== 'chrome-extension://mmlmfjhmonkocbjadbfplnigmagldckm/connect.html') return null;
+  return new URL(previous).searchParams.get('tabGroupTitle');
+}
+```
+
+Automatically record the profile, full session name and document ID in task context for each disposable HTTP(S) tab **while still connected**. Use `browser_evaluate` on that tab with `() => navigation.currentEntry?.id ? navigation.currentEntry.id + '@' + performance.timeOrigin : null` and refresh after navigation. Never ask the user for IDs or store page contents, URLs or tokens as cleanup evidence. A document ID alone does not establish ownership or completion.
 
 Even when the Mac is locked, use `browser_tabs` with `action: "close"` and the confirmed tab index on the original connection. Use the latest tab list already returned by a tool, requesting a fresh list only when needed. Closing a tab renumbers the remaining tabs: use the updated response for the next close, or close confirmed indices in descending order from the same unchanged list. Stop on unexpected list changes or uncertain ownership; keep ambiguous tabs and report the limitation briefly.
 
@@ -55,7 +77,7 @@ When the user asks to run 「タブクリーナー」 or 「タブ掃除」, clo
 
 ### Resume a known finished task in the background
 
-Even while locked, use the original profile directory and configured session name for a task independently known to be finished and disconnected. Exclude pending, retained, uncertain or already attempted tabs. Never derive targets after reconnecting, scan profiles, or infer ownership from names and colors. An unchanged document can still contain unsaved application state. Skip any such risk.
+Even while locked, use the original profile directory and full recorded session name for a task independently known to be finished and disconnected. Exclude pending, retained, uncertain or already attempted tabs. Never derive targets after reconnecting, scan profiles, or infer ownership from names and colors. An unchanged document can still contain unsaved application state. Skip any such risk.
 
 #### Same-named groups with the optional Chrome companion
 
