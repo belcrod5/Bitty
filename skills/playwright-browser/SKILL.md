@@ -1,6 +1,6 @@
 ---
 name: playwright-browser
-description: Use Playwright MCP for browser tasks, Chrome profile selection and connection diagnosis. Automatically close finished task tabs, keep tabs awaiting user input and handle requests to clean up leftover Chrome tabs and saved groups (「タブクリーナー」「タブ掃除」「Playwright のタブやグループを掃除して」).
+description: Use Playwright MCP for browsing and connection diagnosis. Count open Chrome tabs and groups directly by profile, close finished task tabs and keep tabs awaiting user input (「タブクリーナー」「タブ掃除」「Playwright のタブやグループを掃除して」).
 ---
 
 # Playwright browser tasks
@@ -67,13 +67,23 @@ Automatically record the profile, full session name and document ID in task cont
 
 Even when the Mac is locked, use `browser_tabs` with `action: "close"` and the confirmed tab index on the original connection. Use the latest tab list already returned by a tool, requesting a fresh list only when needed. Closing a tab renumbers the remaining tabs: use the updated response for the next close, or close confirmed indices in descending order from the same unchanged list. Stop on unexpected list changes or uncertain ownership; keep ambiguous tabs and report the limitation briefly.
 
-Close tabs explicitly **before** disconnecting. In extension mode, `browser_close` or `Browser.close()` can end the connection while leaving real Chrome tabs and their group open. A missing page after reconnect or `Page.isClosed()` alone does not prove physical closure. Use successful explicit tab-close responses to check the remaining targets. After the last target closes, stop; another tab-list or page action can create a new blank tab.
+Close tabs explicitly **before** disconnecting. In extension mode, `browser_close` or `Browser.close()` can end the connection while leaving real Chrome tabs and their group open. A missing page after reconnect or `Page.isClosed()` alone does not prove physical closure. Use successful explicit tab-close responses to check the remaining targets. After the last target closes, stop using MCP. Another MCP tab-list or page action can create a new blank tab.
 
 After a lost connection, report any uncertain close. Never replay it or start an ordinary MCP connection to search for leftovers. It can create another group.
 
 ## On request — clean up leftovers
 
-When the user asks to run 「タブクリーナー」 or 「タブ掃除」, close only finished Playwright tabs. Questions about the skill authorize no cleanup. For a preview or unclear scope, list candidates and ask for missing scope. Use the original live connection first. Leave Chrome's profile database and MCP settings untouched.
+When the user asks to run 「タブクリーナー」 or 「タブ掃除」, close only finished Playwright tabs. Questions about the skill authorize no cleanup. For a preview or unclear scope, list candidates and ask for missing scope. Use the original live connection first for closing. Leave Chrome's profile database and MCP settings untouched.
+
+### Count open tabs directly in Chrome
+
+With the companion 1.1+ installed, use this read-only command first for counts and before and after requested cleanup, even while locked. Run it once per authorized profile, one at a time. It opens and closes a temporary command window. It needs no MCP connection, page scripts or screenshots.
+
+```sh
+node <skill-directory>/scripts/close-finished-tabs.mjs --extension-id "$EXTENSION_ID" "$PROFILE_DIR" --list
+```
+
+Report `windows`, `total`, `ungrouped` and group counts by profile. Each open group has a window ID, group ID, tab count and collapsed state. Only normal windows count. The command window, incognito tabs and closed saved groups are excluded. No titles or URLs are returned. If unavailable, report the count as unknown. Never infer ownership, disconnection or a verified close from these counts. Keep using the close response to verify each target.
 
 ### Resume a known finished task in the background
 
@@ -119,4 +129,4 @@ Choose one action per target and recheck its identity and members immediately be
 - **Close only** — Close individual confirmed disposable tabs with their own **×**. For a wholly disposable open group, right-click its header and choose **Close group**. This keeps the saved group.
 - **Remove a saved group** — Go directly to **⋮ → Tab groups** and right-click the entry. Before **Delete group**, identify the exact group, explain that deletion can also close open tabs and remove the group across synced devices, and obtain explicit confirmation at that point. A general cleanup request does not authorize deletion. Recheck after confirmation. Any change to the target or membership invalidates approval.
 
-Inspect the updated UI after each action. Stop on unexpected changes or unsaved work. After cleanup, capture and inspect a fresh Mac screenshot of Chrome via Computer Use. Check the tab strip and, for deletions, the Tab groups menu. Report verified closures, saved-group deletions, skipped items and any unverified result separately.
+Inspect the updated UI after each UI action. Stop on unexpected changes or unsaved work. Only when requested, capture and inspect a fresh Mac screenshot of Chrome via Computer Use. Check the tab strip and, for deletions, the Tab groups menu. Report verified closures, saved-group deletions, skipped items and any unverified result separately.

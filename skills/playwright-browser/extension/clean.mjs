@@ -1,4 +1,4 @@
-import { closeById } from './tabs.mjs';
+import { runTask } from './tabs.mjs';
 
 const request = /^#([1-9]\d{0,4})\/([a-f0-9]{48})$/.exec(location.hash);
 if (request && !window.opener && window === window.top) {
@@ -9,8 +9,8 @@ if (request && !window.opener && window === window.top) {
   try {
     const task = await fetch(endpoint + '/task', options);
     if (task.ok) {
-      const closed = await closeById(await task.json()).catch(() => null);
-      await fetch(endpoint + '/result', { ...options, body: JSON.stringify({ closed }) });
+      const result = await runTask(await task.json()).catch(() => null);
+      await fetch(endpoint + '/result', { ...options, body: JSON.stringify(result) });
     }
   } catch {
     // A missed reply is unverified. Never repeat a close or expose browser details.

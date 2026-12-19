@@ -31,15 +31,39 @@ async function inspect(tabId, documentId) {
   return entry?.frameId === 0 && entry.documentId ? entry : null;
 }
 
-export async function closeById({ session, finished, expires }) {
+async function inventory(commandWindow) {
+  const [tabs, groups] = await Promise.all([chrome.tabs.query({ windowType: 'normal' }), chrome.tabGroups.query({})]);
+  const windows = new Set();
+  const byId = new Map(groups.map(({ windowId, id, collapsed }) => [id, { windowId, id, collapsed, count: 0 }]));
+  let total = 0, ungrouped = 0;
+  for (const tab of tabs) {
+    if (tab.incognito || tab.windowId === commandWindow) continue;
+    windows.add(tab.windowId);
+    total++;
+    if (tab.groupId === -1) {
+      ungrouped++;
+      continue;
+    }
+    const group = byId.get(tab.groupId);
+    if (group?.windowId !== tab.windowId) throw new Error('Tab groups changed');
+    group.count++;
+  }
+  return { windows: windows.size, total, ungrouped, groups: [...byId.values()].filter(group => group.count) };
+}
+
+export async function runTask({ action = 'close', session, finished, expires }) {
   const now = Date.now();
-  if (!validTask(session, finished) || !Number.isSafeInteger(expires) || expires <= now || expires > now + 25000) {
+  const valid = action === 'list' ? session === undefined && finished === undefined :
+    action === 'close' && validTask(session, finished);
+  if (!valid || !Number.isSafeInteger(expires) || expires <= now || expires > now + 25000) {
     throw new Error('Invalid cleanup request');
   }
   const self = await chrome.tabs.getCurrent();
   if (!self || self.incognito || (await chrome.tabs.query({ windowId: self.windowId })).length !== 1) {
     throw new Error('Expected a dedicated cleanup window');
   }
+  if (action === 'list') return inventory(self.windowId);
+
   const matches = group => group.windowId !== self.windowId && group.title === session && group.color === 'grey' && !group.shared;
   const groups = await chrome.tabGroups.query({ title: session, color: 'grey' });
   const candidates = [];
@@ -69,5 +93,5 @@ export async function closeById({ session, finished, expires }) {
     if (!sameMembers(remaining) || await chrome.tabs.get(tab.id).catch(() => null)) throw new Error('Unverified close');
     closed++;
   }
-  return closed;
+  return { closed };
 }

@@ -101,13 +101,31 @@ async function resume(cli, profile, session, finished) {
   }
 }
 
-async function cleanGroups(extensionId, profile, session, finished) {
+function inventoryResult(profile, { windows, total, ungrouped, groups }) {
+  const count = n => Number.isSafeInteger(n) && n >= 0;
+  if (![windows, total, ungrouped].every(count) || !Array.isArray(groups)) throw new Error('Invalid inventory');
+  const ids = new Set(), groupedWindows = new Set();
+  const rows = groups.map(({ windowId, id, count: size, collapsed }) => {
+    if (!count(windowId) || !count(id) || ids.has(id) || !count(size) || !size || typeof collapsed !== 'boolean') {
+      throw new Error('Invalid group');
+    }
+    ids.add(id);
+    groupedWindows.add(windowId);
+    return { windowId, id, count: size, collapsed };
+  });
+  if (rows.reduce((n, row) => n + row.count, ungrouped) !== total || (windows === 0) !== (total === 0) ||
+      windows < groupedWindows.size || windows > groupedWindows.size + ungrouped) throw new Error('Inconsistent inventory');
+  return { profile, windows, total, ungrouped, groups: rows };
+}
+
+async function runCompanion(extensionId, profile, command) {
   if (!/^[a-p]{32}$/.test(extensionId) || !(await stat(join(homedir(), 'Library/Application Support/Google/Chrome', profile))).isDirectory()) {
     throw new Error('Missing Chrome setup');
   }
   const origin = 'chrome-extension://' + extensionId;
   const nonce = randomBytes(24).toString('hex');
   const expires = Date.now() + 20000;
+  const list = command.action === 'list';
   const result = Promise.withResolvers();
   let step = 'task';
   const server = createServer(async (req, res) => {
@@ -118,19 +136,27 @@ async function cleanGroups(extensionId, profile, session, finished) {
     res.setHeader('Cache-Control', 'no-store');
     if (step === 'task') {
       step = 'result';
-      return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ session, finished, expires }));
+      return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ...command, expires }));
     }
     step = null;
     try {
       let body = '';
       for await (const chunk of req) {
-        if (body.length + chunk.length > 128) throw new Error('Invalid result');
+        if (body.length + chunk.length > (list ? 256 * 1024 : 128)) throw new Error('Invalid result');
         body += chunk;
       }
-      const { closed } = JSON.parse(body);
-      if (!Number.isInteger(closed) || closed < 0 || closed > finished.length) throw new Error('Unverified close');
+      const reply = JSON.parse(body);
+      let summary;
+      if (list) {
+        summary = inventoryResult(profile, reply);
+      } else {
+        const { closed } = reply;
+        const requested = command.finished.length;
+        if (!Number.isInteger(closed) || closed < 0 || closed > requested) throw new Error('Unverified close');
+        summary = { closed, skipped: requested - closed };
+      }
       res.writeHead(204).end();
-      result.resolve({ closed, skipped: finished.length - closed });
+      result.resolve(summary);
     } catch (error) {
       res.writeHead(400).end();
       result.reject(error);
@@ -156,13 +182,18 @@ async function cleanGroups(extensionId, profile, session, finished) {
 
 const useExtension = process.argv[2] === '--extension-id';
 const [client, profile, session, ...finished] = process.argv.slice(useExtension ? 3 : 2);
+const list = useExtension && session === '--list';
 try {
-  const emptyOnly = !useExtension && finished.length === 1 && finished[0] === '--empty-bootstrap';
-  if (!/^(Default|Profile [1-9]\d*)$/.test(profile) || !session?.trim() || session.startsWith('-') ||
-      (!emptyOnly && !validTask(session, finished))) throw new Error('Invalid cleanup request');
-  const run = useExtension ? cleanGroups : resume;
-  console.log(JSON.stringify(await run(client, profile, session, finished)));
+  const emptyOnly = !useExtension && finished.length === 1 && finished[0] === '--empty-bootstrap' &&
+    session?.trim() && !session.startsWith('-');
+  if (!/^(Default|Profile [1-9]\d*)$/.test(profile) ||
+      !(emptyOnly || (list && !finished.length) || validTask(session, finished))) throw new Error('Invalid cleanup request');
+  const result = useExtension
+    ? await runCompanion(client, profile, list ? { action: 'list' } : { session, finished })
+    : await resume(client, profile, session, finished);
+  console.log(JSON.stringify(result));
 } catch {
-  console.error('Cleanup unverified. Check the authorized browser setup and task IDs. Do not replay.');
+  console.error(list ? 'Inventory unavailable. Check the authorized Chrome profile and companion.' :
+    'Cleanup unverified. Check the authorized browser setup and task IDs. Do not replay.');
   process.exitCode = 1;
 }

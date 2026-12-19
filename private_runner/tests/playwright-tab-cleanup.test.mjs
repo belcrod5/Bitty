@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
-import { closeById, documentIdentity } from '../../skills/playwright-browser/extension/tabs.mjs';
+import { runTask, documentIdentity } from '../../skills/playwright-browser/extension/tabs.mjs';
 
 const launcher = fileURLToPath(new URL('../../skills/playwright-browser/scripts/start-session.mjs', import.meta.url));
 const helper = fileURLToPath(new URL('../../skills/playwright-browser/scripts/close-finished-tabs.mjs', import.meta.url));
@@ -155,7 +155,7 @@ test('remove isolated MCP console logs even when the server exits before initial
 });
 
 function chromeFixture(t, rows) {
-  const groups = [1, 2].map(id => ({ id, title: 'Task One', color: 'grey', windowId: 4 }));
+  const groups = [1, 2].map(id => ({ id, title: 'Task One', color: 'grey', windowId: 4, collapsed: id === 1 }));
   const tabs = rows.map((row, i) => ({
     id: i + 101, groupId: 1, windowId: 4, status: 'complete', url: 'https://test.invalid/', receipt: finished, ...row,
   }));
@@ -168,8 +168,12 @@ function chromeFixture(t, rows) {
     },
     tabs: {
       getCurrent: async () => ({ windowId: 8 }),
-      query: async ({ groupId, windowId }) => windowId === 8 ? [{ id: 1 }] :
-        tabs.filter(tab => tab.groupId === groupId).map(tab => ({ ...tab })),
+      query: async ({ groupId, windowId, windowType }) => {
+        const command = { id: 1, windowId: 8, groupId: -1 };
+        if (windowId === 8) return [command];
+        if (windowType === 'normal') return [command, ...tabs];
+        return tabs.filter(tab => tab.groupId === groupId).map(tab => ({ ...tab }));
+      },
       get: async id => tabs.find(tab => tab.id === id),
       remove: async id => {
         const index = tabs.findIndex(tab => tab.id === id);
@@ -200,11 +204,40 @@ function chromeFixture(t, rows) {
   return { groups, removed, inspected, task };
 }
 
+test('list counts normal tabs by group ID without inspecting or closing any document', async t => {
+  const { task, groups, removed, inspected } = chromeFixture(t, [
+    {}, {discarded: true}, {groupId: 2}, {groupId: -1, windowId: 5}, {incognito: true, windowId: 7},
+  ]);
+  groups.push({ id: 3, title: 'Saved only', windowId: 5 });
+  const list = { action: 'list', expires: task.expires };
+  assert.deepEqual(await runTask(list), {
+    windows: 2, total: 4, ungrouped: 1, groups: [
+      { windowId: 4, id: 1, collapsed: true, count: 2 },
+      { windowId: 4, id: 2, collapsed: false, count: 1 },
+    ],
+  });
+  groups[1].windowId = 6;
+  await assert.rejects(runTask(list), /changed/);
+  for (const invalid of [{...task, action: 'list'}, {...task, action: 'unexpected'}, {...list, expires: 1}]) {
+    await assert.rejects(runTask(invalid), /Invalid cleanup request/);
+  }
+  assert.deepEqual(inspected, []);
+  assert.deepEqual(removed, []);
+});
+
+test('an empty profile excludes the command window and never returns a false zero on a failed query', async t => {
+  const { task } = chromeFixture(t, []);
+  const list = { action: 'list', expires: task.expires };
+  assert.deepEqual(await runTask(list), { windows: 0, total: 0, ungrouped: 0, groups: [] });
+  chrome.tabGroups.query = async () => { throw new Error('unavailable'); };
+  await assert.rejects(runTask(list), /unavailable/);
+});
+
 test('same-named groups close only recorded tabs and revalidate remaining members after each close', async t => {
   const second = id + '@' + (origin + 1);
   const { task, removed } = chromeFixture(t, [{ receipt: 'other' }, {groupId: 2}, {groupId: 2, receipt: second}]);
   task.finished.push(second);
-  assert.equal(await closeById(task), 2);
+  assert.deepEqual(await runTask(task), { closed: 2 });
   assert.deepEqual(removed, [102, 103]);
 });
 
@@ -215,7 +248,7 @@ test('skip protected tabs, shared groups, duplicates and groups not exactly matc
   ]);
   for (const group of [{shared: true}, {title: 'Task One*'}, {color: 'blue'}]) {
     groups[1] = { ...groups[0], id: 2, ...group };
-    assert.equal(await closeById(task), 0);
+    assert.deepEqual(await runTask(task), { closed: 0 });
   }
   assert.deepEqual(inspected, [101, 102, 101, 102, 101, 102]);
   assert.deepEqual(removed, []);
@@ -226,7 +259,7 @@ test('skip changes to document, edits, active tab, group, or membership on final
     {onCheck: (_, groups) => { groups[0].color = 'blue'; }},
     {onCheck: (_, groups, tabs) => tabs.push({groupId: 1, id: 999})}]) {
     const { task, removed } = chromeFixture(t, [row]);
-    assert.equal(await closeById(task), 0);
+    assert.deepEqual(await runTask(task), { closed: 0 });
     assert.deepEqual(removed, []);
   }
 });
@@ -235,14 +268,15 @@ test('reject malformed or expired extension tasks before touching Chrome', async
   const task = { session: 'Task One', finished: [finished], expires: Date.now() + 15000 };
   for (const invalid of [{finished: [null]}, {finished}, {finished: ['--empty-bootstrap']}, {session: ''},
     {expires: 1}, {expires: Date.now() + 60000}]) {
-    await assert.rejects(closeById({ ...task, ...invalid }), /Invalid cleanup request/);
+    await assert.rejects(runTask({ ...task, ...invalid }), /Invalid cleanup request/);
   }
 });
 
 test('do not clean if the command displaced another active tab in the same window', async t => {
   const { task, inspected } = chromeFixture(t, [{}]);
   chrome.tabs.query = async () => [{ id: 1 }, { id: 2 }];
-  await assert.rejects(closeById(task), /dedicated cleanup window/);
+  await assert.rejects(runTask(task), /dedicated cleanup window/);
+  await assert.rejects(runTask({ action: 'list', expires: task.expires }), /dedicated cleanup window/);
   assert.deepEqual(inspected, []);
 });
 
@@ -279,23 +313,33 @@ test('companion CLI accepts one request from the intended extension and bounds t
         assert.equal((await post(task, {host: 'test.invalid'})).status, 403);
         assert.equal((await post('wrong/task')).status, 403);
         assert.equal((await post(nonce + '/result')).status, 403);
-        assert.deepEqual(JSON.parse((await post(task)).data).finished, ['${finished}']);
+        const { expires, ...command } = JSON.parse((await post(task)).data);
+        assert.ok(expires > Date.now());
+        assert.deepEqual(command, process.env.LIST ? {action: 'list'} : {session: 'Task One', finished: ['${finished}']});
         assert.equal((await post(task)).status, 403);
-        const body = JSON.stringify({closed: 1}) + ' '.repeat(Number(process.env.PADDING));
-        const reply = await post(nonce + '/result', {}, body);
-        assert.equal(reply.status, process.env.PADDING === '0' ? 204 : 400);
-        console.log('verified');
+        const reply = await post(nonce + '/result', {}, process.env.REPLY);
+        console.error(reply.status);
       });
       return Object.assign(new EventEmitter(), { unref() {} });
     };
     syncBuiltinESMExports();
   `);
-  for (const padding of ['0', '150']) {
-    const result = await promisify(execFile)(process.execPath,
-      ['--import', mock, helper, '--extension-id', 'a'.repeat(32), 'Default', 'Task One', finished],
-      { env: { HOME: home, PADDING: padding }, timeout: 5000 }).catch(error => error);
-    assert.match(result.stdout, /verified/);
-    if (padding === '0') assert.match(result.stdout, /"closed":1,"skipped":0/);
-    else assert.equal(result.code, 1);
+  const run = (args, reply) => promisify(execFile)(process.execPath,
+    ['--import', mock, helper, '--extension-id', 'a'.repeat(32), 'Default', ...args],
+    { env: { HOME: home, REPLY: JSON.stringify(reply), LIST: args[0] === '--list' ? '1' : '' }, timeout: 5000 });
+  const close = ['Task One', finished];
+  const list = ['--list'];
+  assert.deepEqual(JSON.parse((await run(close, {closed: 1})).stdout), {closed: 1, skipped: 0});
+  await assert.rejects(run(close, {closed: 1, padding: ' '.repeat(150)}), {code: 1, stdout: '', stderr: /400/});
+  const group = {windowId: 1, id: 3, count: 2, collapsed: false};
+  const counts = {windows: 1, total: 2, ungrouped: 0, groups: [group]};
+  const result = await run(list, {...counts, url: 'private', groups: [{...group, title: 'private'}]});
+  assert.deepEqual(JSON.parse(result.stdout), {profile: 'Default', ...counts});
+  for (const invalid of [{closed: 1}, {...counts, total: 3}, {...counts, windows: 0},
+    {...counts, total: 4, groups: [group, group]}, {...counts, groups: [{...group, collapsed: 'private'}]}]) {
+    await assert.rejects(run(list, invalid), {code: 1, stdout: '', stderr: /400/});
+  }
+  for (const args of [['--list', finished], ['Task One', '--list'], ['--unknown', finished]]) {
+    await assert.rejects(run(args, counts), {code: 1, stdout: '', stderr: /^(Inventory unavailable|Cleanup unverified)/});
   }
 });
