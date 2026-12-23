@@ -1,3 +1,5 @@
+import { listAlarms, prepareAlarm } from "../alarms/alarmService";
+import { AlarmError } from "../alarms/alarmModel";
 import * as Crypto from "expo-crypto";
 import { AppState } from "react-native";
 import {
@@ -34,13 +36,17 @@ export type CalendarToolCall = {
   threadId: string;
   turnId: string;
   namespace: string | null;
-  tool: CalendarToolName;
+  tool: CalendarToolName | "alarm_list" | "alarm_change";
   arguments: unknown;
 };
 
 export type CalendarWriteConfirmation = {
   operation: CalendarWriteToolName;
   view: CalendarWriteConfirmationView;
+  signal: AbortSignal;
+} | {
+  operation: "alarm_change";
+  view: { title: string };
   signal: AbortSignal;
 };
 
@@ -63,8 +69,8 @@ export type CalendarToolHandlerOptions = {
   confirmWrite: (request: CalendarWriteConfirmation) => Promise<boolean>;
 };
 
-function isTool(value: unknown): value is CalendarToolName {
-  return CALENDAR_TOOL_NAMES.some((name) => name === value);
+function isTool(value: unknown): value is CalendarToolCall["tool"] {
+  return value === "alarm_list" || value === "alarm_change" || CALENDAR_TOOL_NAMES.some((name) => name === value);
 }
 
 function canonical(value: unknown): string | null {
@@ -146,6 +152,40 @@ async function executeWrite(tool: CalendarWriteToolName, argumentsValue: unknown
   return deleteEvent(argumentsValue);
 }
 
+function alarmFailure(failure: unknown) {
+  const message = failure instanceof AlarmError ? failure.message : "アラームの操作に失敗しました。端末で設定を確認してください。";
+  return { ok: false as const, error: { code: "alarm_failed" as const, message, retryable: false } };
+}
+
+async function prepareWrite(call: CalendarToolCall, signal: AbortSignal, foreground: () => boolean) {
+  if (call.tool === "alarm_change") {
+    try {
+      const plan = prepareAlarm(await listAlarms(), call.arguments);
+      return {
+        ok: true as const,
+        request: { operation: call.tool, view: { title: plan.summary }, signal } as const,
+        execute: async () => {
+          try {
+            const data = await plan.execute(() => !signal.aborted && foreground());
+            return { ok: true as const, data };
+          } catch (failure) { return alarmFailure(failure); }
+        },
+      };
+    } catch (failure) { return alarmFailure(failure); }
+  }
+  const operation = call.tool as CalendarWriteToolName;
+  const prepared = await prepareCalendarWrite(operation, call.arguments);
+  if (!prepared.ok) return prepared;
+  return {
+    ok: true as const,
+    request: { operation, view: prepared.data, signal },
+    execute: async () => {
+      const permission = await getCalendarPermission();
+      return permission.ok ? executeWrite(operation, call.arguments) : permission;
+    },
+  };
+}
+
 export function createCalendarToolHandler(options: CalendarToolHandlerOptions) {
   const inFlight = new Map<string, AbortController>();
   const foreground = () => options.isForeground?.() ?? AppState.currentState === "active";
@@ -157,38 +197,49 @@ export function createCalendarToolHandler(options: CalendarToolHandlerOptions) {
     for (const controller of inFlight.values()) controller.abort();
   };
 
-  const handle = async (call: CalendarToolCall): Promise<CalendarToolResult<unknown>> => {
-    if (call.namespace !== CALENDAR_DYNAMIC_TOOLS_NAMESPACE) return calendarError("invalid_arguments");
-    const input = call.arguments as Record<string, unknown> | null;
-    const ids = [input?.calendarId, input?.eventId, ...(Array.isArray(input?.calendarIds) ? input.calendarIds : [])];
-    if (ids.some((id) => typeof id === "string" && id.startsWith("icloud:"))) return calendarError("calendar_not_found");
+  const handle = async (call: CalendarToolCall, signal?: AbortSignal): Promise<CalendarToolResult<unknown>> => {
+    const isAlarm = call.tool === "alarm_change" || call.tool === "alarm_list";
+    if (call.namespace !== (isAlarm ? "alarms" : CALENDAR_DYNAMIC_TOOLS_NAMESPACE)) return calendarError("invalid_arguments");
+    if (isAlarm) {
+      if (!foreground()) return calendarError("foreground_required");
+      if (call.tool === "alarm_list") {
+        try { return { ok: true, data: await listAlarms() }; }
+        catch (failure) { return alarmFailure(failure); }
+      }
+    } else {
+      const input = call.arguments as Record<string, unknown> | null;
+      const ids = [input?.calendarId, input?.eventId, ...(Array.isArray(input?.calendarIds) ? input.calendarIds : [])];
+      if (ids.some((id) => typeof id === "string" && id.startsWith("icloud:"))) return calendarError("calendar_not_found");
+      let permission = await getCalendarPermission();
+      if (!permission.ok) {
+        if (!foreground()) return calendarError("foreground_required");
+        permission = await requestCalendarPermission();
+      }
+      if (!permission.ok) return permission;
+      if (CALENDAR_READ_TOOL_NAMES.some((name) => name === call.tool)) return executeRead(call.tool as CalendarReadToolName, call.arguments);
+    }
+    if (!foreground()) return calendarError("foreground_required");
     const serialized = canonical(call.arguments);
     if (serialized === null) return calendarError("invalid_arguments");
     const requestId = await hash(lengthPrefix([call.threadId, call.turnId, call.callId, call.tool]));
     const requestHash = await hash(serialized);
-    const isWrite = !CALENDAR_READ_TOOL_NAMES.some((name) => name === call.tool);
-    let permission = await getCalendarPermission();
-    if (!permission.ok) {
-      if (!foreground()) return calendarError("foreground_required");
-      permission = await requestCalendarPermission();
-    }
-    if (!permission.ok) return permission;
-    if (!isWrite) return executeRead(call.tool as CalendarReadToolName, call.arguments);
-    if (!foreground()) return calendarError("foreground_required");
     const received = await receiveCalendarWrite(requestId, requestHash);
     if (received.kind === "conflict") return calendarError("request_conflict");
     if (received.kind === "terminal") return received.result;
     if (received.kind === "pending") return calendarError("request_cancelled");
     const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal?.addEventListener("abort", abort);
+    if (signal?.aborted) abort();
     inFlight.set(requestId, controller);
     const timeout = setTimeout(() => controller.abort(), 120_000);
     try {
-      const prepared = await prepareCalendarWrite(call.tool as CalendarWriteToolName, call.arguments);
+      const prepared = await prepareWrite(call, controller.signal, foreground);
       if (!prepared.ok) {
         await updateCalendarWrite(requestId, "failed", prepared);
         return prepared;
       }
-      const accepted = await options.confirmWrite({ operation: call.tool as CalendarWriteToolName, view: prepared.data, signal: controller.signal });
+      const accepted = await options.confirmWrite(prepared.request);
       if (!accepted || controller.signal.aborted) {
         const result = calendarError("request_cancelled");
         await updateCalendarWrite(requestId, "failed", result);
@@ -205,12 +256,7 @@ export function createCalendarToolHandler(options: CalendarToolHandlerOptions) {
         await updateCalendarWrite(requestId, "failed", result);
         return result;
       }
-      const livePermission = await getCalendarPermission();
-      if (!livePermission.ok) {
-        await updateCalendarWrite(requestId, "failed", livePermission);
-        return livePermission;
-      }
-      const result = await executeWrite(call.tool as CalendarWriteToolName, call.arguments);
+      const result = await prepared.execute();
       if (controller.signal.aborted) {
         const unknown = calendarError("result_unknown");
         await updateCalendarWrite(requestId, "result_unknown", unknown);
@@ -220,6 +266,7 @@ export function createCalendarToolHandler(options: CalendarToolHandlerOptions) {
       return result;
     } finally {
       clearTimeout(timeout);
+      signal?.removeEventListener("abort", abort);
       inFlight.delete(requestId);
     }
   };

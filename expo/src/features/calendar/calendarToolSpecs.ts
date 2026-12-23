@@ -1,4 +1,6 @@
-export const CALENDAR_DYNAMIC_TOOLS_CONTRACT = "calendar-dynamic-tools-v2";
+import alarmTools from "../alarms/alarmTools.json";
+
+export const CALENDAR_DYNAMIC_TOOLS_CONTRACT = "device-dynamic-tools-v3";
 export const CALENDAR_DYNAMIC_TOOLS_NAMESPACE = "calendar";
 
 export const CALENDAR_READ_TOOL_NAMES = [
@@ -38,6 +40,7 @@ export const CALENDAR_ERROR_CODES = [
   "request_cancelled",
   "result_unknown",
   "calendar_api_failed",
+  "alarm_failed",
   "codex_dynamic_tools_incompatible",
 ] as const;
 
@@ -153,7 +156,7 @@ export function calendarDynamicTools(mode: "conversation" | "schedule" = "conver
     name: CALENDAR_DYNAMIC_TOOLS_NAMESPACE,
     description: mode === "schedule" ? "カレンダーの予定を読み取る" : "カレンダーの予定を取得・作成・更新・削除する。変更前にユーザーへ確認する。iCloud未接続時の変更は端末でも確認する",
     tools: mode === "schedule" ? tools.slice(0, 3) : tools,
-  }];
+  }, ...(mode === "conversation" ? [alarmTools] : [])];
 }
 
 const ERROR_MESSAGES: Record<CalendarErrorCode, string> = {
@@ -167,14 +170,15 @@ const ERROR_MESSAGES: Record<CalendarErrorCode, string> = {
   recurring_event_write_unsupported: "繰り返し予定はこの画面から変更・削除できません。カレンダーアプリで編集してください。",
   invalid_arguments: "入力内容が正しくありません。",
   invalid_date_range: "日時の範囲が正しくありません。",
-  foreground_required: "予定の変更はアプリを開いているときだけ実行できます。",
+  foreground_required: "この操作にはアプリを開く必要があります。",
   user_denied: "予定の変更は承認されませんでした。",
-  device_unavailable: "カレンダー端末に接続できません。",
+  device_unavailable: "端末に接続できません。",
   calendar_device_ambiguous: "カレンダー端末を特定できません。",
   request_expired: "カレンダー要求の有効期限が切れました。",
   request_conflict: "同じ要求に異なる内容が届いたため実行しませんでした。",
-  request_cancelled: "カレンダー要求はキャンセルされました。",
-  result_unknown: "予定の変更結果を確認できません。自動再試行は行いません。",
+  request_cancelled: "端末への要求はキャンセルされました。",
+  result_unknown: "変更結果を確認できません。自動再試行は行いません。",
+  alarm_failed: "アラームの操作に失敗しました。端末で設定を確認してください。",
   calendar_api_failed: "カレンダーの操作に失敗しました。",
   codex_dynamic_tools_incompatible: "Dynamic Tools互換性エラーです。phaseを確認し、Bittyのcalendar tool adapterを現行schemaへ更新してください。",
 };

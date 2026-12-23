@@ -108,3 +108,19 @@ for (const reason of ["timeout", "interrupt"]) {
     assert.deepEqual(f.devices, []);
   });
 }
+
+test("alarm changes bypass cloud calendars and are bound to the foreground turn owner", async (t) => {
+  const dispatch = createCalendarToolDispatcher({ cloudService: { status: () => assert.fail("unexpected iCloud access") } });
+  const f = fixture(t, dispatch);
+  const request = tool("alarm_change");
+  request.params.namespace = "alarms";
+  request.params.arguments = { action: "create", time: "07:00" };
+  assert.equal(f.send(request), true);
+  await flush();
+  assert.equal(f.devices.length, 1);
+  assert.equal(f.devices[0][1], f.owner.ws);
+  assert.deepEqual(JSON.parse(f.devices[0][2]), request);
+  f.service.terminateOwnerRequests(f.relay, f.owner.ws);
+  assert.equal(JSON.parse(f.sent[0].result.contentItems[0].text).error.code, "result_unknown");
+  assert.equal(JSON.parse((await f.service.runnerInitiatedResponse(request)).contentItems[0].text).error.code, "foreground_required");
+});

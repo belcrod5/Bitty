@@ -76,6 +76,8 @@
         "CFBundleLocalizations": [
           "ja"
         ],
+        "NSAlarmKitUsageDescription": "設定した時刻と曜日にアラームを鳴らし、スヌーズを使うために許可が必要です。",
+        "NSSupportsLiveActivities": true,
         "NSAlwaysAllowMicrophoneModeControl": true,
         "NSAppTransportSecurity": {
           "NSAllowsArbitraryLoads": true,

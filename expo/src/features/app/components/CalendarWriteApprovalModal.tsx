@@ -29,18 +29,23 @@ export function CalendarWriteApprovalModal(props: {
 }) {
   const { themeId } = useVisualTheme();
   const styles = stylesByTheme[themeId];
-  const value = props.request?.view;
+  const value = props.request?.operation === "alarm_change" ? null : props.request?.view;
   return (
     <AppModal visible={!!props.request} transparent animationType="fade" onRequestClose={() => props.onDecide(false)}>
       <View style={styles.backdrop}>
         <View style={styles.card}>
-          <Text style={styles.title}>カレンダーの変更を確認</Text>
-          <Text style={styles.body}>{String(props.request?.operation || "")}</Text>
-          <Text style={styles.body}>予定: {value?.title || "予定"}</Text>
-          {value?.start ? <Text style={styles.body}>開始: {formatCalendarDate(value.start, value.allDay, value.timeZone)}</Text> : null}
-          {value?.end ? <Text style={styles.body}>終了: {formatCalendarDate(value.end, value.allDay, value.timeZone)}</Text> : null}
-          {value?.location ? <Text style={styles.body}>場所: {value.location}</Text> : null}
-          {value?.notes ? <Text style={styles.body}>メモ: {value.notes}</Text> : null}
+          {props.request?.operation === "alarm_change" ? <>
+            <Text style={styles.title}>アラームの操作を確認</Text>
+            <Text style={styles.body}>{props.request.view.title}</Text>
+          </> : <>
+            <Text style={styles.title}>カレンダーの変更を確認</Text>
+            <Text style={styles.body}>{String(props.request?.operation || "")}</Text>
+            <Text style={styles.body}>予定: {value?.title || "予定"}</Text>
+            {value?.start ? <Text style={styles.body}>開始: {formatCalendarDate(value.start, value.allDay, value.timeZone)}</Text> : null}
+            {value?.end ? <Text style={styles.body}>終了: {formatCalendarDate(value.end, value.allDay, value.timeZone)}</Text> : null}
+            {value?.location ? <Text style={styles.body}>場所: {value.location}</Text> : null}
+            {value?.notes ? <Text style={styles.body}>メモ: {value.notes}</Text> : null}
+          </>}
           <View style={styles.actions}>
             <TouchableOpacity onPress={() => props.onDecide(false)}><Text style={styles.action}>キャンセル</Text></TouchableOpacity>
             <TouchableOpacity onPress={() => props.onDecide(true)}><Text style={styles.action}>実行</Text></TouchableOpacity>

@@ -6,11 +6,11 @@ import { promisify } from "node:util";
 import { APP_CONTROL_UNAVAILABLE_INSTRUCTION, codexTurnEventMatches, extractCodexAgentMessageText, listCodexModelsFromAppServer } from "./codex-turn-execution.mjs";
 import { openVoiceMemoryStore } from "./voice-memory-store.mjs";
 import { voiceSubagentTools } from "./voice-subagents.mjs";
-import { calendarConversationDynamicTools, CALENDAR_DYNAMIC_TOOLS_CONTRACT, CALENDAR_READ_TOOL_NAMES } from "./calendar-tool-service.mjs";
+import { isAlarmTool, calendarConversationDynamicTools, CALENDAR_DYNAMIC_TOOLS_CONTRACT, CALENDAR_READ_TOOL_NAMES } from "./calendar-tool-service.mjs";
 
 const CALENDAR_TOOLS = calendarConversationDynamicTools().map((namespace) => ({
   ...namespace,
-  description: "iCloudカレンダーの予定を取得・作成・更新・削除する。変更前にユーザーへ確認する。iCloud未接続時はiPhoneカレンダーの読み取りのみ対応する",
+  description: namespace.name === "alarms" ? namespace.description : "iCloudカレンダーの予定を取得・作成・更新・削除する。変更前にユーザーへ確認する。iCloud未接続時はiPhoneカレンダーの読み取りのみ対応する",
   tools: namespace.tools.map((tool) => ({ ...tool, deferLoading: false })),
 }));
 
@@ -2010,7 +2010,7 @@ export function createVoiceContextService({ rootDir, createClient, createLegacyC
             });
           } finally { requestControllers.delete(request.id); }
         }
-        if (method === "item/tool/call" && request.params?.namespace === "calendar") {
+        if (method === "item/tool/call" && (request.params?.namespace === "calendar" || isAlarmTool(request.params))) {
           const startedAtMs = Date.now();
           const controller = new AbortController();
           requestControllers.set(request.id, { controller, threadId: request.params?.threadId });
@@ -2018,7 +2018,7 @@ export function createVoiceContextService({ rootDir, createClient, createLegacyC
             await identityReady;
             if (!identity || signal?.aborted || controller.signal.aborted
               || !await ownsRequest(request.params) || signal?.aborted || terminal || controller.signal.aborted) return undefined;
-            if (!onCalendarToolCall || !CALENDAR_TOOLS.some(({ tools }) => tools.some(({ name }) => name === request.params.tool))) {
+            if (!onCalendarToolCall || !CALENDAR_TOOLS.some(({ name, tools }) => name === request.params.namespace && tools.some(({ name }) => name === request.params.tool))) {
               return { success: false, contentItems: [{ type: "inputText", text: "Calendar tool unavailable" }] };
             }
             return await onCalendarToolCall({ ...request, startedAtMs }, controller.signal);
@@ -2349,10 +2349,10 @@ export function createVoiceContextService({ rootDir, createClient, createLegacyC
         const handled = await handleCalendarTool(request, requestSignal);
         if (handled != null) return handled;
         const read = CALENDAR_READ_TOOL_NAMES.includes(request.params.tool);
-        if (read && fallback) return fallback(request, requestSignal);
+        if ((read || isAlarmTool(request.params)) && fallback) return fallback(request, requestSignal);
         return { success: true, contentItems: [{ type: "inputText", text: JSON.stringify({ ok: false,
           error: { code: read ? "device_unavailable" : "foreground_required",
-            message: read ? "カレンダー端末に接続できません。" : "予定の変更はアプリを開いているときだけ実行できます。", retryable: false } }) }] };
+            message: read ? "端末に接続できません。" : "この操作にはアプリを開く必要があります。", retryable: false } }) }] };
       } };
     }
     let stage = "preflight";

@@ -107,3 +107,21 @@ test.each(["resolved", "disconnect", "unmount"])("%s suppresses late calendar re
   expect(request).not.toHaveBeenCalled();
   if (end !== "unmount") await view.unmount();
 });
+
+test("voice alarm changes use the shared approval flow and abort on resolution", async () => {
+  let finish!: (value: typeof data) => void;
+  handle.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const view = await renderHook(() => useVoiceCalendar(manager, handler));
+  const message = calendar("alarm_change");
+  (message.payload as { params: { namespace: string } }).params.namespace = "alarms";
+  await act(async () => handlers.get("voice.calendar.request")?.(message));
+  expect(handle).toHaveBeenCalledWith(expect.objectContaining({ tool: "alarm_change" }), expect.any(AbortSignal));
+  const signal = (handle.mock.calls[0] as unknown as [unknown, AbortSignal])[1];
+  await act(async () => handlers.get("voice.calendar.resolved")?.({
+    channel: "agent", op: "voice.calendar.resolved", operationId: "voice-operation", payload: { requestId: "calendar-request" },
+  }));
+  expect(signal.aborted).toBe(true);
+  await act(async () => finish(data));
+  expect(request).not.toHaveBeenCalled();
+  await view.unmount();
+});

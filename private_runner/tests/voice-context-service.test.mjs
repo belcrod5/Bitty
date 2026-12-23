@@ -5357,3 +5357,20 @@ test("native calendar write resolution aborts the cloud request and preserves an
   assert.equal(result.error.code, "result_unknown");
   assert.equal(result.error.retryable, false);
 });
+
+test("voice alarms reach the requesting device even when iCloud is enabled", async t => {
+  const handleCalendarTool = createCalendarToolDispatcher({ cloudService: { status: () => assert.fail("unexpected iCloud access") } });
+  const { service, conversation, codex } = await fixture(t, { handleCalendarTool,
+    nativeRequests: [{ method: "item/tool/call", namespace: "alarms", tool: "alarm_change", callId: "switch",
+      arguments: { action: "switch_group", id: "summer", fromGroupId: "school" }, threadId: "root", turnId: "root" }] });
+  const received = [];
+  const hooks = { onCalendarToolCall: async request => {
+    received.push(request.params);
+    return { success: true, contentItems: [] };
+  } };
+  const result = await complete(service, conversation, "夏休みに切り替え", randomUUID(), async () => "decline", hooks);
+  assert.equal(result.result.status, "completed");
+  assert.ok(codex.calls.some(({ method, params }) => method === "thread/start"
+    && params.dynamicTools?.some(tool => tool.name === "alarms" && tool.tools.every(item => !item.deferLoading))));
+  assert.deepEqual(received.map(call => call.tool), ["alarm_change"]);
+});
