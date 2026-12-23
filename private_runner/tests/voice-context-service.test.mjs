@@ -5358,19 +5358,33 @@ test("native calendar write resolution aborts the cloud request and preserves an
   assert.equal(result.error.retryable, false);
 });
 
-test("voice alarms reach the requesting device even when iCloud is enabled", async t => {
-  const handleCalendarTool = createCalendarToolDispatcher({ cloudService: { status: () => assert.fail("unexpected iCloud access") } });
-  const { service, conversation, codex } = await fixture(t, { handleCalendarTool,
-    nativeRequests: [{ method: "item/tool/call", namespace: "alarms", tool: "alarm_change", callId: "switch",
-      arguments: { action: "switch_group", id: "summer", fromGroupId: "school" }, threadId: "root", turnId: "root" }] });
-  const received = [];
-  const hooks = { onCalendarToolCall: async request => {
-    received.push(request.params);
-    return { success: true, contentItems: [] };
-  } };
-  const result = await complete(service, conversation, "夏休みに切り替え", randomUUID(), async () => "decline", hooks);
-  assert.equal(result.result.status, "completed");
-  assert.ok(codex.calls.some(({ method, params }) => method === "thread/start"
-    && params.dynamicTools?.some(tool => tool.name === "alarms" && tool.tools.every(item => !item.deferLoading))));
-  assert.deepEqual(received.map(call => call.tool), ["alarm_change"]);
-});
+for (const origin of ["device", "consultation", "scheduled"]) {
+  test(`voice alarm reads and writes require a requesting device (${origin})`, async t => {
+    const tools = ["alarm_list", "alarm_change"];
+    const nativeRequests = tools.map(tool => ({
+      method: "item/tool/call", namespace: "alarms", tool, callId: tool, threadId: "root", turnId: "root",
+      arguments: tool === "alarm_list" ? {} : { action: "switch_group", id: "summer", fromGroupId: "school" },
+    }));
+    const { service, conversation, codex } = await fixture(t, {
+      nativeRequests, handleCalendarTool: () => assert.fail("unexpected calendar access"),
+    });
+    const received = [];
+    const hooks = {
+      onCalendarToolCall: () => assert.fail("alarms must never use the shared calendar fallback"),
+      ...(origin === "scheduled" ? { source: "scheduled" } : {}),
+      ...(origin === "consultation" ? {} : { onAlarmToolCall: async request => {
+        received.push(request.params.tool);
+        return { success: true, contentItems: [] };
+      } }),
+    };
+    const result = await complete(service, conversation, "夏休みに切り替え", randomUUID(), async () => "decline", hooks);
+    assert.equal(result.result.status, "completed");
+    if (origin === "device") {
+      const start = codex.calls.find(({ method, params }) => method === "thread/start" && params.dynamicTools);
+      assert.ok(start.params.dynamicTools.some(tool => tool.name === "alarms" && tool.tools.every(item => !item.deferLoading)));
+    }
+    assert.deepEqual(received, origin === "device" ? tools : []);
+    const calls = codex.calls.filter(({ method }) => method === "native/result");
+    assert.deepEqual(calls.map(call => call.result.success), tools.map(() => origin === "device"));
+  });
+}

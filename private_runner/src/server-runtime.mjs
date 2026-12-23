@@ -7307,6 +7307,9 @@ runnerWsServer.on("connection", (ws, req) => {
     };
     const voiceMessage = { ...message, payload: { ...voicePayload, orchestratorId: voicePayload.orchestratorId || "main" } };
     let voiceSpeech = null;
+    const requestDeviceTool = (request, signal) => voiceRequests.request(operationId, {
+      ...request, threadId: request.params.threadId, turnId: request.params.turnId,
+    }, voicePayload.orchestratorId || "main", "", signal);
     const hooks = {
       acceptAppControl: () => appControlService.acceptTurn(ws, appControlOrigin, {
         target: { kind: "orchestrator", orchestratorId: voicePayload.orchestratorId || "main" },
@@ -7314,9 +7317,8 @@ runnerWsServer.on("connection", (ws, req) => {
       }),
       onUserInput: (request, signal) => voiceRequests.request(operationId, request,
         voicePayload.orchestratorId || "main", "", signal),
-      onCalendarToolCall: (request, signal) => voiceRequests.request(operationId, {
-        ...request, threadId: request.params.threadId, turnId: request.params.turnId,
-      }, voicePayload.orchestratorId || "main", "", signal),
+      onCalendarToolCall: requestDeviceTool,
+      onAlarmToolCall: requestDeviceTool,
       onAccepted: (orchestratorTts) => {
         if (voiceTts !== undefined) voiceSpeech = createVoiceTurnSpeech(operationId, voiceTts, orchestratorTts, publicBaseUrl);
       },
