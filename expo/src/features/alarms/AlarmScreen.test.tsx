@@ -12,6 +12,9 @@ jest.mock("./alarmService", () => ({
   observeAlarms: jest.fn(), syncAlarms: jest.fn(),
 }));
 
+const mockOpenSettingsScreen = jest.fn();
+jest.mock("../app/contexts/AppShellContext", () => ({ useAppShell: () => ({ openSettingsScreen: mockOpenSettingsScreen }) }));
+
 const auth = { runnerUrl: "https://runner", runnerToken: "test" };
 jest.mock("../app/contexts/AppSettingsContext", () => ({ useAppSettings: () => auth }));
 
@@ -31,7 +34,7 @@ beforeEach(() => {
 });
 
 test("group toggle keeps the individual switch on and sends one group change", async () => {
-  const view = await render(<AlarmScreen onBack={jest.fn()} />);
+  const view = await render(<AlarmScreen />);
   const group = await view.findByLabelText("登校日を一括切替");
   expect(group.props.value).toBe(false);
   expect(view.getByLabelText("07:00起床").props.value).toBe(true);
@@ -41,7 +44,7 @@ test("group toggle keeps the individual switch on and sends one group change", a
 });
 
 test("adding from a group keeps that group and sends the selected repeat days", async () => {
-  const view = await render(<AlarmScreen onBack={jest.fn()} />);
+  const view = await render(<AlarmScreen />);
   await fireEvent.press(await view.findByText("＋ このグループに追加"));
   await fireEvent.changeText(view.getByLabelText("ラベル"), "着替え");
   await fireEvent.press(view.getByLabelText("金曜日"));
@@ -51,4 +54,10 @@ test("adding from a group keeps that group and sends the selected repeat days", 
   expect(syncAlarms).toHaveBeenCalledWith(auth, { baseRevision: "v1",
     action: "create", ...defaults, groupId: "school", label: "着替え", weekdays: [1, 5],
   });
+});
+
+test("returns to Settings from the alarm list", async () => {
+  const view = await render(<AlarmScreen />);
+  await fireEvent.press(view.getByText("‹ 設定"));
+  expect(mockOpenSettingsScreen).toHaveBeenCalledTimes(1);
 });

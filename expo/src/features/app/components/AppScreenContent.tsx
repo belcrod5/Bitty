@@ -1,5 +1,6 @@
 import type { ComponentProps } from "react";
 import { SafeAreaView, View } from "react-native";
+import { AlarmScreen } from "../../alarms/AlarmScreen";
 import { CloudflareTunnelMonitorScreen } from "../screens/CloudflareTunnelMonitorScreen";
 import { ComputerScreen } from "../screens/ComputerScreen";
 import { SettingsScreen } from "../screens/SettingsScreen";
@@ -32,6 +33,8 @@ export function AppScreenContent({
     <ScreenContainer style={{ flex: 1 }}>
       {activeScreen === "settings" ? (
         <SettingsScreen />
+      ) : activeScreen === "alarms" ? (
+        <AlarmScreen />
       ) : activeScreen === "computer" ? (
         <ComputerScreen />
       ) : activeScreen === "cloudflare_tunnel_monitor" ? (

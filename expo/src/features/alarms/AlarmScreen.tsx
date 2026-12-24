@@ -3,6 +3,7 @@ import { Alert, Linking, ScrollView, Switch, Text, TextInput, TouchableOpacity, 
 import DateTimePicker from "../app/components/DateTimePicker";
 import { SettingsSelect } from "../app/components/SettingsSelect";
 import { KeyboardAvoidingView } from "../app/keyboardController";
+import { useAppShell } from "../app/contexts/AppShellContext";
 import { useAppSettings } from "../app/contexts/AppSettingsContext";
 import { useAppStyles } from "../app/styles";
 import { useVisualTheme } from "../app/theme/VisualThemeContext";
@@ -11,7 +12,8 @@ import { observeAlarms, syncAlarms } from "./alarmService";
 
 type Draft = { snapshot: AlarmView; group: boolean; value: Alarm };
 
-export function AlarmScreen({ onBack }: { onBack: () => void }) {
+export function AlarmScreen() {
+  const { openSettingsScreen } = useAppShell();
   const { runnerUrl, runnerToken } = useAppSettings();
   const styles = useAppStyles();
   const { theme } = useVisualTheme();
@@ -168,7 +170,7 @@ export function AlarmScreen({ onBack }: { onBack: () => void }) {
 
   return <KeyboardAvoidingView style={styles.settingsScreen} behavior="padding" automaticOffset>
     <ScrollView key={draft ? "edit" : "list"} contentContainerStyle={styles.settingsContent} keyboardShouldPersistTaps="handled">
-      <TouchableOpacity accessibilityRole="button" style={styles.settingsBackButton} onPress={draft ? () => setDraft(undefined) : onBack}>
+      <TouchableOpacity accessibilityRole="button" style={styles.settingsBackButton} onPress={draft ? () => setDraft(undefined) : openSettingsScreen}>
         <Text style={styles.settingsBackButtonText}>{draft ? "‹ キャンセル" : "‹ 設定"}</Text>
       </TouchableOpacity>
       <Text style={styles.settingsTitle}>{draft?.group ? "グループ" : "アラーム"}{draft ? draft.value.id ? "を編集" : "を追加" : ""}</Text>

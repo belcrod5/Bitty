@@ -11,7 +11,6 @@ import { BUILD_STAMP } from "../buildStamp";
 import { useAppStyles } from "../styles";
 import { KeyboardAvoidingView } from "../keyboardController";
 import { SettingsSelect } from "../components/SettingsSelect";
-import { AlarmScreen } from "../../alarms/AlarmScreen";
 import { ICloudCalendarSettingsScreen } from "./ICloudCalendarSettingsScreen";
 import { RunnerLoginSettings } from "../components/RunnerLoginSettings";
 import { useVisualTheme } from "../theme/VisualThemeContext";
@@ -20,8 +19,7 @@ import { VISUAL_THEME_OPTIONS } from "../theme/visualThemes";
 export function SettingsScreen() {
   const styles = useAppStyles();
   const { themeId, selectTheme } = useVisualTheme();
-  const { openSkiaBoardScreen, openDrawer, openCloudflareTunnelMonitorScreen } = useAppShell();
-  const [alarmsOpen, setAlarmsOpen] = useState(false);
+  const { setActiveScreen, openSkiaBoardScreen, openDrawer, openCloudflareTunnelMonitorScreen } = useAppShell();
   const [iCloudOpen, setICloudOpen] = useState(false);
   const [buildStampCopied, setBuildStampCopied] = useState(false);
   const buildStampCopiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -37,7 +35,6 @@ export function SettingsScreen() {
     buildStampCopiedTimerRef.current = setTimeout(() => setBuildStampCopied(false), 2000);
   };
 
-  if (alarmsOpen) return <AlarmScreen onBack={() => setAlarmsOpen(false)} />;
   if (iCloudOpen) return <ICloudCalendarSettingsScreen onBack={() => setICloudOpen(false)} />;
 
   return (
@@ -65,7 +62,7 @@ export function SettingsScreen() {
         <Text style={styles.settingsTitle}>設定</Text>
       </View>
       {Platform.OS === "ios" && <View style={styles.settingsGroup}>
-        <TouchableOpacity style={styles.settingsRow} onPress={() => setAlarmsOpen(true)} accessibilityRole="button" accessibilityLabel="アラーム">
+        <TouchableOpacity style={styles.settingsRow} onPress={() => setActiveScreen("alarms")} accessibilityRole="button" accessibilityLabel="アラーム">
           <View style={styles.settingsRowLabelWrap}>
             <Text style={styles.settingsRowLabel}>アラーム</Text>
             <Text style={styles.settingsRowDescription}>曜日・スヌーズ・グループを設定</Text>
