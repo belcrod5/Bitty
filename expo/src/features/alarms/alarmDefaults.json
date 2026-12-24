@@ -1,0 +1,4 @@
+{
+  "alarm": { "time": "07:00", "weekdays": [], "label": "", "enabled": true, "groupId": null, "sound": "default", "snoozeMinutes": 9 },
+  "sounds": { "default": "標準", "turn-completed": "チャイム", "voice-completed": "ベル", "approval-request": "トーン" }
+}

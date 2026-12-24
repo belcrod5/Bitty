@@ -1,3 +1,5 @@
+import ActivityKit
+import AlarmKit
 import AppIntents
 import SwiftUI
 import WidgetKit
@@ -279,6 +281,50 @@ struct BittyWidgetView: View {
 }
 
 @main
+struct BittyWidgetBundle: WidgetBundle {
+  var body: some Widget {
+    ConfigurableBittyWidget()
+    if #available(iOS 26.0, *) { AlarmSnoozeWidget() }
+  }
+}
+
+@available(iOS 26.0, *)
+struct BittyAlarmMetadata: AlarmMetadata {}
+
+@available(iOS 26.0, *)
+struct AlarmSnoozeWidget: Widget {
+  var body: some WidgetConfiguration {
+    ActivityConfiguration(for: AlarmAttributes<BittyAlarmMetadata>.self) { context in
+      HStack {
+        Image(systemName: "alarm.fill").foregroundStyle(.orange)
+        Text(context.attributes.presentation.alert.title).lineLimit(1)
+        Spacer()
+        countdown(context.state)
+      }.font(.headline).padding()
+    } dynamicIsland: { context in
+      DynamicIsland {
+        DynamicIslandExpandedRegion(.leading) { Text("スヌーズ") }
+        DynamicIslandExpandedRegion(.trailing) { countdown(context.state) }
+        DynamicIslandExpandedRegion(.bottom) { Text(context.attributes.presentation.alert.title).lineLimit(1) }
+      } compactLeading: {
+        Image(systemName: "alarm.fill").foregroundStyle(.orange)
+      } compactTrailing: {
+        countdown(context.state).frame(width: 54)
+      } minimal: {
+        Image(systemName: "alarm.fill")
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func countdown(_ state: AlarmPresentationState) -> some View {
+    if case .countdown(let timer) = state.mode {
+      Text(timerInterval: timer.startDate...timer.fireDate, countsDown: true)
+        .monospacedDigit().multilineTextAlignment(.trailing)
+    }
+  }
+}
+
 struct ConfigurableBittyWidget: Widget {
   var body: some WidgetConfiguration {
     AppIntentConfiguration(kind: "BittyOrchestrator", intent: OrchestratorConfiguration.self, provider: BittyProvider()) {

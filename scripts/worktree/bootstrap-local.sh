@@ -295,7 +295,8 @@ ensure_ios_pods() {
     [[ "${REPO_ROOT}/expo/package.json" -nt "${manifest_lock}" ]] ||
     [[ "${REPO_ROOT}/expo/package-lock.json" -nt "${manifest_lock}" ]] ||
     [[ "${ios_dir}/Podfile" -nt "${manifest_lock}" ]] ||
-    [[ "${ios_dir}/Podfile.properties.json" -nt "${manifest_lock}" ]]; then
+    [[ "${ios_dir}/Podfile.properties.json" -nt "${manifest_lock}" ]] ||
+    [[ -n "$(find "${REPO_ROOT}/expo/modules" -type f \( -name "*.podspec" -o -name expo-module.config.json \) -newer "${manifest_lock}" -print -quit)" ]]; then
     install_needed=1
   fi
 
