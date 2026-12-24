@@ -1,92 +1,41 @@
+import { useEffect } from "react";
 import { AppState, Platform } from "react-native";
-import { randomUUID } from "expo-crypto";
 import { requireOptionalNativeModule } from "expo-modules-core";
-import { active, AlarmError, planAlarmChange, type Alarm, type AlarmSettings, type AlarmSnapshot } from "./alarmModel";
+import type { RunnerWebSocketManager } from "../runnerWs/RunnerWebSocketManager";
+import { runnerSettingsRequest } from "../app/utils/runnerSettingsRequest";
+import { active, AlarmError, type Alarm, type AlarmSnapshot, type AlarmView } from "./alarmModel";
 
+type Auth = { runnerUrl: string; runnerToken: string };
+type States = AlarmSnapshot["states"];
 type AlarmDevice = {
   load(): string | null;
   save(settings: string): void;
   authorized(request: boolean): Promise<boolean>;
-  states(): Promise<AlarmSnapshot["states"]>;
+  states(): Promise<States>;
   schedule(alarm: string): Promise<void>;
   act(action: "cancel" | "stop" | "snooze", id: string): Promise<void>;
   addListener(event: "changed", callback: () => void): { remove(): void };
 };
 
 function device() {
-  const native = Platform.OS === "ios" && parseInt(String(Platform.Version), 10) >= 26
+  return Platform.OS === "ios" && parseInt(String(Platform.Version), 10) >= 26
     ? requireOptionalNativeModule<AlarmDevice>("BittyAlarms") : null;
-  if (!native) throw new AlarmError("アラームにはiOS 26以降と対応するBittyアプリが必要です。");
-  return native;
 }
 
-const listeners = new Set<() => void>();
-export function observeAlarms(refresh: () => void) {
-  const subscription = device().addListener("changed", refresh);
-  listeners.add(refresh);
-  return () => { subscription.remove(); listeners.delete(refresh); };
-}
+type Projection = {
+  alarms: Alarm[];
+  armedAt: Record<string, number>;
+  pending?: { added: string[]; removed: string[] };
+  command?: { revision: string; result: "executed" | "missed" };
+};
 
-// Serialize screen and AI requests. The OS emits intermediate states during a group switch.
-let queue: Promise<unknown> = Promise.resolve();
-function serialized<T>(work: () => Promise<T>) {
-  const result = queue.then(work);
-  queue = result.catch(() => {});
-  return result;
-}
-
-type PendingSchedules = { added: string[]; removed: Record<string, number | null> };
-
-function oneShotExpiry(item: Alarm, state: string) {
-  if (item.weekdays.length) return null;
-  if (state !== "scheduled") return 0;
+function expired(item: Alarm, armedAt: number) {
+  if (item.weekdays.length) return false;
   const [hour, minute] = item.time.split(":").map(Number);
-  const fire = new Date();
+  const fire = new Date(armedAt);
   fire.setHours(hour, minute, 0, 0);
-  if (fire.getTime() <= Date.now()) fire.setDate(fire.getDate() + 1);
-  return fire.getTime();
-}
-
-// Keep the previous settings until every OS call succeeds. Recover the same way after
-// an interruption as after a failed call, touching only IDs involved in that change.
-async function restore(native: AlarmDevice, stored: AlarmSettings, pending: PendingSchedules) {
-  const states = await native.states();
-  const cancel = pending.added.filter(id => states[id] && (states[id] === "scheduled" || !(id in pending.removed)));
-  const old = stored.alarms.filter(item => {
-    const expiry = pending.removed[item.id];
-    return (expiry === null || expiry > Date.now()) && (!states[item.id] || cancel.includes(item.id));
-  });
-  const cancelled = await Promise.allSettled(cancel.map(id => native.act("cancel", id)));
-  const restored = await Promise.allSettled(old.map(item => native.schedule(JSON.stringify(item))));
-  if ([...cancelled, ...restored].some(result => result.status === "rejected")) {
-    throw new AlarmError("一部の予約を復元できませんでした。権限と予約数を確認してください。");
-  }
-  native.save(JSON.stringify({ alarms: stored.alarms, groups: stored.groups }));
-}
-
-async function read(native: AlarmDevice): Promise<AlarmSnapshot> {
-  const data = native.load();
-  const settings: AlarmSettings & { pending?: PendingSchedules } = data ? JSON.parse(data) : { alarms: [], groups: [] };
-  const authorized = await native.authorized(false);
-  if (settings.pending) {
-    if (!authorized) throw new AlarmError("予約を復元するために設定アプリでアラームを許可してください。");
-    await restore(native, settings, settings.pending);
-    delete settings.pending;
-  }
-  const states = authorized ? Object.fromEntries(Object.entries(await native.states()).sort(([a], [b]) => a.localeCompare(b))) : {};
-  if (authorized) {
-    // AlarmKit removes dismissed one-shots. Never silently re-arm them on the next edit.
-    const missing = settings.alarms.filter(item => active(settings, item) && !states[item.id]);
-    if (missing.length) {
-      for (const item of missing) item.enabled = false;
-      native.save(JSON.stringify(settings));
-    }
-  }
-  return { ...settings, authorized, states };
-}
-
-export function listAlarms() {
-  return serialized(() => read(device()));
+  if (fire.getTime() <= armedAt) fire.setDate(fire.getDate() + 1);
+  return fire.getTime() <= Date.now();
 }
 
 function scheduleChanged(before: Alarm, after: Alarm) {
@@ -94,57 +43,170 @@ function scheduleChanged(before: Alarm, after: Alarm) {
     || before.snoozeMinutes !== after.snoozeMinutes || before.weekdays.join() !== after.weekdays.join();
 }
 
-async function applySchedules(native: AlarmDevice, before: AlarmSnapshot, next: AlarmSettings) {
-  const previous = before.alarms.filter(item => before.states[item.id]);
-  const desired = next.alarms.filter(item => active(next, item));
-  const unchanged = new Set(previous
-    .filter(old => desired.some(item => old.id === item.id && !scheduleChanged(old, item)))
-    .map(item => item.id));
-  const removed = previous.filter(item => !unchanged.has(item.id));
-  const added = desired.filter(item => !unchanged.has(item.id));
+async function project(native: AlarmDevice, snapshot: AlarmSnapshot) {
+  // Cache only the IDs and reservations owned by this Runner. Never send other
+  // Runners' AlarmKit states back to it or remove their reservations.
+  const cache: Record<string, Projection> = JSON.parse(native.load() || "{}");
+  const { storeId, revision, armedAt, command } = snapshot;
+  const old = cache[storeId] ?? { alarms: [], armedAt: {} };
+  const save = (value: Projection) => {
+    cache[storeId] = value;
+    native.save(JSON.stringify(cache));
+  };
+
+  async function recover() {
+    if (!old.pending) return;
+    const states = await native.states();
+    for (const id of old.pending.added) {
+      if (states[id] && (states[id] === "scheduled" || !old.pending.removed.includes(id))) {
+        await native.act("cancel", id);
+        delete states[id];
+      }
+    }
+    for (const item of old.alarms) {
+      if (old.pending.removed.includes(item.id) && !states[item.id] && !expired(item, old.armedAt[item.id])) {
+        await native.schedule(JSON.stringify(item));
+      }
+    }
+    delete old.pending;
+    save(old);
+  }
+
+  await recover();
+  const states = await native.states();
+  const desired = snapshot.alarms.filter(item => active(snapshot, item));
+  const keep = new Set<string>();
+  const added = desired.filter(item => {
+    const previous = old.alarms.find(other => other.id === item.id);
+    const sameActivation = previous && old.armedAt[item.id] === armedAt[item.id];
+    if (sameActivation && states[item.id] && (!scheduleChanged(previous, item) || states[item.id] !== "scheduled" && !item.weekdays.length)) {
+      keep.add(item.id);
+      return false;
+    }
+    // Missing one-shots that were already installed have been dismissed.
+    if (!item.weekdays.length && (sameActivation && !states[item.id] || expired(item, armedAt[item.id]))) return false;
+    return true;
+  });
+  const removed = old.alarms.filter(item => states[item.id] && !keep.has(item.id));
   if (removed.length || added.length) {
-    const pending = {
-      added: added.map(item => item.id),
-      removed: Object.fromEntries(removed.map(item => [item.id, oneShotExpiry(item, before.states[item.id])])),
-    };
-    native.save(JSON.stringify({ alarms: before.alarms, groups: before.groups, pending }));
+    old.pending = { added: added.map(item => item.id), removed: removed.map(item => item.id) };
+    save(old);
     try {
       for (const item of removed) await native.act("cancel", item.id);
       for (const item of added) await native.schedule(JSON.stringify(item));
-    } catch {
-      await restore(native, before, pending);
-      throw new AlarmError("アラームを更新できませんでした。権限と予約数をご確認ください。");
+    } catch (error) {
+      await recover();
+      throw error;
     }
   }
-  native.save(JSON.stringify(next));
+  const next: Projection = { alarms: desired, armedAt };
+  if (command) {
+    const { id, action, expiresAt } = command;
+    next.command = old.command?.revision === revision ? old.command : { revision, result: "missed" };
+    if (old.command?.revision !== revision && Date.now() < expiresAt && states[id] === snapshot.states[id] &&
+        states[id] && states[id] !== "scheduled" && keep.has(id)) {
+      save(next); // A lost acknowledgement must not replay a stop on the next occurrence.
+      await native.act(action, id);
+      next.command.result = "executed";
+    }
+  }
+  if (JSON.stringify(old) !== JSON.stringify(next)) save(next);
+  projecting = false;
+  const current = await native.states();
+  const owned = Object.fromEntries(desired.filter(item => current[item.id]).map(item => [item.id, current[item.id]]));
+  return { states: owned, commandResult: next.command?.result };
 }
 
-export function prepareAlarm(snapshot: AlarmSnapshot, input: unknown) {
-  const plan = planAlarmChange(snapshot, input, () => randomUUID().toLowerCase());
-  return {
-    summary: plan.summary,
-    execute: (allowed = () => true) => serialized(async () => {
-      const native = device();
-      const current = await read(native);
-      if (JSON.stringify(current) !== JSON.stringify(snapshot)) throw new AlarmError("アラームが変更されました。一覧を再確認してください。");
-      if (!allowed()) throw new AlarmError("操作はキャンセルされました。");
-      if (!current.authorized && plan.next.alarms.some(item => active(plan.next, item))) {
-        if (!await native.authorized(true)) throw new AlarmError("設定アプリでBittyのアラームを許可してください。");
-        // iOS may resolve the permission request before its sheet has finished dismissing.
-        if (AppState.currentState === "inactive") await new Promise<void>(resolve => {
-          const finish = () => { clearTimeout(timer); subscription.remove(); resolve(); };
-          const subscription = AppState.addEventListener("change", finish);
-          const timer = setTimeout(finish, 3000);
-        });
-      }
-      if (!allowed()) throw new AlarmError("操作はキャンセルされました。");
-      try {
-        if (plan.action) await native.act(plan.action, plan.id);
-        else await applySchedules(native, current, plan.next);
-        return { id: plan.id };
-      } finally {
-        for (const refresh of listeners) refresh();
-      }
-    }),
+async function request(auth: Auth, path: string, body?: unknown) {
+  if (!auth.runnerUrl || !auth.runnerToken) throw new AlarmError("Runnerに接続してください。");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15_000);
+  try {
+    const result = await runnerSettingsRequest(auth.runnerUrl, auth.runnerToken, path, {
+      signal: controller.signal, ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+    });
+    if (typeof result.storeId !== "string" || !/^[0-9a-f-]{36}$/.test(result.storeId) || typeof result.revision !== "string"
+        || !Array.isArray(result.alarms) || !Array.isArray(result.groups) || !result.armedAt || !result.states) throw new Error();
+    return result as AlarmSnapshot;
+  } catch (error) {
+    if (error instanceof Error && "status" in error && (error.status === 400 || error.status === 409)) throw new AlarmError(error.message);
+    throw new AlarmError("Runnerと通信できませんでした。一覧を再確認してください。");
+  } finally { clearTimeout(timer); }
+}
+
+const listeners = new Set<(auth: Auth, current: AlarmView) => void>();
+export function observeAlarms(auth: Auth, update: (current: AlarmView) => void) {
+  const receive = (source: Auth, current: AlarmView) => {
+    if (source.runnerUrl === auth.runnerUrl && source.runnerToken === auth.runnerToken) update(current);
   };
+  listeners.add(receive);
+  return () => { listeners.delete(receive); };
+}
+
+// Serialize pulls, screen edits and AlarmKit events across all connections.
+let queue: Promise<unknown> = Promise.resolve();
+let projecting = false;
+export function syncAlarms(auth: Auth, change?: Record<string, unknown>, cancelled = () => false) {
+  const run = queue.then(async () => {
+    const native = device();
+    if (!native) throw new AlarmError("アラームにはiOS 26以降と対応するBittyアプリが必要です。");
+    if (cancelled()) return;
+    const snapshot = await request(auth, "/alarms", change);
+    if (cancelled()) return;
+    let view: AlarmView = { ...snapshot, applied: false, authorized: false, states: {} };
+    try {
+      view.authorized = await native.authorized(snapshot.alarms.some(item => active(snapshot, item)));
+      if (cancelled()) return;
+      if (view.authorized) {
+        projecting = true;
+        const report = await project(native, snapshot);
+        view.states = report.states;
+        if (!snapshot.applied || snapshot.command || JSON.stringify(snapshot.states) !== JSON.stringify(report.states)) {
+          const confirmed = await request(auth, "/alarms/sync", { baseRevision: snapshot.revision, ...report });
+          view = { ...confirmed, authorized: true, states: report.states };
+          if (!confirmed.applied) view.warning = "停止・スヌーズの反映を確認中です。";
+        } else view.applied = true;
+      }
+    } catch {
+      view.warning = "Runnerに保存済みです。このiPhoneへの反映を確認できません。";
+    } finally { projecting = false; }
+    if (!cancelled()) for (const update of listeners) update(auth, view);
+    return view;
+  });
+  queue = run.catch(() => {});
+  return run;
+}
+
+export function useAlarmSync({ runnerUrl, runnerToken }: Auth, manager: RunnerWebSocketManager) {
+  useEffect(() => {
+    const native = device();
+    if (!native || !runnerToken || !runnerUrl) return;
+    let closed = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const refresh = () => {
+      clearTimeout(retry);
+      if (closed || AppState.currentState !== "active") return;
+      const later = () => { clearTimeout(retry); if (!closed) retry = setTimeout(refresh, 30_000); };
+      void syncAlarms({ runnerUrl, runnerToken }, undefined, () => closed).then(current => {
+        if (current?.warning) later();
+      }, later);
+    };
+    const unsubscribe = manager.subscribe({ channel: "control", op: "alarms_updated" }, refresh);
+    let generation = -1;
+    const connected = manager.subscribeSnapshot(() => {
+      const current = manager.getSnapshot();
+      if (current.connectionState === "ready" && generation !== current.generation) {
+        generation = current.generation;
+        refresh();
+      }
+    });
+    const app = AppState.addEventListener("change", state => { if (state === "active") refresh(); });
+    const reservation = native.addListener("changed", () => { if (!projecting) refresh(); });
+    refresh();
+    return () => {
+      closed = true;
+      clearTimeout(retry);
+      unsubscribe(); connected(); app.remove(); reservation.remove();
+    };
+  }, [manager, runnerToken, runnerUrl]);
 }

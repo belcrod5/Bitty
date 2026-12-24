@@ -10,7 +10,7 @@ import { calendarConversationDynamicTools, CALENDAR_DYNAMIC_TOOLS_CONTRACT, CALE
 
 const CALENDAR_TOOLS = calendarConversationDynamicTools().map((namespace) => ({
   ...namespace,
-  description: namespace.name === "alarms" ? namespace.description : "iCloudカレンダーの予定を取得・作成・更新・削除する。変更前にユーザーへ確認する。iCloud未接続時はiPhoneカレンダーの読み取りのみ対応する",
+  description: "iCloudカレンダーの予定を取得・作成・更新・削除する。変更前にユーザーへ確認する。iCloud未接続時はiPhoneカレンダーの読み取りのみ対応する",
   tools: namespace.tools.map((tool) => ({ ...tool, deferLoading: false })),
 }));
 
@@ -1369,7 +1369,7 @@ export function createVoiceContextService({ rootDir, createClient, createLegacyC
 
   async function modelTurn({ input, items = [], instructions, model: requestedModel, effort: requestedEffort,
     forceNewThread = false, onDispatchIntent, onTurnIdentified, onNewParent, onStarted, onNativeRoot,
-    onApproval, onUserInput, onCalendarToolCall, onAlarmToolCall, onText, onToolEvent, readOnlyPreflight = false, checklistTurn,
+    onApproval, onUserInput, onCalendarToolCall, onText, onToolEvent, readOnlyPreflight = false, checklistTurn,
     turnContext,
     onTextError, onContextUsage, signal, appControlInstruction = "", onLearningUsage, outputSchema, onLearningTool, onSkillReadCompleted, learningSelection, conversationTools, onMessagePhase }) {
     if (signal?.aborted) throw invalid("turn_interrupted", "Voice turn was cancelled");
@@ -2010,7 +2010,7 @@ export function createVoiceContextService({ rootDir, createClient, createLegacyC
             });
           } finally { requestControllers.delete(request.id); }
         }
-        if (method === "item/tool/call" && ["calendar", "alarms"].includes(request.params?.namespace)) {
+        if (method === "item/tool/call" && request.params?.namespace === "calendar") {
           const startedAtMs = Date.now();
           const controller = new AbortController();
           requestControllers.set(request.id, { controller, threadId: request.params?.threadId });
@@ -2018,12 +2018,10 @@ export function createVoiceContextService({ rootDir, createClient, createLegacyC
             await identityReady;
             if (!identity || signal?.aborted || controller.signal.aborted
               || !await ownsRequest(request.params) || signal?.aborted || terminal || controller.signal.aborted) return undefined;
-            // A consultation's calendar fallback broadcasts to every client. Alarms require the originating socket.
-            const dispatch = request.params.namespace === "alarms" ? onAlarmToolCall : onCalendarToolCall;
-            if (!dispatch || !CALENDAR_TOOLS.some(({ name, tools }) => name === request.params.namespace && tools.some(({ name }) => name === request.params.tool))) {
-              return { success: false, contentItems: [{ type: "inputText", text: "Device tool unavailable" }] };
+            if (!onCalendarToolCall || !CALENDAR_TOOLS.some(({ tools }) => tools.some(({ name }) => name === request.params.tool))) {
+              return { success: false, contentItems: [{ type: "inputText", text: "Calendar tool unavailable" }] };
             }
-            return await dispatch({ ...request, startedAtMs }, controller.signal);
+            return await onCalendarToolCall({ ...request, startedAtMs }, controller.signal);
           } finally {
             requestControllers.delete(request.id);
           }
@@ -2354,7 +2352,7 @@ export function createVoiceContextService({ rootDir, createClient, createLegacyC
         if (read && fallback) return fallback(request, requestSignal);
         return { success: true, contentItems: [{ type: "inputText", text: JSON.stringify({ ok: false,
           error: { code: read ? "device_unavailable" : "foreground_required",
-            message: read ? "端末に接続できません。" : "この操作にはアプリを開く必要があります。", retryable: false } }) }] };
+            message: read ? "カレンダー端末に接続できません。" : "予定の変更はアプリを開いているときだけ実行できます。", retryable: false } }) }] };
       } };
     }
     let stage = "preflight";
@@ -2503,7 +2501,6 @@ export function createVoiceContextService({ rootDir, createClient, createLegacyC
         } : undefined,
         onSkillReadCompleted: learningContext ? (proof) => learningContext.recordRead({ operationId: clientOperationId, ...proof }) : undefined,
         onCalendarToolCall: hooks.onCalendarToolCall,
-        onAlarmToolCall: hooks.source === "scheduled" ? undefined : hooks.onAlarmToolCall,
         conversationTools: hooks.conversationTools,
         onToolEvent: hooks.onToolEvent,
         onMessagePhase: (itemId, phase) => exclusive(async () => {

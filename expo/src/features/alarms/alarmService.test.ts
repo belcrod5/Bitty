@@ -1,16 +1,25 @@
+import { act, renderHook } from "@testing-library/react-native";
 import { AppState, Platform } from "react-native";
-import { defaults, planAlarmChange, type Alarm, type AlarmSettings, type AlarmSnapshot } from "./alarmModel";
-import { listAlarms, prepareAlarm } from "./alarmService";
+import { runnerSettingsRequest } from "../app/utils/runnerSettingsRequest";
+import type { RunnerWebSocketManager } from "../runnerWs/RunnerWebSocketManager";
+import { defaults, type AlarmSnapshot } from "./alarmModel";
+import { observeAlarms, syncAlarms, useAlarmSync } from "./alarmService";
 
-jest.mock("react-native", () => ({ AppState: { currentState: "active", addEventListener: jest.fn() }, Platform: { OS: "ios", Version: "26.0" } }));
-jest.mock("expo-crypto", () => ({ randomUUID: () => "NEW" }));
+jest.mock("../app/utils/runnerSettingsRequest", () => ({ runnerSettingsRequest: jest.fn() }));
 jest.mock("expo-modules-core", () => ({ requireOptionalNativeModule: () => mockDevice }));
 
-let store: AlarmSettings & { pending?: unknown };
+const auth = { runnerUrl: "https://runner", runnerToken: "test" };
+const storeId = "00000000-0000-4000-8000-000000000000";
+const school = { ...defaults, id: "a", groupId: "school", weekdays: [1, 2, 3, 4, 5] };
+const holiday = { ...school, id: "b", groupId: "holiday", time: "09:00" };
+const personal = { ...defaults, id: "p" };
+let snapshot: AlarmSnapshot;
+let cache: string;
 let states: AlarmSnapshot["states"];
+let changed: () => void;
 const mockDevice = {
-  load: () => JSON.stringify(store),
-  save: (data: string) => { store = JSON.parse(data); },
+  load: () => cache,
+  save: (data: string) => { cache = data; },
   authorized: jest.fn(async (_request: boolean) => true),
   states: jest.fn(async () => ({ ...states })),
   schedule: jest.fn(async (data: string) => { states[JSON.parse(data).id] = "scheduled"; }),
@@ -18,130 +27,161 @@ const mockDevice = {
     if (action === "snooze") states[id] = "countdown";
     else delete states[id];
   }),
+  addListener: jest.fn((_name, listener) => { changed = listener; return { remove: jest.fn() }; }),
 };
-
-const school = { ...defaults, id: "a", groupId: "school", weekdays: [1, 2, 3, 4, 5] };
-const holiday = { ...defaults, id: "b", groupId: "holiday", time: "09:00" };
-const change = async (input: unknown) => prepareAlarm(await listAlarms(), input).execute();
-
+const api = jest.mocked(runnerSettingsRequest);
+let reports: Record<string, unknown>[];
 beforeEach(() => {
   jest.clearAllMocks();
-  store = {
-    groups: [{ id: "school", label: "登校", enabled: true }, { id: "holiday", label: "夏休み", enabled: false }],
-    alarms: [school, holiday, { ...holiday, id: "off", enabled: false }, { ...defaults, id: "personal" }],
+  jest.spyOn(Platform, "Version", "get").mockReturnValue("26.2");
+  AppState.currentState = "active";
+  const armedAt = { p: Date.now() };
+  cache = JSON.stringify({ [storeId]: { alarms: [school, personal], armedAt } });
+  snapshot = {
+    storeId, revision: "revision", armedAt, applied: false, states: {},
+    groups: [{ id: "school", label: "登校", enabled: false }, { id: "holiday", label: "夏休み", enabled: true }],
+    alarms: [school, holiday, personal],
   };
-  states = { a: "scheduled", personal: "countdown" };
+  states = { a: "scheduled", p: "countdown", foreign: "scheduled" };
+  reports = [];
+  api.mockImplementation(async (_url, _token, path, init) => {
+    if (path === "/alarms/sync") {
+      const report = JSON.parse(String(init?.body));
+      reports.push(report);
+      return { ...snapshot, states: report.states, applied: true };
+    }
+    return { ...snapshot };
+  });
 });
+afterEach(() => { jest.restoreAllMocks(); });
 
-test("group switch preserves individual preferences and leaves unrelated snoozes alone", async () => {
-  await change({ action: "switch_group", id: "holiday", fromGroupId: "school" });
-  expect(states).toEqual({ b: "scheduled", personal: "countdown" });
+test("group switch reconciles once, preserving unrelated snoozes and other Runners' schedules", async () => {
+  const update = jest.fn();
+  const unsubscribe = observeAlarms(auth, update);
+  const result = await syncAlarms(auth, { action: "switch_group", fromGroupId: "school", id: "holiday", baseRevision: "before" });
+  expect(api).toHaveBeenCalledWith(auth.runnerUrl, auth.runnerToken, "/alarms", expect.objectContaining({
+    method: "POST", body: JSON.stringify({ action: "switch_group", fromGroupId: "school", id: "holiday", baseRevision: "before" }),
+  }));
+  expect(result?.applied).toBe(true);
+  expect(update).toHaveBeenCalledWith(result);
+  unsubscribe();
+  expect(reports).toEqual([{ baseRevision: "revision", states: { b: "scheduled", p: "countdown" } }]);
+  await syncAlarms(auth);
   expect(mockDevice.act).toHaveBeenCalledTimes(1);
+  expect(mockDevice.act).toHaveBeenCalledWith("cancel", "a");
   expect(mockDevice.schedule).toHaveBeenCalledTimes(1);
-  expect(store.alarms.map(alarm => alarm.enabled)).toEqual([true, true, false, true]);
-  await change({ action: "update_group", id: "school", label: "新学期", enabled: true });
-  expect(states.a).toBe("scheduled");
-  await change({ action: "update_group", id: "holiday", enabled: false });
-  await change({ action: "delete_group", id: "holiday" });
-  expect(store.alarms[1]).toMatchObject({ groupId: null, enabled: false });
-  expect(states).toEqual({ a: "scheduled", personal: "countdown" });
+  expect(states).toEqual({ b: "scheduled", p: "countdown", foreign: "scheduled" });
 });
 
-test("creates, edits, moves and deletes with one scheduling path", async () => {
-  await change({ action: "create", time: "06:30", label: "起床", weekdays: [6, 0, 6], sound: "voice-completed", snoozeMinutes: 12 });
-  const created: Alarm = JSON.parse(mockDevice.schedule.mock.calls[0][0]);
-  expect(created).toMatchObject({ id: "new", weekdays: [0, 6], label: "起床", sound: "voice-completed", snoozeMinutes: 12 });
-  await change({ action: "update", id: "new", time: "06:35", snoozeMinutes: null });
-  expect(JSON.parse(mockDevice.schedule.mock.calls[1][0])).toMatchObject({ ...created, time: "06:35", snoozeMinutes: null });
-  await change({ action: "update", id: "new", groupId: "holiday" });
-  expect(states.new).toBeUndefined();
-  await change({ action: "delete", id: "new" });
-  expect(store.alarms.map(alarm => alarm.id)).not.toContain("new");
-});
-
-test("a dismissed one-shot stays off after reopening or switching groups", async () => {
-  states.personal = "alerting";
-  await change({ action: "snooze", id: "personal" });
-  expect(states.personal).toBe("countdown");
-  await change({ action: "stop", id: "personal" });
-  expect((await listAlarms()).alarms[3].enabled).toBe(false);
-  await change({ action: "create_group", label: "冬休み" });
-  expect(store.groups.at(-1)?.label).toBe("冬休み");
-  expect(mockDevice.schedule).not.toHaveBeenCalled();
-});
-
-test("does not apply stale or cancelled edits even when approvals overlap", async () => {
-  const snapshot = await listAlarms();
-  const plan = prepareAlarm(snapshot, { action: "delete", id: "a" });
-  await expect(plan.execute(() => false)).rejects.toThrow("キャンセル");
-  states = { personal: "countdown", a: "scheduled" };
-  await change({ action: "update_group", id: "school", label: "平日" });
-  await expect(plan.execute()).rejects.toThrow("変更");
+test("an unavailable Runner, stale edit or missing permission never removes an existing alarm", async () => {
+  api.mockRejectedValueOnce(new Error("network"));
+  await expect(syncAlarms(auth)).rejects.toThrow("Runner");
+  api.mockRejectedValueOnce(Object.assign(new Error("変更済み"), { status: 409 }));
+  await expect(syncAlarms(auth, { baseRevision: "old" })).rejects.toThrow("変更済み");
+  mockDevice.authorized.mockResolvedValueOnce(false);
+  expect(await syncAlarms(auth)).toMatchObject({ authorized: false, applied: false });
   expect(mockDevice.act).not.toHaveBeenCalled();
+  expect(reports).toEqual([]);
+  jest.spyOn(Platform, "Version", "get").mockReturnValue("18");
+  await expect(syncAlarms(auth)).rejects.toThrow("iOS 26");
 });
 
-test("a rejected group switch restores the old alarms without changing saved settings", async () => {
+test("a failed group switch restores previous reservations, leaving Runner settings pending", async () => {
   mockDevice.schedule.mockRejectedValueOnce(new Error("limit"));
-  await expect(change({ action: "switch_group", id: "holiday", fromGroupId: "school" })).rejects.toThrow("更新できません");
-  expect(store.groups[0].enabled).toBe(true);
-  expect(states).toEqual({ a: "scheduled", personal: "countdown" });
+  expect(await syncAlarms(auth)).toMatchObject({ applied: false, warning: expect.any(String) });
+  expect(states).toEqual({ a: "scheduled", p: "countdown", foreign: "scheduled" });
+  expect(reports).toEqual([]);
+  expect(JSON.parse(cache)[storeId].pending).toBeUndefined();
+  expect((await syncAlarms(auth))?.applied).toBe(true);
 });
 
-test("reopening after a terminated group switch rolls back only touched OS reservations", async () => {
-  store.pending = { added: ["b"], removed: { a: null } };
-  states = { b: "scheduled", personal: "countdown" };
-  const current = await listAlarms();
-  expect(current.states).toEqual({ a: "scheduled", personal: "countdown" });
-  expect(store.pending).toBeUndefined();
-  expect(mockDevice.act).toHaveBeenCalledTimes(1);
-  expect(mockDevice.act).toHaveBeenCalledWith("cancel", "b");
+test("interrupted switch recovers the previous projection before applying the latest snapshot", async () => {
+  const old = JSON.parse(cache);
+  old[storeId].pending = { added: ["b"], removed: ["a"] };
+  cache = JSON.stringify(old);
+  delete states.a;
+  states.b = "scheduled";
+  snapshot.groups.reverse().forEach(group => { group.enabled = !group.enabled; });
+  await syncAlarms(auth);
+  expect(states).toEqual({ a: "scheduled", p: "countdown", foreign: "scheduled" });
+  expect(JSON.parse(cache)[storeId].pending).toBeUndefined();
 });
 
-test("recovery neither re-arms expired one-shots nor interrupts snoozes", async () => {
-  store.pending = { added: ["a"], removed: { a: null, personal: Date.now() - 1 } };
-  states = { a: "countdown" };
-  const current = await listAlarms();
-  expect(current.states).toEqual({ a: "countdown" });
-  expect(current.alarms[3].enabled).toBe(false);
-  expect(mockDevice.act).not.toHaveBeenCalled();
-  expect(mockDevice.schedule).not.toHaveBeenCalled();
+test.each(["dismissed", "expired"])("a %s one-shot is never armed again on delayed sync", async reason => {
+  delete states.p;
+  if (reason === "expired") snapshot.armedAt.p = Date.now() - 48 * 60 * 60 * 1000;
+  await syncAlarms(auth);
+  expect(states.p).toBeUndefined();
+  expect(reports[0].states).toEqual({ b: "scheduled" });
 });
 
-test("first authorization waits until the permission sheet returns the app to the foreground", async () => {
-  store = { groups: [], alarms: [] };
-  states = {};
-  mockDevice.authorized.mockResolvedValueOnce(false).mockResolvedValueOnce(false).mockImplementationOnce(async () => {
-    AppState.currentState = "inactive";
-    return true;
+test("a lost acknowledgement does not repeat a live command", async () => {
+  states.p = "alerting";
+  snapshot.states.p = "alerting";
+  snapshot.command = { action: "snooze", id: "p", expiresAt: Date.now() + 30_000 };
+  api.mockResolvedValueOnce({ ...snapshot }).mockRejectedValueOnce(new Error("timeout"));
+  expect((await syncAlarms(auth))?.applied).toBe(false);
+  states.p = "alerting";
+  await syncAlarms(auth);
+  expect(mockDevice.act.mock.calls.filter(([action]) => action === "snooze")).toHaveLength(1);
+  expect(reports[0].commandResult).toBe("executed");
+});
+
+test("expired stop command does not stop a new occurrence", async () => {
+  snapshot.states.p = "countdown";
+  snapshot.command = { action: "stop", id: "p", expiresAt: Date.now() - 1 };
+  await syncAlarms(auth);
+  expect(states.p).toBe("countdown");
+  expect(reports[0].commandResult).toBe("missed");
+});
+
+test("startup, WebSocket notices, reconnect, foreground and AlarmKit changes during a delayed acknowledgement trigger sync", async () => {
+  let updated!: () => void;
+  let connected!: () => void;
+  const manager = {
+    subscribe: (_filter: unknown, listener: () => void) => { updated = listener; return jest.fn(); },
+    subscribeSnapshot: (listener: () => void) => { connected = listener; return jest.fn(); },
+    getSnapshot: () => ({ connectionState: "ready", generation: 1 }),
+  } as unknown as RunnerWebSocketManager;
+  const app = jest.spyOn(AppState, "addEventListener").mockReturnValue({ remove: jest.fn() } as never);
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  api.mockResolvedValueOnce({ ...snapshot }).mockImplementationOnce(async () => {
+    await pending;
+    return { ...snapshot, applied: true };
   });
-  jest.mocked(AppState.addEventListener).mockImplementationOnce((_event, listener) => {
-    void Promise.resolve().then(() => {
-      AppState.currentState = "active";
-      listener("active");
-    });
-    return { remove: jest.fn() } as never;
+  const view = await renderHook(() => useAlarmSync(auth, manager));
+  expect(api).toHaveBeenCalledTimes(2);
+  await act(async () => {
+    states.p = "alerting";
+    changed();
+    finish();
   });
-  const plan = prepareAlarm(await listAlarms(), { action: "create", time: "06:30" });
-  await plan.execute(() => AppState.currentState === "active");
-  expect(states.new).toBe("scheduled");
+  expect(reports.at(-1)?.states).toEqual({ b: "scheduled", p: "alerting" });
+  await act(async () => { updated(); connected(); connected(); app.mock.calls[0][1]("active"); });
+  expect(reports).toHaveLength(4);
+  await view.unmount();
 });
 
-test("denied permission preserves settings, old iOS never reaches the device", async () => {
-  mockDevice.authorized.mockResolvedValueOnce(false).mockResolvedValueOnce(false).mockResolvedValueOnce(false);
-  await expect(change({ action: "create", time: "07:30" })).rejects.toThrow("許可");
-  expect(store.alarms).toHaveLength(4);
-  const os = jest.replaceProperty(Platform, "Version", "18");
-  await expect(listAlarms()).rejects.toThrow("iOS 26");
-  os.restore();
-});
-
-test.each([
-  { action: "create", time: "25:00" }, { action: "create", time: "06:05", weekdays: [7] },
-  { action: "create_group", label: "登校" }, { action: "update_group", id: "school", time: "01:20" },
-  { action: "update", id: "a", groupId: "unknown" }, { action: "update", id: "a", snoozeMinutes: 16 },
-  { action: "update", id: "a", sound: "invalid" }, { action: "snooze", id: "a" },
-  { action: "stop", id: "a" }, { action: "delete", id: "missing" },
-])("rejects malformed or unavailable operations %p", async input => {
-  const snapshot = await listAlarms();
-  expect(() => planAlarmChange(snapshot, input, () => "id")).toThrow();
+test("a pending command on another phone preserves local state and retries after 30 seconds", async () => {
+  jest.useFakeTimers();
+  const update = jest.fn();
+  const unsubscribe = observeAlarms(auth, update);
+  const manager = { subscribe: () => jest.fn(), subscribeSnapshot: () => jest.fn() } as unknown as RunnerWebSocketManager;
+  snapshot.states.p = "alerting";
+  snapshot.command = { action: "snooze", id: "p", expiresAt: Date.now() + 30_000 };
+  api.mockResolvedValueOnce({ ...snapshot }).mockResolvedValueOnce({ ...snapshot });
+  try {
+    const view = await renderHook(() => useAlarmSync(auth, manager));
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({
+      states: { p: "countdown", b: "scheduled" }, applied: false, warning: expect.any(String),
+    }));
+    await act(async () => { await jest.advanceTimersByTimeAsync(30_000); });
+    expect(reports).toHaveLength(1);
+    expect(reports[0].commandResult).toBe("missed");
+    await view.unmount();
+  } finally {
+    unsubscribe();
+    jest.useRealTimers();
+  }
 });

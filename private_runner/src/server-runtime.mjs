@@ -69,6 +69,7 @@ import { createCodexAuthRuntime } from "./codex-auth-runtime.mjs";
 import { createCodexUsageService, codexUsageFromWham, buildCodexStatusFromWham } from "./codex-usage-service.mjs";
 import { createScheduledCodexTurnStarter } from "./codex-scheduled-turn.mjs";
 import { createCodexScheduleService } from "./codex-schedule-service.mjs";
+import { createAlarmHttpHandler } from "./alarm-http.mjs";
 import { createCodexScheduleHttpHandler } from "./codex-schedule-http.mjs";
 import { createSkiaBoardService } from "./skia-board-service.mjs";
 import { createSkiaBoardHttpHandler } from "./skia-board-http.mjs";
@@ -520,6 +521,7 @@ const mediaService = createChatMediaStore({ directory: process.env.BITTY_MEDIA_D
 const clientStateStore = createClientStateStore(CLIENT_STATE_STORE_PATH, {
   mediaStore: mediaService, ownerSubjectId: () => runnerLoginService.ownerSubjectId,
 });
+const ALARM_STORE_PATH = path.resolve(WORKSPACE_ROOT, "private_runner/logs/alarms.json");
 const SKIA_BOARD_STORE_PATH = path.resolve(
   WORKSPACE_ROOT,
   process.env.SKIA_BOARD_STORE_PATH || "private_runner/logs/skia_board_state.json"
@@ -5406,6 +5408,15 @@ const codexScheduleHttpHandler = createCodexScheduleHttpHandler({
   readJsonBody,
   json,
 });
+const alarmHttpHandler = createAlarmHttpHandler({
+  storePath: ALARM_STORE_PATH,
+  readJsonBody,
+  broadcast(revision) {
+    for (const client of runnerWsActiveClients) sendRunnerWsEnvelope(client, {
+      channel: "control", op: "alarms_updated", payload: { revision },
+    });
+  },
+});
 const skiaBoardService = createSkiaBoardService({
   storePath: SKIA_BOARD_STORE_PATH,
   broadcast: (payload) => broadcastSkiaBoardUpdated(payload),
@@ -6441,6 +6452,7 @@ const handleRunnerRequest = async (req, res) => {
   }
 
   if (await codexScheduleHttpHandler(req, res, pathname)) return;
+  if (await alarmHttpHandler(req, res, pathname)) return;
   if (await skiaBoardHttpHandler(req, res, pathname)) return;
 
   if (req.method === "POST" && pathname === "/push/devices") {
@@ -7307,9 +7319,6 @@ runnerWsServer.on("connection", (ws, req) => {
     };
     const voiceMessage = { ...message, payload: { ...voicePayload, orchestratorId: voicePayload.orchestratorId || "main" } };
     let voiceSpeech = null;
-    const requestDeviceTool = (request, signal) => voiceRequests.request(operationId, {
-      ...request, threadId: request.params.threadId, turnId: request.params.turnId,
-    }, voicePayload.orchestratorId || "main", "", signal);
     const hooks = {
       acceptAppControl: () => appControlService.acceptTurn(ws, appControlOrigin, {
         target: { kind: "orchestrator", orchestratorId: voicePayload.orchestratorId || "main" },
@@ -7317,8 +7326,9 @@ runnerWsServer.on("connection", (ws, req) => {
       }),
       onUserInput: (request, signal) => voiceRequests.request(operationId, request,
         voicePayload.orchestratorId || "main", "", signal),
-      onCalendarToolCall: requestDeviceTool,
-      onAlarmToolCall: requestDeviceTool,
+      onCalendarToolCall: (request, signal) => voiceRequests.request(operationId, {
+        ...request, threadId: request.params.threadId, turnId: request.params.turnId,
+      }, voicePayload.orchestratorId || "main", "", signal),
       onAccepted: (orchestratorTts) => {
         if (voiceTts !== undefined) voiceSpeech = createVoiceTurnSpeech(operationId, voiceTts, orchestratorTts, publicBaseUrl);
       },
@@ -10192,6 +10202,7 @@ if (!RUNNER_SKIP_SERVER_START) {
         PUSH_DEVICE_STORE_PATH,
         CLIENT_STATE_STORE_PATH,
         SKIA_BOARD_STORE_PATH,
+        ALARM_STORE_PATH,
       ],
     }).catch((error) => {
       console.warn(`[location-schedule] cleanup failed: ${errorMessage(error)}`);

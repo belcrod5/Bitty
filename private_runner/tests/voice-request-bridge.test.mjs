@@ -252,16 +252,3 @@ test("background approval metadata preserves the orchestrator identity and curre
   assert.equal(bridge.decide("scheduled-operation", sent.requestId, "accept"), true);
   assert.equal(await pending, "accept");
 });
-
-test("voice alarm read and change requests only use the alarms namespace", async () => {
-  const sent = [];
-  const bridge = createVoiceRequestBridge({ send: value => { sent.push(value); return true; } });
-  for (const tool of ["alarm_list", "alarm_change"]) {
-    const params = { ...calendar.params, namespace: "alarms", tool };
-    const pending = bridge.request(tool, { ...calendar, params });
-    assert.equal(bridge.respond(tool, sent.at(-1).requestId, calendarResult), true);
-    assert.deepEqual(readCalendarResult(await pending), calendarResult);
-    const invalid = await bridge.request(tool, { ...calendar, params: { ...params, namespace: "calendar" } });
-    assert.equal(readCalendarResult(invalid).error.code, "invalid_arguments");
-  }
-});

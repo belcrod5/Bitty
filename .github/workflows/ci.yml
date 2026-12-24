@@ -37,9 +37,9 @@ jobs:
         working-directory: expo
         run: npx jest --runInBand --silent src/features/app/components/RunnerLoginSettings.test.tsx src/features/app/hooks/useRunnerSessionLifecycle.test.tsx src/features/app/screens/RunnerLoginScreen.test.tsx src/features/app/screens/SettingsScreen.test.tsx src/features/app/screens/CloudflareTunnelMonitorScreen.test.tsx src/features/app/utils/runnerLogin.test.ts src/features/app/utils/secureRunnerCredentials.test.ts src/features/app/utils/cloudflareAccessFetch.test.ts src/features/app/ttsAudio.test.ts
 
-      - name: Test iCloud settings and device calendar and alarm tools
+      - name: Test iCloud settings, native calendar and alarm sync
         working-directory: expo
-        run: npx jest --runInBand --silent src/features/app/screens/ICloudCalendarSettingsScreen.test.tsx src/features/calendar/icloudCalendarClient.test.ts src/features/calendar/calendarService.test.ts src/features/calendar/calendarToolHandler.test.ts src/features/alarms src/features/app/hooks/useVoiceCalendar.test.tsx src/features/app/components/CalendarWriteApprovalModal.test.tsx src/features/app/utils/runnerSettingsRequest.test.ts
+        run: npx jest --runInBand --silent src/features/app/screens/ICloudCalendarSettingsScreen.test.tsx src/features/calendar/icloudCalendarClient.test.ts src/features/calendar/calendarService.test.ts src/features/calendar/calendarToolHandler.test.ts src/features/alarms src/features/app/utils/runnerSettingsRequest.test.ts
 
       - name: Test private browser control UI and ownership
         working-directory: expo
@@ -76,7 +76,7 @@ jobs:
         run: node --test private_runner/tests/runner-login.test.mjs private_runner/tests/runner-login-cli.test.mjs private_runner/tests/runner-login-location.test.mjs private_runner/tests/runner-local-https.test.mjs private_runner/tests/runner-control-cli.test.mjs private_runner/tests/runner-websocket-upgrade.test.mjs
 
       - name: Test private browser control boundary and skill installation
-        run: node --test private_runner/tests/desktop-control-installer.test.mjs private_runner/tests/desktop-control.test.mjs private_runner/tests/browser-control.test.mjs private_runner/tests/browser-control-cli.test.mjs private_runner/tests/app-control-service.test.mjs private_runner/tests/app-control-agent-integration.test.mjs private_runner/tests/bitty-skill-install.test.mjs private_runner/tests/playwright-tab-cleanup.test.mjs
+        run: node --test private_runner/tests/desktop-control-installer.test.mjs private_runner/tests/desktop-control.test.mjs private_runner/tests/browser-control.test.mjs private_runner/tests/browser-control-cli.test.mjs private_runner/tests/app-control-service.test.mjs private_runner/tests/app-control-agent-integration.test.mjs private_runner/tests/bitty-skill-install.test.mjs private_runner/tests/alarm.test.mjs private_runner/tests/playwright-tab-cleanup.test.mjs
 
       - name: Test orchestrator runtime permissions
         run: node --test private_runner/tests/codex-app-server-client.test.mjs private_runner/tests/voice-orchestrator-service.test.mjs

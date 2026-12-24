@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isValidUserInputResponse } from "./codex-user-input.mjs";
-import { isAlarmTool, CALENDAR_DYNAMIC_TOOLS_NAMESPACE, CALENDAR_READ_TOOL_NAMES } from "./calendar-tool-service.mjs";
+import { CALENDAR_DYNAMIC_TOOLS_NAMESPACE, CALENDAR_READ_TOOL_NAMES } from "./calendar-tool-service.mjs";
 
 function calendarResponse(result) {
   return { success: true, contentItems: [{ type: "inputText", text: JSON.stringify(result) }] };
@@ -9,8 +9,8 @@ function calendarResponse(result) {
 function calendarFailure(code) {
   return calendarResponse({ ok: false, error: { code, retryable: false, message: {
     invalid_arguments: "入力内容が正しくありません。",
-    device_unavailable: "端末に接続できません。",
-    request_cancelled: "端末への要求はキャンセルされました。",
+    device_unavailable: "カレンダー端末に接続できません。",
+    request_cancelled: "カレンダー要求はキャンセルされました。",
   }[code] } });
 }
 
@@ -22,14 +22,13 @@ export function createVoiceRequestBridge({ send, onResolved, timeoutMs = 2 * 60 
     request(operationId, { method, params, threadId, turnId, startedAtMs = Date.now() }, orchestratorId = "main", orchestratorName = "", signal) {
       const question = method === "item/tool/requestUserInput";
       const calendar = method === "item/tool/call";
-      if (calendar && !isAlarmTool(params) && (params?.namespace !== CALENDAR_DYNAMIC_TOOLS_NAMESPACE
+      if (calendar && (params?.namespace !== CALENDAR_DYNAMIC_TOOLS_NAMESPACE
         || !CALENDAR_READ_TOOL_NAMES.includes(params?.tool))) return Promise.resolve(calendarFailure("invalid_arguments"));
       if (question && Date.now() >= startedAtMs + 60_000) return Promise.resolve({ answers: {} });
       if (calendar && (closed || signal?.aborted)) {
         return Promise.resolve(calendarFailure(signal?.aborted ? "request_cancelled" : "device_unavailable"));
       }
-      const calendarDeadline = startedAtMs + (params?.tool === "alarm_change" ? 125_000 : 30_000);
-      if (calendar && Date.now() >= calendarDeadline) return Promise.resolve(calendarFailure("device_unavailable"));
+      if (calendar && Date.now() >= startedAtMs + 30_000) return Promise.resolve(calendarFailure("device_unavailable"));
       if (closed || signal?.aborted) return question ? Promise.resolve({ answers: {} })
         : Promise.reject(new Error("Voice approval channel closed"));
       return new Promise((resolve, reject) => {
@@ -49,6 +48,7 @@ export function createVoiceRequestBridge({ send, onResolved, timeoutMs = 2 * 60 
         };
         const abort = () => calendar ? finish(calendarFailure("request_cancelled"))
           : finish({ answers: {} }, new Error("Voice approval cancelled"));
+        const calendarDeadline = startedAtMs + 30_000;
         const timer = setTimeout(() => finish({ answers: {} }, new Error("Voice approval timed out")),
           calendar ? Math.max(0, calendarDeadline - Date.now())
             : question ? Math.max(0, startedAtMs + 60_000 - Date.now()) : timeoutMs);

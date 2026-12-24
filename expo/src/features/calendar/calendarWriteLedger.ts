@@ -8,7 +8,7 @@ import type {
 } from "./calendarToolSpecs";
 import { calendarError } from "./calendarToolSpecs";
 
-type WriteResult = CalendarToolResult<CalendarCreateResult | CalendarUpdateResult | CalendarDeleteResult | { id: string }>;
+type WriteResult = CalendarToolResult<CalendarCreateResult | CalendarUpdateResult | CalendarDeleteResult>;
 export type CalendarWriteLedgerEntry = {
   requestId: string;
   requestHash: string;

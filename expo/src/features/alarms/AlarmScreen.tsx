@@ -1,39 +1,40 @@
 import { useEffect, useState } from "react";
-import { Alert, AppState, Linking, ScrollView, Switch, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { Alert, Linking, ScrollView, Switch, Text, TextInput, TouchableOpacity, View } from "react-native";
 import DateTimePicker from "../app/components/DateTimePicker";
 import { SettingsSelect } from "../app/components/SettingsSelect";
 import { KeyboardAvoidingView } from "../app/keyboardController";
+import { useAppSettings } from "../app/contexts/AppSettingsContext";
 import { useAppStyles } from "../app/styles";
 import { useVisualTheme } from "../app/theme/VisualThemeContext";
-import { AlarmError, dayNames, defaults, repeatLabel, sounds, type Alarm, type AlarmGroup, type AlarmSnapshot } from "./alarmModel";
-import { listAlarms, observeAlarms, prepareAlarm } from "./alarmService";
+import { AlarmError, dayNames, defaults, repeatLabel, sounds, type Alarm, type AlarmGroup, type AlarmView } from "./alarmModel";
+import { observeAlarms, syncAlarms } from "./alarmService";
 
-type Draft = { snapshot: AlarmSnapshot; group: boolean; value: Alarm };
+type Draft = { snapshot: AlarmView; group: boolean; value: Alarm };
 
 export function AlarmScreen({ onBack }: { onBack: () => void }) {
+  const { runnerUrl, runnerToken } = useAppSettings();
   const styles = useAppStyles();
   const { theme } = useVisualTheme();
-  const [snapshot, setSnapshot] = useState<AlarmSnapshot>();
+  const [snapshot, setSnapshot] = useState<AlarmView>();
   const [draft, setDraft] = useState<Draft>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     let mounted = true;
-    const refresh = async () => {
-      try {
-        const current = await listAlarms();
-        if (mounted) { setSnapshot(current); setError(""); }
-      } catch (failure) {
-        if (mounted) setError(failure instanceof AlarmError ? failure.message : "アラームを読み込めませんでした。");
-      }
-    };
-    void refresh();
-    let unsubscribe: (() => void) | undefined;
-    try { unsubscribe = observeAlarms(refresh); } catch { /* refresh reports unsupported devices */ }
-    const app = AppState.addEventListener("change", state => { if (state === "active") void refresh(); });
-    return () => { mounted = false; unsubscribe?.(); app.remove(); };
-  }, []);
+    setDraft(undefined);
+    setSnapshot(undefined);
+    setError("");
+    const auth = { runnerUrl, runnerToken };
+    const unsubscribe = observeAlarms(auth, current => {
+      setSnapshot(current);
+      setError(current.warning ?? "");
+    });
+    void syncAlarms(auth, undefined, () => !mounted).catch(failure => {
+      if (mounted) setError(failure instanceof AlarmError ? failure.message : "アラームを読み込めませんでした。");
+    });
+    return () => { mounted = false; unsubscribe(); };
+  }, [runnerUrl, runnerToken]);
 
   function edit(group: boolean, item?: AlarmGroup | Alarm, groupId: string | null = null) {
     if (snapshot) setDraft({ snapshot, group, value: { ...defaults, groupId, id: "", ...item } });
@@ -41,25 +42,22 @@ export function AlarmScreen({ onBack }: { onBack: () => void }) {
 
   function submit(input: Record<string, unknown>) {
     if (!snapshot || busy) return;
-    try {
-      const plan = prepareAlarm(draft?.snapshot ?? snapshot, input);
-      const save = async () => {
-        setBusy(true);
-        try {
-          await plan.execute();
-          setDraft(undefined);
-        } catch (failure) {
-          Alert.alert("操作できませんでした", failure instanceof AlarmError ? failure.message : "アラームの状態を確認してください。");
-        } finally { setBusy(false); }
-      };
-      if (input.action === "delete" || input.action === "delete_group") {
-        Alert.alert("削除しますか？", plan.summary, [
-          { text: "キャンセル", style: "cancel" }, { text: "削除", style: "destructive", onPress: save },
-        ]);
-      } else void save();
-    } catch (failure) {
-      Alert.alert("入力内容を確認", failure instanceof AlarmError ? failure.message : "設定を確認してください。");
-    }
+    const baseRevision = (draft?.snapshot ?? snapshot).revision;
+    const save = async () => {
+      setBusy(true);
+      try {
+        await syncAlarms({ runnerUrl, runnerToken }, { baseRevision, ...input });
+        setDraft(undefined);
+      } catch (failure) {
+        Alert.alert("操作できませんでした", failure instanceof AlarmError ? failure.message : "アラームの状態を確認してください。");
+      } finally { setBusy(false); }
+    };
+    if (input.action === "delete" || input.action === "delete_group") {
+      Alert.alert("削除しますか？", input.action === "delete_group"
+        ? "アラームは残り、現在鳴らないものはオフになります。" : draft?.value.label || draft?.value.time, [
+        { text: "キャンセル", style: "cancel" }, { text: "削除", style: "destructive", onPress: save },
+      ]);
+    } else void save();
   }
 
   function editor({ group, value: item, snapshot: original }: Draft) {
@@ -128,7 +126,7 @@ export function AlarmScreen({ onBack }: { onBack: () => void }) {
     </>;
   }
 
-  function section(current: AlarmSnapshot, group?: AlarmGroup) {
+  function section(current: AlarmView, group?: AlarmGroup) {
     const alarms = current.alarms.filter(item => item.groupId === (group?.id ?? null)).sort((a, b) => a.time.localeCompare(b.time));
     return <View key={group?.id ?? "ungrouped"} style={styles.settingsGroup}>
       {group && <View style={[styles.settingsRow, styles.settingsRowDivider]}>

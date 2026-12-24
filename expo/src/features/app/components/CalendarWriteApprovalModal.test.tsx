@@ -26,12 +26,3 @@ test("shows calendar dates in a readable local format", async () => {
   expect(view.getByText(/終了: .*2026.*7.*27.*15:00/)).toBeTruthy();
   expect(view.queryByText(/2026-07-27T05:00:00\.000Z/)).toBeNull();
 });
-
-test("shows the validated alarm change without calendar fields", async () => {
-  const view = await render(<CalendarWriteApprovalModal request={{
-    operation: "alarm_change", signal: new AbortController().signal, view: { title: "登校日 07:00" },
-  }} onDecide={jest.fn()} />);
-  expect(view.getByText("アラームの操作を確認")).toBeTruthy();
-  expect(view.getByText("登校日 07:00")).toBeTruthy();
-  expect(view.queryByText(/予定:/)).toBeNull();
-});

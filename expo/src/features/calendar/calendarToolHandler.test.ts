@@ -1,10 +1,4 @@
 const mockDigest = jest.fn(async (_algorithm: string, value: string) => `hash:${value}`);
-const mockListAlarms = jest.fn();
-const mockExecuteAlarm = jest.fn();
-jest.mock("../alarms/alarmService", () => ({
-  listAlarms: () => mockListAlarms(),
-  prepareAlarm: () => ({ summary: "登校 07:00", execute: mockExecuteAlarm }),
-}));
 const mockPermission = jest.fn();
 const mockRequestPermission = jest.fn();
 const mockPrepare = jest.fn();
@@ -129,29 +123,4 @@ test("stale cloud calendar IDs never reach native permissions, lookup or writes"
   expect(mockPermission).not.toHaveBeenCalled();
   expect(mockCreate).not.toHaveBeenCalled();
   expect(mockGet).not.toHaveBeenCalled();
-});
-
-test("alarms use their own permission and the same device confirmation and replay guard", async () => {
-  const confirmWrite = jest.fn(async () => true);
-  const handler = createCalendarToolHandler({ isForeground: () => true, confirmWrite });
-  const alarm = { ...call, namespace: "alarms", tool: "alarm_change" as const, arguments: { title: "test" } };
-  mockListAlarms.mockResolvedValue({ alarms: [] });
-  mockExecuteAlarm.mockResolvedValue({ id: "saved" });
-  await expect(handler.handle({ ...alarm, tool: "alarm_list" })).resolves.toEqual({ ok: true, data: { alarms: [] } });
-  expect(confirmWrite).not.toHaveBeenCalled();
-  await expect(handler.handle({ ...alarm, namespace: "calendar" })).resolves.toMatchObject({ error: { code: "invalid_arguments" } });
-  await expect(handler.handle(alarm)).resolves.toMatchObject({ ok: true, data: { id: "saved" } });
-  expect(confirmWrite).toHaveBeenCalledWith(expect.objectContaining({ operation: "alarm_change", view: { title: "登校 07:00" } }));
-  mockReceive.mockResolvedValueOnce({ kind: "terminal", result: { ok: true, data: { id: "saved" } } });
-  await handler.handle(alarm);
-  expect(mockExecuteAlarm).toHaveBeenCalledTimes(1);
-  expect(mockPermission).not.toHaveBeenCalled();
-});
-
-test("aborting voice alarm approval prevents execution", async () => {
-  const controller = new AbortController();
-  const handler = createCalendarToolHandler({ isForeground: () => true, confirmWrite: async () => { controller.abort(); return true; } });
-  await expect(handler.handle({ ...call, namespace: "alarms", tool: "alarm_change" }, controller.signal))
-    .resolves.toMatchObject({ error: { code: "request_cancelled" } });
-  expect(mockExecuteAlarm).not.toHaveBeenCalled();
 });

@@ -4,6 +4,7 @@ import { getVoiceControl } from "../appControl/voiceControl";
 import { useBrowserControl } from "./hooks/useBrowserControl";
 import { BrowserControlContext } from "./contexts/BrowserControlContext";
 import { RunnerLoginScreen } from "./screens/RunnerLoginScreen";
+import { useAlarmSync } from "../alarms/alarmService";
 import { useRunnerSessionLifecycle } from "./hooks/useRunnerSessionLifecycle";
 import { WidgetSnapshotPublisher } from "./components/WidgetSnapshotPublisher";
 import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
@@ -656,6 +657,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     sessionToken: runnerToken,
     onSessionInvalid,
   });
+  useAlarmSync({ runnerUrl, runnerToken: runnerSessionVerified ? runnerToken : "" }, runnerWebSocketManager);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sessionDeepLinkJumpTarget, setSessionDeepLinkJumpTarget] =
     useState<SessionDeepLinkJumpTarget | null>(null);

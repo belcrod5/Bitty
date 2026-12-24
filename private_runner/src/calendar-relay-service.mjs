@@ -1,7 +1,6 @@
 import {
   CALENDAR_DYNAMIC_TOOLS_NAMESPACE,
   calendarToolRequestId,
-  isAlarmTool,
 } from "./calendar-tool-service.mjs";
 
 export function createCalendarRelayService({
@@ -15,18 +14,16 @@ export function createCalendarRelayService({
   const rpcIdKey = (id) => typeof id === "number" && Number.isFinite(id)
     ? `n:${id}`
     : (typeof id === "string" ? `s:${id}` : "");
-  const isWrite = tool => tool === "alarm_change" || /_(create|update|delete)_event$/.test(tool);
   const toolName = (payload) => {
     if (String(payload?.method || "") !== "item/tool/call") return "";
     const tool = String(payload?.params?.tool || "").trim();
-    if (isAlarmTool(payload.params)) return tool;
     return /^calendar_(list_calendars|search_events|get_event|create_event|update_event|delete_event)$/.test(tool) ? tool : "";
   };
   const dynamicItem = (payload) => {
     const item = payload?.params?.item;
     if (!item || typeof item !== "object") return false;
     const tool = String(item.toolName || item.tool?.name || item.tool || item.name || item.function?.name || "").trim();
-    return String(item.type || "").toLowerCase() === "dynamictoolcall" && (tool.startsWith("calendar_") || tool.startsWith("alarm_"));
+    return String(item.type || "").toLowerCase() === "dynamictoolcall" && tool.startsWith("calendar_");
   };
   const error = (code) => ({
     ok: false,
@@ -34,10 +31,10 @@ export function createCalendarRelayService({
       code,
       message: {
         invalid_arguments: "入力内容が正しくありません。",
-        device_unavailable: "端末に接続できません。",
-        foreground_required: "変更はアプリを開いているときだけ実行できます。",
-        result_unknown: "変更結果を確認できません。自動再試行は行いません。",
-        request_cancelled: "端末への要求はキャンセルされました。",
+        device_unavailable: "カレンダー端末に接続できません。",
+        foreground_required: "予定の変更はアプリを開いているときだけ実行できます。",
+        result_unknown: "予定の変更結果を確認できません。自動再試行は行いません。",
+        request_cancelled: "カレンダー要求はキャンセルされました。",
       }[code] || "カレンダーの操作に失敗しました。",
       retryable: false,
     },
@@ -45,7 +42,7 @@ export function createCalendarRelayService({
   const runnerInitiatedResponse = (request, signal) => {
     const tool = toolName(request);
     if (!tool) return { success: false, contentItems: [] };
-    const fallback = { success: true, contentItems: [{ type: "inputText", text: JSON.stringify(error(isWrite(tool) ? "foreground_required" : "device_unavailable")) }] };
+    const fallback = { success: true, contentItems: [{ type: "inputText", text: JSON.stringify(error(/_(create|update|delete)_event$/.test(tool) ? "foreground_required" : "device_unavailable")) }] };
     return dispatchTool ? Promise.resolve(dispatchTool(request, signal)).then((value) => value ?? fallback) : fallback;
   };
   const rememberClosed = (relay, id) => {
@@ -80,7 +77,7 @@ export function createCalendarRelayService({
     relay.calendarRequests.delete(rpcIdKey(request.id));
     rememberClosed(relay, request.id);
     if (reason === "timeout" || reason === "interrupt") sendCancel(request, reason);
-    const write = isWrite(request.tool);
+    const write = /_(create|update|delete)_event$/.test(request.tool);
     sendResponse(relay, request, error(request.cloud ? (write ? "result_unknown" : "request_cancelled") : reason === "no_owner" ? (write ? "foreground_required" : "device_unavailable") : reason === "owner_disconnect" ? (write ? "result_unknown" : "device_unavailable") : (reason === "interrupt" ? "request_cancelled" : (write ? "result_unknown" : "device_unavailable"))));
   };
   const setTurnOwner = (relay, owner) => { relay.calendarOwner = owner || null; };
@@ -104,7 +101,7 @@ export function createCalendarRelayService({
     if (!tool) return false;
     const owner = relay.calendarOwner;
     const requestKey = rpcIdKey(payload?.id);
-    if (!requestKey || (!isAlarmTool(payload?.params) && payload?.params?.namespace !== CALENDAR_DYNAMIC_TOOLS_NAMESPACE)) {
+    if (!requestKey || payload?.params?.namespace !== CALENDAR_DYNAMIC_TOOLS_NAMESPACE) {
       sendResponse(relay, { id: payload?.id }, error("invalid_arguments"));
       return true;
     }
@@ -145,7 +142,7 @@ export function createCalendarRelayService({
       if (!owner?.ws || !relay.clients.has(owner.ws)) { terminate(relay, request, "no_owner"); return; }
       clearTimeout(request.timer);
       request.timer = setTimeout(() => terminate(relay, request, "timeout"),
-        isWrite(tool) ? 125_000 : 30_000);
+        /_(create|update|delete)_event$/.test(tool) ? 125_000 : 30_000);
       sendRpcToClient(relay, owner.ws, String(rawData), undefined, {
         operationId: owner.operationId, sessionId: owner.sessionId,
       });
