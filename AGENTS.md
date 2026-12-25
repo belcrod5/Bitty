@@ -1,5 +1,7 @@
 Codex Instructions
 
+Before starting development, read and follow the [Bitty development skill](skills/bitty-development/SKILL.md).
+
 You are working in this repository as a code-changing agent.
 
 Your primary goal is not only to make the requested change work.
