@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, readdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,29 @@ const id = '3020da22-ad45-48f9-bdcc-169aa226104a';
 const origin = 1700000000000.5;
 const finished = id + '@' + origin;
 const connect = 'chrome-extension://mmlmfjhmonkocbjadbfplnigmagldckm/connect.html?tabGroupTitle=Task+One';
+
+test('only a logged-in local console can treat an absent macOS lock flag as unlocked',
+  { skip: process.platform !== 'darwin' }, async () => {
+    const script = new URL('../../skills/playwright-browser/scripts/screen-lock.swift', import.meta.url);
+    await promisify(execFile)('/usr/bin/swift', ['-e', await readFile(script, 'utf8') + `
+      let uid = kCGSessionUserIDKey as String
+      let console = kCGSessionOnConsoleKey as String
+      let login = kCGSessionLoginDoneKey as String
+      let lock = "CGSSessionScreenIsLocked"
+      let session: [String: Any] = [uid: getuid(), console: true, login: true]
+      assert(screenLock(nil) == "unknown")
+      assert(screenLock(session) == "false")
+      let cases: [(String, Any, String)] = [
+        (lock, true, "true"), (lock, false, "false"), (lock, 0, "unknown"), (lock, "false", "unknown"),
+        (login, false, "unknown"), (console, false, "unknown"), (uid, getuid() + 1, "unknown")
+      ]
+      for (key, value, expected) in cases {
+        var changed = session
+        changed[key] = value
+        assert(screenLock(changed) == expected)
+      }
+    `]);
+  });
 
 test('fresh MCP launches isolate same-label groups without inheriting resume or automatic closure', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'playwright-launch-'));
@@ -54,9 +77,7 @@ test('fresh MCP launches isolate same-label groups without inheriting resume or 
 });
 
 // Execute the real MCP request against disposable pages. No browser or registered profile is used.
-async function mockMcp(t, pages, expectedClosed, ...targets) {
-  const dir = await mkdtemp(join(tmpdir(), 'playwright-cleanup-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+async function mockCli(dir, pages, expectedClosed, profile, session, emptyOnly) {
   const module = join(dir, '@playwright/mcp');
   await mkdir(module, { recursive: true });
   const cli = join(module, 'cli.js');
@@ -76,13 +97,14 @@ async function mockMcp(t, pages, expectedClosed, ...targets) {
         frames: () => [1],
         url: () => p.blank ? 'about:blank' : 'https://test.invalid/',
         evaluate(fn, args) {
-          if (${targets[0] === '--empty-bootstrap'}) assert.ok(p.blank);
+          if (${emptyOnly}) assert.ok(p.blank);
           const globals = {
-            args, URL, window: { length: 0 }, opener: null, history: { length: 2 },
-            navigation: { entries: () => [{url: p.blank}, {}], currentEntry: {id: p.id ?? '${id}'} },
+            args, URL, location: {href: this.url()}, window: {length: 0, name: p.name}, opener: p.opener,
+            history: { length: p.noHistory ? 1 : 2, state: p.state },
+            navigation: { entries: () => p.noHistory ? [] : [{url: p.blank}, {}], currentEntry: {id: p.id ?? '${id}'} },
             performance: {timeOrigin: p.fresh ? Date.now() : ${origin} + (p.changed ? reads++ : 0)},
             document: {
-              readyState: 'complete', documentElement: {innerHTML: p.html ?? '<head></head><body></body>'},
+              readyState: 'complete', referrer: p.referrer, documentElement: {innerHTML: p.html ?? '<head></head><body></body>'},
               querySelector: () => null,
               querySelectorAll: () => p.edited ? [{value: 'draft', defaultValue: '', matches: () => true}] : [],
             },
@@ -98,7 +120,7 @@ async function mockMcp(t, pages, expectedClosed, ...targets) {
       };
     });
     assert.deepEqual(process.argv.slice(2), ['--extension', '--background', '--resume-session', '--profile-dir-name',
-      'Profile 1', '--session-name', 'Task One', '--snapshot-mode', 'none', '--codegen', 'none']);
+      '${profile}', '--session-name', '${session}', '--snapshot-mode', 'none', '--codegen', 'none']);
     assert.equal(process.env.PLAYWRIGHT_MCP_EXTENSION_TOKEN, 'private-token');
     assert.equal(process.env.PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT, undefined);
     console.error('private-token');
@@ -112,6 +134,13 @@ async function mockMcp(t, pages, expectedClosed, ...targets) {
       const text = '### Result\\n' + JSON.stringify(result) + '\\n### Page\\nprivate-token';
       console.log(JSON.stringify({ id, result: { content: [{ type: 'text', text }] } }));
     });`);
+  return cli;
+}
+
+async function mockMcp(t, pages, expectedClosed, ...targets) {
+  const dir = await mkdtemp(join(tmpdir(), 'playwright-cleanup-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const cli = await mockCli(dir, pages, expectedClosed, 'Profile 1', 'Task One', targets[0] === '--empty-bootstrap');
   try {
     const { stdout, stderr } = await promisify(execFile)(process.execPath, [helper, cli, 'Profile 1', 'Task One', ...targets], {
       cwd: dir,
@@ -138,7 +167,7 @@ test('discard only a fresh Playwright fallback and identify an old empty bootstr
     { closed: 0, skipped: 1, bootstrapClosed: true });
   assert.deepEqual(await mockMcp(t, [{blank: connect}], [0], '--empty-bootstrap'),
     { closed: 1, skipped: 0, bootstrapClosed: false });
-  for (const pages of [[{}], [{blank: connect}, {}], [{blank: connect + '2'}],
+  for (const pages of [[{}], [{blank: connect}, {}], [{blank: connect + '2'}], [{blank: true, noHistory: true}],
     [{blank: connect + '2', fresh: true}], [{blank: connect, html: 'edited'}], [{blank: 'https://test.invalid/', fresh: true}]]) {
     assert.equal((await mockMcp(t, pages, [], '--empty-bootstrap')).closed, 0);
   }
@@ -171,7 +200,8 @@ function chromeFixture(t, rows) {
       query: async ({ groupId, windowId, windowType }) => {
         const command = { id: 1, windowId: 8, groupId: -1 };
         if (windowId === 8) return [command];
-        if (windowType === 'normal') return [command, ...tabs];
+        if (windowType === 'normal' && groupId === undefined) return [command, ...tabs];
+        if (groupId === -1) return [command, ...tabs.filter(tab => tab.groupId === -1).map(tab => ({ ...tab }))];
         return tabs.filter(tab => tab.groupId === groupId).map(tab => ({ ...tab }));
       },
       get: async id => tabs.find(tab => tab.id === id),
@@ -223,6 +253,44 @@ test('list counts normal tabs by group ID without inspecting or closing any docu
   }
   assert.deepEqual(inspected, []);
   assert.deepEqual(removed, []);
+});
+
+test('review matches a launcher label and its generated sessions without returning URLs or reading pages', async t => {
+  const { task, groups, inspected, removed } = chromeFixture(t, [
+    { url: 'https://test.invalid/page?secret' }, {groupId: 2, active: true, url: undefined}, {incognito: true},
+  ]);
+  groups[1].title += ' #' + 'a'.repeat(24);
+  const review = { action: 'review', session: task.session, expires: task.expires };
+  assert.deepEqual(await runTask(review), [
+    {group: 1, tab: 101, suffix: '', grey: true, idle: true, host: 'test.invalid'},
+    {group: 2, tab: 102, suffix: ' #' + 'a'.repeat(24), grey: true, idle: false, host: null},
+  ]);
+  groups[0].shared = true;
+  groups[1].title += 'x';
+  assert.deepEqual(await runTask(review), []);
+  assert.deepEqual(inspected, []);
+  assert.deepEqual(removed, []);
+});
+
+test('an explicit host selection requires exact hostname, group and tab IDs and rechecks the document', async t => {
+  const { task, inspected, removed, groups } = chromeFixture(t, [
+    {groupId: -1}, {groupId: -1, url: 'https://test.invalid.other/'}, {groupId: -1, edited: true, receipt: 'edit'},
+    {groupId: -1, active: true}, {groupId: -1, onCheck: tab => { tab.url += 'new'; }, receipt: 'changed'},
+    {groupId: -1}, {}, {groupId: 2},
+  ]);
+  groups[1].color = 'blue';
+  const review = {action: 'review', host: 'test.invalid', expires: task.expires};
+  assert.deepEqual((await runTask(review)).map(t => t.tab), [101, 103, 104, 105, 106, 107, 108]);
+  assert.deepEqual(inspected, []);
+  const close = {...review, action: 'close-host', groupId: -1, finished: [101, 102, 103, 104, 105, 107, 108]};
+  assert.deepEqual(await runTask(close), {closed: 1});
+  assert.deepEqual(await runTask({...close, groupId: 2}), {closed: 0});
+  assert.deepEqual(await runTask({...close, groupId: 1}), {closed: 1});
+  assert.deepEqual(removed, [101, 107]);
+  for (const changes of [{host: '*'}, {host: 'https://test.invalid/'}, {finished: []}, {finished: [106, 106]},
+    {session: 'Task One'}, {groupId: undefined}]) {
+    await assert.rejects(runTask({...close, ...changes}), /Invalid cleanup request/);
+  }
 });
 
 test('an empty profile excludes the command window and never returns a false zero on a failed query', async t => {
@@ -293,7 +361,9 @@ test('companion CLI accepts one request from the intended extension and bounds t
     import { request } from 'node:http';
     import { syncBuiltinESMExports } from 'node:module';
 
-    cp.spawn = (binary, args) => {
+    const spawn = cp.spawn;
+    cp.spawn = (binary, args, options) => {
+      if (binary === process.execPath) return spawn(binary, args, options);
       assert.deepEqual(args.slice(0, -1), ['--profile-directory=Default', '--new-window', '--open-in-background']);
       const [port, nonce] = new URL(args.at(-1)).hash.slice(1).split('/');
       assert.match(nonce, /^[a-f0-9]{48}$/);
@@ -315,7 +385,7 @@ test('companion CLI accepts one request from the intended extension and bounds t
         assert.equal((await post(nonce + '/result')).status, 403);
         const { expires, ...command } = JSON.parse((await post(task)).data);
         assert.ok(expires > Date.now());
-        assert.deepEqual(command, process.env.LIST ? {action: 'list'} : {session: 'Task One', finished: ['${finished}']});
+        assert.deepEqual(command, JSON.parse(process.env.EXPECTED));
         assert.equal((await post(task)).status, 403);
         const reply = await post(nonce + '/result', {}, process.env.REPLY);
         console.error(reply.status);
@@ -324,13 +394,38 @@ test('companion CLI accepts one request from the intended extension and bounds t
     };
     syncBuiltinESMExports();
   `);
-  const run = (args, reply) => promisify(execFile)(process.execPath,
+  const run = (args, reply, expected = {action: 'list'}) => promisify(execFile)(process.execPath,
     ['--import', mock, helper, '--extension-id', 'a'.repeat(32), 'Default', ...args],
-    { env: { HOME: home, REPLY: JSON.stringify(reply), LIST: args[0] === '--list' ? '1' : '' }, timeout: 5000 });
+    { env: { HOME: home, PLAYWRIGHT_MCP_EXTENSION_TOKEN: 'private-token',
+      REPLY: JSON.stringify(reply), EXPECTED: JSON.stringify(expected) }, timeout: 5000 });
   const close = ['Task One', finished];
   const list = ['--list'];
-  assert.deepEqual(JSON.parse((await run(close, {closed: 1})).stdout), {closed: 1, skipped: 0});
-  await assert.rejects(run(close, {closed: 1, padding: ' '.repeat(150)}), {code: 1, stdout: '', stderr: /400/});
+  const recorded = {session: 'Task One', finished: [finished]};
+  assert.deepEqual(JSON.parse((await run(close, {closed: 1}, recorded)).stdout), {closed: 1, skipped: 0});
+  await assert.rejects(run(close, {closed: 1, padding: ' '.repeat(150)}, recorded), {code: 1, stdout: '', stderr: /400/});
+  const review = {action: 'review', session: 'Task One'};
+  const tab = {group: 1, tab: 101, suffix: ' #' + 'a'.repeat(24), grey: true, idle: true, host: null};
+  const reviewed = await run(['--review', 'Task One'], [{...tab, url: 'private'}], review);
+  assert.deepEqual(JSON.parse(reviewed.stdout), [tab]);
+  const host = 'test.invalid';
+  const site = await run(['--review-host', host], [{...tab, host, suffix: ''}], {action: 'review', host});
+  assert.deepEqual(JSON.parse(site.stdout), [{...tab, host, suffix: ''}]);
+  const selected = await run(['--close-host', host, '-1', '101'], {closed: 1},
+    {action: 'close-host', host, groupId: -1, finished: [101]});
+  assert.deepEqual(JSON.parse(selected.stdout), {closed: 1, skipped: 0});
+  const blanks = ['--close-blanks', 'Task One', '/missing/cli', '1'];
+  for (const rows of [[{...tab, grey: false}], [{...tab, idle: false}], [{...tab, suffix: ''}], [{...tab, host}],
+    [{...tab, group: 2}], [tab, {...tab, tab: 102}], [tab, {...tab, group: 2, tab: 102}]]) {
+    assert.deepEqual(JSON.parse((await run(blanks, rows, review)).stdout), {closed: 0, skipped: 1, bootstrapClosed: 0});
+  }
+  await assert.rejects(run(blanks, [{...tab, suffix: 'private'}], review), {code: 1, stdout: '', stderr: /400/});
+  for (const extra of [{}, {fresh: true}, {opener: true}, {html: 'edited'}, {referrer: 'private'}, {state: {}}, {name: 'draft'}]) {
+    const closed = Object.keys(extra).length ? 0 : 1;
+    const cli = await mockCli(home, [{blank: true, noHistory: true, ...extra}], closed ? [0] : [],
+      'Default', 'Task One' + tab.suffix, true);
+    const result = await run(['--close-blanks', 'Task One', cli, '1'], [tab], review);
+    assert.deepEqual(JSON.parse(result.stdout), {closed, skipped: 1 - closed, bootstrapClosed: 0});
+  }
   const group = {windowId: 1, id: 3, count: 2, collapsed: false};
   const counts = {windows: 1, total: 2, ungrouped: 0, groups: [group]};
   const result = await run(list, {...counts, url: 'private', groups: [{...group, title: 'private'}]});
@@ -339,7 +434,8 @@ test('companion CLI accepts one request from the intended extension and bounds t
     {...counts, total: 4, groups: [group, group]}, {...counts, groups: [{...group, collapsed: 'private'}]}]) {
     await assert.rejects(run(list, invalid), {code: 1, stdout: '', stderr: /400/});
   }
-  for (const args of [['--list', finished], ['Task One', '--list'], ['--unknown', finished]]) {
+  for (const args of [['--list', finished], ['Task One', '--list'], ['--unknown', finished], ['--review'],
+    ['--close-host', '*', '-1', '101'], ['--close-host', host, '-1'], [...blanks, '1']]) {
     await assert.rejects(run(args, counts), {code: 1, stdout: '', stderr: /^(Inventory unavailable|Cleanup unverified)/});
   }
 });
