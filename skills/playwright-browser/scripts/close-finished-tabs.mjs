@@ -7,10 +7,10 @@ import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { documentIdentity, validTask } from '../extension/tabs.mjs';
+import { documentIdentity, validHost, validTask } from '../extension/tabs.mjs';
 
 // Runs as a single tool call inside the official MCP server.
-async function closeFinished(page, { finished, started, session }, documentIdentity) {
+async function closeFinished(page, { finished, started, session, reviewed }, documentIdentity) {
   const emptyOnly = finished[0] === '--empty-bootstrap';
   const context = page.context();
   const pages = context.pages();
@@ -18,16 +18,21 @@ async function closeFinished(page, { finished, started, session }, documentIdent
     if (tab.frames().length !== 1) return null;
     if (pages.length === 1 && tab.url() === 'about:blank') {
       // Resume with no unique match navigates the extension connect page to a fresh blank.
-      return tab.evaluate(({ started, session }) => {
+      return tab.evaluate(({ started, session, reviewed }) => {
         const entries = navigation.entries();
         const previous = entries[0]?.url;
-        if (opener || history.length !== 2 || entries.length !== 2 ||
-            previous?.split('?')[0] !== 'chrome-extension://mmlmfjhmonkocbjadbfplnigmagldckm/connect.html' ||
-            new URL(previous).searchParams.get('tabGroupTitle') !== session ||
+        if (opener || location.href !== 'about:blank' || document.readyState !== 'complete' ||
             document.documentElement.innerHTML !== '<head></head><body></body>') return null;
+        // Some disconnected blanks have no surviving connection history. Only a
+        // companion-reviewed singleton can use this path, never a fresh fallback.
+        if (reviewed && history.length === 1 && entries.length === 0 && performance.timeOrigin < started &&
+            !document.referrer && !window.name && !history.state && !window.onbeforeunload) return '--empty-bootstrap';
+        if (history.length !== 2 || entries.length !== 2 ||
+            previous?.split('?')[0] !== 'chrome-extension://mmlmfjhmonkocbjadbfplnigmagldckm/connect.html' ||
+            new URL(previous).searchParams.get('tabGroupTitle') !== session) return null;
         if (performance.timeOrigin >= started) return 'bootstrap';
         return '--empty-bootstrap';
-      }, { started, session });
+      }, { started, session, reviewed });
     }
     if (emptyOnly || !/^https?:\/\//.test(tab.url())) return null;
     return tab.evaluate(documentIdentity, checkEdits);
@@ -52,7 +57,7 @@ async function closeFinished(page, { finished, started, session }, documentIdent
   return { closed, bootstrapClosed: false };
 }
 
-async function resume(cli, profile, session, finished) {
+async function resume(cli, profile, session, finished, reviewed = false) {
   const { HOME, PATH, PLAYWRIGHT_MCP_EXTENSION_TOKEN } = process.env;
   if (!PLAYWRIGHT_MCP_EXTENSION_TOKEN?.trim() || !cli?.startsWith('/') || !cli.endsWith('/@playwright/mcp/cli.js')) {
     throw new Error('Missing official MCP setup');
@@ -82,7 +87,7 @@ async function resume(cli, profile, session, finished) {
       if (id === 1 && !initialized) {
         initialized = true;
         send({ method: 'notifications/initialized' });
-        const code = 'page => (' + closeFinished + ')(page,' + JSON.stringify({ finished, started, session }) + ',' + documentIdentity + ')';
+        const code = 'page => (' + closeFinished + ')(page,' + JSON.stringify({ finished, started, session, reviewed }) + ',' + documentIdentity + ')';
         send({ id: 2, method: 'tools/call', params: { name: 'browser_run_code_unsafe', arguments: { code } } });
       }
       if (id === 2 && initialized) {
@@ -125,7 +130,7 @@ async function runCompanion(extensionId, profile, command) {
   const origin = 'chrome-extension://' + extensionId;
   const nonce = randomBytes(24).toString('hex');
   const expires = Date.now() + 20000;
-  const list = command.action === 'list';
+  const readOnly = command.action === 'list' || command.action === 'review';
   const result = Promise.withResolvers();
   let step = 'task';
   const server = createServer(async (req, res) => {
@@ -142,12 +147,21 @@ async function runCompanion(extensionId, profile, command) {
     try {
       let body = '';
       for await (const chunk of req) {
-        if (body.length + chunk.length > (list ? 256 * 1024 : 128)) throw new Error('Invalid result');
+        if (body.length + chunk.length > (readOnly ? 256 * 1024 : 128)) throw new Error('Invalid result');
         body += chunk;
       }
       const reply = JSON.parse(body);
       let summary;
-      if (list) {
+      if (command.action === 'review') {
+        summary = reply.map(({ group, tab, suffix, grey, idle, host }) => {
+          if (!Number.isSafeInteger(group) || group < -1 || !Number.isSafeInteger(tab) || tab <= 0 ||
+              typeof suffix !== 'string' || (suffix !== '' && !/^ #[0-9a-f]{24}$/.test(suffix)) ||
+              typeof grey !== 'boolean' || typeof idle !== 'boolean' ||
+              (host !== null && !validHost(host)) ||
+              (command.host && host !== command.host)) throw new Error('Invalid tab');
+          return { group, tab, suffix, grey, idle, host };
+        });
+      } else if (command.action === 'list') {
         summary = inventoryResult(profile, reply);
       } else {
         const { closed } = reply;
@@ -182,18 +196,55 @@ async function runCompanion(extensionId, profile, command) {
 
 const useExtension = process.argv[2] === '--extension-id';
 const [client, profile, session, ...finished] = process.argv.slice(useExtension ? 3 : 2);
-const list = useExtension && session === '--list';
-try {
+const option = useExtension && session;
+async function main() {
+  if (!/^(Default|Profile [1-9]\d*)$/.test(profile)) throw new Error('Invalid profile');
+  if (option === '--list' && !finished.length) return runCompanion(client, profile, { action: 'list' });
+
+  if (option === '--review-host' || option === '--close-host') {
+    const [host, group, ...ids] = finished;
+    if (!validHost(host)) throw new Error('Invalid host');
+    if (option === '--review-host') {
+      if (finished.length !== 1) throw new Error('Unexpected selection');
+      return runCompanion(client, profile, { action: 'review', host });
+    }
+    if (!/^(?:-1|\d+)$/.test(group) || !ids.length || !ids.every(id => /^[1-9]\d*$/.test(id))) throw new Error('Invalid selection');
+    return runCompanion(client, profile, { action: 'close-host', host, groupId: Number(group), finished: ids.map(Number) });
+  }
+
+  if (option === '--review' || option === '--close-blanks') {
+    const [label, cli, ...ids] = finished;
+    if (!label?.trim() || label.startsWith('-')) throw new Error('Invalid label');
+    if (option === '--review' && finished.length !== 1) throw new Error('Unexpected selection');
+    if (option === '--close-blanks' && (!ids.length || !ids.every(id => /^\d+$/.test(id)) ||
+        new Set(ids).size !== ids.length)) throw new Error('Invalid selection');
+    const rows = await runCompanion(client, profile, { action: 'review', session: label });
+    if (option === '--review') return rows;
+
+    // Chrome can hide URLs. Verify the actual blank through the official extension.
+    const result = { closed: 0, skipped: ids.length, bootstrapClosed: 0 };
+    for (const row of rows) {
+      if (!ids.includes(String(row.group)) || !row.grey || !row.idle || row.host !== null || !row.suffix ||
+          rows.some(other => other !== row && (other.suffix === row.suffix || other.group === row.group))) continue;
+      const reply = await resume(cli, profile, label + row.suffix, ['--empty-bootstrap'], true);
+      result.closed += reply.closed;
+      result.skipped -= reply.closed;
+      result.bootstrapClosed += Number(reply.bootstrapClosed);
+    }
+    return result;
+  }
+
   const emptyOnly = !useExtension && finished.length === 1 && finished[0] === '--empty-bootstrap' &&
     session?.trim() && !session.startsWith('-');
-  if (!/^(Default|Profile [1-9]\d*)$/.test(profile) ||
-      !(emptyOnly || (list && !finished.length) || validTask(session, finished))) throw new Error('Invalid cleanup request');
-  const result = useExtension
-    ? await runCompanion(client, profile, list ? { action: 'list' } : { session, finished })
-    : await resume(client, profile, session, finished);
-  console.log(JSON.stringify(result));
+  if (!emptyOnly && !validTask(session, finished)) throw new Error('Invalid cleanup request');
+  return useExtension ? runCompanion(client, profile, { session, finished }) : resume(client, profile, session, finished);
+}
+
+try {
+  console.log(JSON.stringify(await main()));
 } catch {
-  console.error(list ? 'Inventory unavailable. Check the authorized Chrome profile and companion.' :
+  console.error(['--list', '--review', '--review-host'].includes(option) ?
+    'Inventory unavailable. Check the authorized Chrome profile and companion.' :
     'Cleanup unverified. Check the authorized browser setup and task IDs. Do not replay.');
   process.exitCode = 1;
 }
