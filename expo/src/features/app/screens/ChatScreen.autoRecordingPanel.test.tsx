@@ -55,7 +55,7 @@ const mockMarkFileUnavailable = jest.fn();
 const mockRenameBoardFile = jest.fn();
 const mockMarkSessionReadManually = jest.fn();
 const mockAddSkiaBoardSession = jest.fn();
-const mockAcknowledgeAttention = jest.fn();
+let mockAcknowledgeAttention = jest.fn();
 const mockMarkSessionRead = jest.fn();
 const mockMarkSessionUnread = jest.fn();
 const mockHydratePanelFromSessionHistory = jest.fn(async () => "applied");
@@ -1002,6 +1002,17 @@ describe("ChatScreen voice input", () => {
 
   it("acknowledges attention only when the correct chat becomes visible and ready", async () => {
     const previous = AppState.currentState;
+    const originalAcknowledge = mockAcknowledgeAttention;
+    const listeners = new Set<(state: typeof previous) => void>();
+    const addEventListener = AppState.addEventListener;
+    AppState.addEventListener = (event, listener) => {
+      if (event === "change") listeners.add(listener);
+      return { remove: () => { listeners.delete(listener); } };
+    };
+    const changeAppState = (state: typeof previous) => act(async () => {
+      AppState.currentState = state;
+      listeners.forEach((listener) => listener(state));
+    });
     AppState.currentState = "active";
     mockAcknowledgeAttention.mockClear();
     mockPanelBackendId = "claude";
@@ -1013,8 +1024,20 @@ describe("ChatScreen voice input", () => {
       expect(mockAcknowledgeAttention).not.toHaveBeenCalled();
       await screen.rerender(chat(true, false));
       expect(mockAcknowledgeAttention.mock.calls).toEqual([["claude", "session-1"]]);
+
+      await changeAppState("background");
+      // A new board snapshot supplies an acknowledgement bound to the new signal.
+      mockAcknowledgeAttention = jest.fn();
+      await screen.rerender(chat(true, false));
+      await changeAppState("inactive");
+      expect(mockAcknowledgeAttention).not.toHaveBeenCalled();
+      await changeAppState("active");
+      expect(mockAcknowledgeAttention.mock.calls).toEqual([["claude", "session-1"]]);
       await screen.unmount();
+      expect(listeners.size).toBe(0);
     } finally {
+      AppState.addEventListener = addEventListener;
+      mockAcknowledgeAttention = originalAcknowledge;
       AppState.currentState = previous;
     }
   });
