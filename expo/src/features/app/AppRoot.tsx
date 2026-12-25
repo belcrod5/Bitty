@@ -3331,7 +3331,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     }
 
     let codexRelayAttached = false;
-    if (!restoredInFlight && hasRunningTurn) {
+    if (!restoredInFlight && hasRunningTurn && !hasInFlightReplyRequestForThread(nextSessionId)) {
       codexRelayAttached = startCodexRelayObserverForSession(nextSessionId, {
         directory,
         agentBackendId: restored.sourceKind === "agent" ? restored.backendId : undefined,
@@ -4870,7 +4870,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
   ]);
   const {
     applyActive: applyLateActiveSessionLiveState,
-    applyPanel: applyLatePanelSessionLiveState,
+    applyPanel: applyPanelSessionLiveState,
   } = useSessionLiveStateController({
     settingsLoaded,
     selectedSessionId: selectedLlmSessionId,
@@ -5691,33 +5691,16 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         messageCount: snapshot.conversationMessages.length,
         preservedRuntimeConversation: hydrationConversation.preserveRuntimeConversation,
       }, { throttleMs: 0 });
-      if (restoredResponding && snapshot.selectedSessionId) {
-        const runningStartedAtMsRaw = Date.parse(String(restored.runningTurn?.startedAt || ""));
-        const relayAttached = startCodexRelayObserverForSession(snapshot.selectedSessionId, {
-          directory: restoredDirectory,
-          agentBackendId: restored.sourceKind === "agent" ? restored.backendId : undefined,
-          startedAtMs: Number.isFinite(runningStartedAtMsRaw) ? runningStartedAtMsRaw : Date.now(),
-          reason: "session_restored_running_turn",
-          // 承認待ち復元はpending approvalを再送するためwatermarkを無視する。
-          ignoreWatermark: snapshot.selectedThreadStatusType === "waiting_approval",
-        });
-        logSessionDiag("panel_runtime_hydrate_session_player_attach", {
-          diagnosticCycleId,
-          panelId,
-          sessionId: snapshot.selectedSessionId,
-          directory: restoredDirectory,
-          relayAttached,
-          selectedThreadStatusType: snapshot.selectedThreadStatusType,
-        }, { throttleMs: 0 });
-      }
-      const runtimeAtHydrationApply = getConversationRuntimePreview(snapshot.selectedSessionId);
-      applyLatePanelSessionLiveState({
+      applyPanelSessionLiveState({
+        diagnosticCycleId,
         restored,
         snapshot,
         panelId,
         directory: restoredDirectory,
-        requestStartedAtMsAtHydrationApply: runtimeAtHydrationApply?.requestStartedAtMs ?? null,
-        executionGenerationAtHydrationApply: Number(runtimeAtHydrationApply?.executionGeneration) || 0,
+        requestStartedAtMsAtHydrationApply: expectedRequestStartedAtMs,
+        completedAtMs: runtimeAfterHydration.request?.lifecycle === "completed"
+          ? runtimeAfterHydration.request.completedAtMs : null,
+        executionGenerationAtHydrationApply: runtimeAfterHydration.executionGeneration,
         isCurrent: isCurrentHydration,
       });
       return "applied" as const;
@@ -5762,12 +5745,11 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     }
   }, [
     beginPanelHydration,
-    applyLatePanelSessionLiveState,
+    applyPanelSessionLiveState,
     buildConversationMessage,
     createEmptyPanelRuntimeSnapshot,
     createPanelRuntimeSnapshot,
     fetchRunnerSessionMessagesCached,
-    getConversationRuntimePreview,
     getConversationRuntimeSnapshot,
     logSessionDiag,
     registerSessionHistoryPage,
@@ -5775,7 +5757,6 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     registeredDirectories,
     sessionMarkerColorsById,
     sessionTitleOverridesById,
-    startCodexRelayObserverForSession,
     upsertConversationRuntimeSnapshot,
   ]);
   const applyOlderSessionHistoryPageToState = useApplySessionHistoryPage({
