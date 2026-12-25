@@ -545,6 +545,61 @@ test.each([true, false])("attention highlights a read panel independently of unr
   expect(screen.queryByTestId(outline)).toBeNull();
 });
 
+test.each([false, true])("edge arrows follow the camera and move to the nearest alert without opening it (reduceMotion=%s)", async (reduceMotion) => {
+  mockReduceMotion = reduceMotion;
+  const target = (cardId: string, col: number, row: number) => ({
+    ...mockDefaultSession, cardId, col, row, title: cardId, sessionId: cardId, needsAttention: true,
+  });
+  mockSessions = [target("far", 5, 1), target("near", 3, 1), target("corner", -3, -3), target("partial", 2, 1)];
+  const open = jest.fn();
+  const reanimated = require("react-native-reanimated");
+  const reaction = jest.spyOn(reanimated, "useAnimatedReaction");
+  // Reanimated's mock has no UI frame loop. Run the projection after each viewport change.
+  const project = async () => act(async () => {
+    const [prepare, update] = reaction.mock.calls.at(-1)! as [() => unknown[], (next: unknown[], prior: null) => void];
+    update(prepare(), null);
+  });
+  try {
+    const screen = await render(<SkiaMiniBoardScreen onStartNewSessionInDirectory={jest.fn()} openSessionHistoryPopup={open} />);
+    await fireEvent(screen.getByTestId("skia-board-canvas-host"), "layout", {
+      nativeEvent: { layout: { x: 0, y: 0, width: 800, height: 600 } },
+    });
+    await fireEvent(screen.getByTestId("skia-attention-arrows"), "layout", {
+      nativeEvent: { layout: { x: 6, y: 54, width: 788, height: 480 } },
+    });
+    await project();
+    const right = screen.getByLabelText("重要なパネル「near」へ移動、同じ方向に2件");
+    expect(StyleSheet.flatten(right.props.style)).toMatchObject({ left: 744, top: 218 });
+    expect(StyleSheet.flatten(screen.getByTestId("skia-attention-arrow-corner").props.style))
+      .toMatchObject({ left: 0, top: 0 });
+    expect(screen.queryByTestId("skia-attention-arrow-partial")).toBeNull();
+    reanimated.withTiming.mockClear();
+    await fireEvent.press(right);
+    expect(mockMarkViewportInteraction).toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    expect(mockMarkSessionRead).not.toHaveBeenCalled();
+    const animation = reanimated.withTiming.mock.calls;
+    expect(animation.map(([value]: number[]) => value)).toEqual([1, -617, 90]);
+    expect(animation[0][1].duration).toBe(reduceMotion ? 0 : 300);
+    expect(animation[0][2]).toBeUndefined();
+    mockPersistViewport.mockClear();
+    animation[1][2](false);
+    expect(mockPersistViewport).not.toHaveBeenCalled();
+    animation[1][2](true);
+    expect(mockPersistViewport).toHaveBeenCalledWith(-617, 90, 1);
+    await project();
+    expect(screen.queryByTestId("skia-attention-arrow-near")).toBeNull();
+    expect(screen.getByTestId("skia-attention-arrow-far")).toBeTruthy();
+    expect(screen.getAllByTestId(`skia-outline:${VISUAL_THEMES.standard.colors.warningBorderStrong}`)).toHaveLength(4);
+    await act(async () => gestureRegistry().DoubleTap.onEnd({ x: 400, y: 300 }, true));
+    await project();
+    expect(screen.queryByTestId("skia-attention-arrow-far")).toBeNull();
+    await screen.unmount();
+  } finally {
+    reaction.mockRestore();
+  }
+});
+
 test("places each actor on the verified target and retains parallel work after one completion", () => {
   const ref = { backendId: "claude", nativeSessionId: "session-1" };
   const orchestrators = [
