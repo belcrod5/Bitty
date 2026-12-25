@@ -137,7 +137,7 @@ jest.mock("@shopify/react-native-skia", () => {
     Picture: PictureStub,
     vec: (x: number, y: number) => ({ x, y }),
     useImage: () => (globalThis as Record<string, unknown>).__skiaBoardTestImage || null,
-    RoundedRect: Stub,
+    RoundedRect: ({ color }: { color: string }) => ReactModule.createElement(View, { testID: `skia-outline:${color}` }),
     FontWeight: { Bold: 700 },
     PaintStyle: { Fill: 0, Stroke: 1 },
     StrokeCap: { Butt: 0, Round: 1, Square: 2 },
@@ -264,6 +264,7 @@ jest.mock("react-native-reanimated", () => {
       },
     }).current,
     withTiming: jest.fn(actualMock.withTiming),
+    withRepeat: jest.fn(actualMock.withRepeat),
     // 実mockのwithDecayは即座にcallback(true)で完了扱いになるため、
     // 「減衰中に新しいタッチで止める」流れを検証できるよう完了させない。
     withDecay: jest.fn(() => 0),
@@ -415,6 +416,7 @@ const mockDefaultSession = {
   updatedAtLabel: "1分前",
   markerColor: "none" as const,
   unread: false,
+  needsAttention: false,
   isResponding: false,
   waitingForUserInput: false,
   hasScheduledExecution: false,
@@ -526,6 +528,21 @@ beforeEach(() => {
   mockMarkViewportInteraction.mockClear();
   mockSessions = [mockDefaultSession];
   mockSections = [];
+});
+
+test.each([true, false])("attention highlights a read panel independently of unread (reduceMotion=%s)", async (reduceMotion) => {
+  mockReduceMotion = reduceMotion;
+  const { withRepeat } = require("react-native-reanimated") as { withRepeat: jest.Mock };
+  withRepeat.mockClear();
+  mockSessions = [{ ...mockDefaultSession, needsAttention: true }];
+  const board = () => <SkiaMiniBoardScreen onStartNewSessionInDirectory={jest.fn()} openSessionHistoryPopup={jest.fn()} />;
+  const screen = await render(board());
+  const outline = `skia-outline:${VISUAL_THEMES.standard.colors.warningBorderStrong}`;
+  expect(screen.getByTestId(outline)).toBeTruthy();
+  expect(withRepeat).toHaveBeenCalledTimes(reduceMotion ? 0 : 1);
+  mockSessions = [{ ...mockDefaultSession, unread: true }];
+  await screen.rerender(board());
+  expect(screen.queryByTestId(outline)).toBeNull();
 });
 
 test("places each actor on the verified target and retains parallel work after one completion", () => {

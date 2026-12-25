@@ -55,6 +55,7 @@ const mockMarkFileUnavailable = jest.fn();
 const mockRenameBoardFile = jest.fn();
 const mockMarkSessionReadManually = jest.fn();
 const mockAddSkiaBoardSession = jest.fn();
+const mockAcknowledgeAttention = jest.fn();
 const mockMarkSessionRead = jest.fn();
 const mockMarkSessionUnread = jest.fn();
 const mockHydratePanelFromSessionHistory = jest.fn(async () => "applied");
@@ -278,6 +279,7 @@ jest.mock("../hooks/useWorkspaceFileMutations", () => ({
 jest.mock("../contexts/SkiaBoardContext", () => ({
   useSkiaBoard: () => ({
     addSession: mockAddSkiaBoardSession,
+    acknowledgeAttention: mockAcknowledgeAttention,
     hasSession: (sessionId: string) => mockSkiaBoardSessionIds.has(sessionId),
     addFile: mockAddSkiaBoardFile,
     removeFile: mockRemoveSkiaBoardFile,
@@ -996,6 +998,25 @@ describe("ChatScreen voice input", () => {
     await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
     expect(screen.queryByLabelText("スケジュール実行予定あり")).toBeNull();
     await screen.unmount();
+  });
+
+  it("acknowledges attention only when the correct chat becomes visible and ready", async () => {
+    const previous = AppState.currentState;
+    AppState.currentState = "active";
+    mockAcknowledgeAttention.mockClear();
+    mockPanelBackendId = "claude";
+    const chat = (visible: boolean, loading: boolean) =>
+      <ChatScreen panelId="panel-a" visible={visible} showPopupMessagesSkeleton={loading} />;
+    try {
+      const screen = await render(chat(false, false));
+      await screen.rerender(chat(true, true));
+      expect(mockAcknowledgeAttention).not.toHaveBeenCalled();
+      await screen.rerender(chat(true, false));
+      expect(mockAcknowledgeAttention.mock.calls).toEqual([["claude", "session-1"]]);
+      await screen.unmount();
+    } finally {
+      AppState.currentState = previous;
+    }
   });
 
   it.each([false, true])("reflects board placement independently of the clock (popup=%s)", async (popup) => {

@@ -30,6 +30,7 @@ const usage = `Usage:
   bitty-session.mjs workspaces
   bitty-session.mjs sessions --cwd <path> [--backend <id|all>] [--cursor <cursor>]
   bitty-session.mjs board
+  bitty-session.mjs board-attention --context <context>
   bitty-session.mjs board-apply < board-ops.json
   bitty-session.mjs board-remove --session <id> [--backend <id>] [--cwd <path>]
   bitty-session.mjs models --backend <id>
@@ -341,6 +342,11 @@ async function main() {
     assertOptions(opts, ["--cwd", "--backend", "--cursor"]);
     result = await http(token, "/agent/sessions", {
       cwd: required(opts, "--cwd"), backendId: opts["--backend"] || "all", cursor: opts["--cursor"],
+    });
+  } else if (command === "board-attention") {
+    assertOptions(opts, ["--context"]);
+    result = await http(token, "/skia-board/attention", null, {
+      method: "POST", body: JSON.stringify({ context: required(opts, "--context") }),
     });
   } else if (command === "board") {
     assertOptions(opts, []);

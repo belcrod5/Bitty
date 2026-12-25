@@ -42,6 +42,7 @@ import {
   useFrameCallback,
   useSharedValue,
   withDecay,
+  withRepeat,
   withTiming,
   withSequence,
   type SharedValue,
@@ -396,6 +397,7 @@ type BoardCardProps = {
   theme: VisualTheme;
   selected: boolean;
   selectionOpacity: SharedValue<number>;
+  attentionOpacity: SharedValue<number>;
   titleFontSize: number;
   bodyFontSize: number;
   runnerUrl: string;
@@ -413,6 +415,7 @@ const BoardCard = memo(function BoardCard({
   theme,
   selected,
   selectionOpacity,
+  attentionOpacity,
   titleFontSize,
   bodyFontSize,
   runnerUrl,
@@ -704,6 +707,13 @@ const BoardCard = memo(function BoardCard({
   return (
     <Group transform={transform}>
       <Picture picture={picture} />
+      {isSession && item.needsAttention ? (
+        <RoundedRect
+          x={4} y={4} width={cardWidth - 8} height={cardHeight - 8} r={11}
+          style="stroke" strokeWidth={5}
+          color={theme.colors.warningBorderStrong} opacity={attentionOpacity}
+        />
+      ) : null}
       {selected ? (
         <RoundedRect
           x={0} y={0} width={cardWidth} height={cardHeight} r={14}
@@ -824,6 +834,17 @@ export function SkiaMiniBoardScreen({
     updateBoardCardAppearance,
     tidyBoard,
   } = useSkiaMiniChatSessions();
+  const attentionOpacity = useSharedValue(1);
+  const pulseAttention = activeScreen === "skia_board" && reduceMotion === false
+    && items.some((item) => item.kind === "session" && item.needsAttention);
+  useEffect(() => {
+    if (!pulseAttention) return;
+    attentionOpacity.value = withRepeat(withTiming(0.25, { duration: 650 }), -1, true);
+    return () => {
+      cancelAnimation(attentionOpacity);
+      attentionOpacity.value = 1;
+    };
+  }, [attentionOpacity, pulseAttention]);
   const activityImages = useRef(new Map<string, { image: SkImage | null; version: number }>());
   const activityImageVersion = useRef(0);
   const activityPlacement = useMemo(() => {
@@ -2124,6 +2145,7 @@ export function SkiaMiniBoardScreen({
                     theme={theme}
                     selected={item.cardId === selectedCardId}
                     selectionOpacity={selectionOpacity}
+                    attentionOpacity={attentionOpacity}
                     titleFontSize={titleFontSize}
                     bodyFontSize={bodyFontSize}
                     runnerUrl={runnerUrl}

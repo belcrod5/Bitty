@@ -118,7 +118,10 @@ for (const state of ["foreground", "background", "offline"]) {
     assert.equal(replay.runId, first.runId); assert.equal(accepted.length, 3);
     snapshot(); // Ordinary app snapshots must not invalidate reserved contexts.
     assert.equal(control.getContext("owner", contextId(prior)).status, "ready");
-    for (const value of accepted) assert.throws(() => control.resolveBrowserContext("owner", contextId(value)), { code: "context_expired" });
+    for (const value of accepted) {
+      assert.throws(() => control.resolveBrowserContext("owner", contextId(value)), { code: "context_expired" });
+      assert.equal(service.sessionForActiveTurn(value.id, "owner"), null);
+    }
     if (state === "background") snapshot(false);
     if (state === "offline") control.disconnect(ws);
     await service.interrupt(cancelled.runId, { subjectId: "owner" });
@@ -126,11 +129,15 @@ for (const state of ["foreground", "background", "offline"]) {
     releaseCompact(); await compact;
     while (observed.length < 1) await new Promise((resolve) => setImmediate(resolve));
     assert.equal(observed[0].context, contextId(accepted[0]));
+    assert.deepEqual(service.sessionForActiveTurn(observed[0].context, "owner"), target.sessionRef);
+    assert.equal(service.sessionForActiveTurn(observed[0].context, "other"), null);
+    assert.equal(service.sessionForActiveTurn(undefined, "owner"), null);
     assert.deepEqual(control.resolveBrowserContext("owner", observed[0].context).origin.target, target);
     assert.throws(() => control.resolveBrowserContext("other", observed[0].context), { code: "context_expired" });
     assert.throws(() => control.resolveBrowserContext("owner", contextId(prior)), { code: "context_expired" });
     assert.throws(() => control.resolveBrowserContext("owner", contextId(accepted[1])), { code: "context_expired" });
     releaseFirst(); await first.completion;
+    assert.equal(service.sessionForActiveTurn(observed[0].context, "owner"), null);
     while (observed.length < 2) await new Promise((resolve) => setImmediate(resolve));
     assert.equal(observed[1].context, contextId(accepted[1]));
     assert.equal(control.resolveBrowserContext("owner", observed[1].context).deviceSessionId, "phone-auth");

@@ -22,6 +22,7 @@ function message(error) {
 export function createSkiaBoardHttpHandler({
   service,
   ingest = null,
+  sessionForActiveTurn,
   readJsonBody,
   json,
   activity,
@@ -35,6 +36,18 @@ export function createSkiaBoardHttpHandler({
         // スロットルと失敗の握り込みは ingest 側が持つ。
         if (ingest) await ingest.sweep();
         return service.getBoard();
+      },
+    },
+    "/skia-board/attention": {
+      method: "POST",
+      maxBytes: 1024,
+      handle: async (body) => {
+        const ref = sessionForActiveTurn(body?.context);
+        if (!ref) return { status: "no_active_session" };
+        if (await service.requestAttention(ref)) return { status: "applied" };
+        // A new chat may resolve before the first turn-completion ingest.
+        await ingest?.sweep({ force: true });
+        return { status: await service.requestAttention(ref) ? "applied" : "not_on_board" };
       },
     },
     "/skia-board/ops": {

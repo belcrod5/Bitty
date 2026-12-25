@@ -19,6 +19,7 @@ async function withHandler(fn) {
     const handler = createSkiaBoardHttpHandler({
       service,
       ingest: { sweep: async () => {}, getIngestDirectories: async () => ["/current"] },
+      sessionForActiveTurn: (id) => id === "ctx_live" ? { backendId: "claude", nativeSessionId: "session-1" } : null,
       runnerToken: RUNNER_TOKEN,
       parseAuthToken: (req) => req.auth || "",
       readJsonBody: async (req) => req.body ?? {},
@@ -54,6 +55,24 @@ test("ignores unrelated paths and rejects bad auth and methods", async () => {
 
     const wrongMethod = await call("POST", "/skia-board", {});
     assert.deepEqual(wrongMethod.response, { status: 405, payload: { error: "method_not_allowed" } });
+  });
+});
+
+test("attention requires auth and a live originating turn, and respects excluded panels", async () => {
+  await withHandler(async (call) => {
+    const post = async (context, auth) => (await call("POST", "/skia-board/attention", { context }, auth)).response;
+    assert.equal((await post("ctx_live", "wrong")).status, 401);
+    assert.deepEqual((await post("ctx_invalid")).payload, { status: "no_active_session" });
+    const board = importableBoard();
+    Object.assign(board.cards[0], { backendId: "claude", attentionId: "forged" });
+    const imported = await call("POST", "/skia-board/import", { board });
+    assert.equal(imported.response.payload.board.cards[0].attentionId, undefined);
+    assert.deepEqual(await post("ctx_live"), { status: 200, payload: { status: "applied" } });
+    const snapshot = (await call("GET", "/skia-board")).response.payload;
+    assert.ok(snapshot.board.cards[0].attentionId);
+    await call("POST", "/skia-board/ops", { baseRevision: snapshot.revision,
+      ops: [{ type: "removeCard", cardId: "session:session-1" }] });
+    assert.deepEqual((await post("ctx_live")).payload, { status: "not_on_board" });
   });
 });
 

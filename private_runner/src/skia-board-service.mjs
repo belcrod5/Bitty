@@ -80,6 +80,15 @@ const OP_APPLIERS = {
     op.row
   ),
   addCard: (board, op) => addSkiaBoardCard(board, op.card),
+  acknowledgeAttention: (board, op) => {
+    if (!op.attentionId) throw new SkiaBoardValidationError("attentionId is required");
+    const index = board.cards.findIndex((card) => card.kind === "session" && card.attentionId === op.attentionId);
+    if (index < 0) return board;
+    const cards = board.cards.slice();
+    const { attentionId, ...card } = cards[index];
+    cards[index] = card;
+    return { ...board, cards };
+  },
   removeCard: (board, op) => removeSkiaBoardCard(board, String(op.cardId || "")),
   upsertSection: (board, op) => upsertSkiaBoardSection(board, op.section),
   removeSection: (board, op) => removeSkiaBoardSectionById(board, op.sectionId),
@@ -177,7 +186,7 @@ export function createSkiaBoardService({
       origin,
       userEdited: parsed.userEdited === true,
       initializedAt: typeof parsed.initializedAt === "string" ? parsed.initializedAt : null,
-      board: origin ? normalizeSkiaBoardState(parsed.board) : null,
+      board: origin ? normalizeSkiaBoardState(parsed.board, { restoreAttention: true }) : null,
     };
   }
 
@@ -258,6 +267,22 @@ export function createSkiaBoardService({
     return buildSnapshot();
   }
 
+  function requestAttention({ backendId, nativeSessionId }) {
+    return serialize(async () => {
+      const board = store.board;
+      if (!board) return false;
+      const index = board.cards.findIndex((card) => card.kind === "session"
+        && card.backendId === backendId && card.sessionId === nativeSessionId);
+      if (index < 0) return false;
+      // Each request has its own identity so replaying a queued acknowledgement
+      // after a revision conflict can never clear a newer signal.
+      const cards = board.cards.slice();
+      cards[index] = { ...cards[index], attentionId: randomUUID() };
+      await commit({ ...store, revision: store.revision + 1, board: { ...board, cards } });
+      return true;
+    });
+  }
+
   function validateOps(body) {
     if (!body || typeof body !== "object" || Array.isArray(body)) {
       throw new SkiaBoardValidationError("request body must be an object");
@@ -298,7 +323,7 @@ export function createSkiaBoardService({
       await commit({
         ...store,
         revision: store.revision + 1,
-        userEdited: true,
+        userEdited: store.userEdited || body.ops.some((op) => op.type !== "acknowledgeAttention"),
         board,
       });
       return buildSnapshot();
@@ -358,6 +383,7 @@ export function createSkiaBoardService({
 
   return {
     getBoard,
+    requestAttention,
     applyOps,
     importBoard,
     ingestSessions,

@@ -46,6 +46,7 @@ export type SkiaMiniChatSession = {
   lastMessageContent: string;
   updatedAtLabel: string;
   unread: boolean;
+  needsAttention?: boolean;
   isResponding: boolean;
   waitingForUserInput: boolean;
   hasScheduledExecution: boolean;
@@ -438,6 +439,7 @@ export function useSkiaMiniChatSessions() {
           : "",
         updatedAtLabel: formatSkiaMiniChatUpdatedAt(candidate.updatedAt, nowMs),
         unread: isLlmSessionUnread(candidate),
+        needsAttention: Boolean(card.attentionId),
         isResponding,
         waitingForUserInput: pendingUserInput?.has(sessionKey) ?? false,
         hasScheduledExecution: candidate.backendId === "codex" && scheduledThreadIds.has(candidate.sessionId),

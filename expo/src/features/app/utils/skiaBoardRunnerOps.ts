@@ -26,6 +26,7 @@ export type SkiaBoardOp =
   | { type: "moveCard"; cardId: string; col: number; row: number }
   | { type: "addCard"; card: SkiaBoardAddCardPayload }
   | { type: "removeCard"; cardId: string }
+  | { type: "acknowledgeAttention"; attentionId: string }
   | { type: "upsertSection"; section: SkiaBoardSection }
   | { type: "removeSection"; sectionId: string }
   | { type: "updateCardAppearance"; cardId: string; displayNameOverride?: string; imagePath?: string }
@@ -67,6 +68,15 @@ export function applySkiaBoardOpLocally(state: SkiaBoardState, op: SkiaBoardOp):
         return addSkiaBoardFile(state, { rootDir: card.rootDir, path: card.path });
       }
       return addSkiaBoardDirectory(state, { directory: card.directory });
+    }
+    case "acknowledgeAttention": {
+      const index = state.cards.findIndex((card) => card.kind === "session" && card.attentionId === op.attentionId);
+      const card = state.cards[index];
+      if (card?.kind !== "session") return state;
+      const cards = state.cards.slice();
+      const { attentionId, ...rest } = card;
+      cards[index] = rest;
+      return { ...state, cards };
     }
     case "removeCard": {
       if (op.cardId.startsWith("session:")) {

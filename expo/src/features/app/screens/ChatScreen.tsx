@@ -19,6 +19,7 @@ import {
   ActivityIndicator,
   Alert,
   Animated,
+  AppState,
   DeviceEventEmitter,
   Image,
   PanResponder,
@@ -122,6 +123,7 @@ type ChatScreenProps = {
   onPopupHeaderDragMove?: (offsetY: number) => void;
   onPopupHeaderDragEnd?: (offsetY: number, velocityY: number) => void;
   showPopupMessagesSkeleton?: boolean;
+  visible?: boolean;
 };
 type ChatScrollDiagnosticState = {
   contentHeight: number;
@@ -174,6 +176,7 @@ export function ChatScreen({
   onPopupHeaderDragMove,
   onPopupHeaderDragEnd,
   showPopupMessagesSkeleton = false,
+  visible = true,
 }: ChatScreenProps) {
   const styles = useAppStyles();
   const { theme } = useVisualTheme();
@@ -285,6 +288,7 @@ export function ChatScreen({
   } = useChatScreen();
   const {
     hasSession: hasSkiaBoardSession,
+    acknowledgeAttention,
     addFile: addSkiaBoardFile,
     removeFile: removeSkiaBoardFile,
     hasFile: hasSkiaBoardFile,
@@ -663,6 +667,19 @@ export function ChatScreen({
   const messageIndexById = useMemo(() => new Map(conversationMessagesForView.map((message, index) => [message.id, index])), [conversationMessagesForView]);
   const showMessagesSkeletonForView = isMiniBoardPopupMode && (showPopupMessagesSkeleton || panelHydrating)
     && !(panelSnapshot.historyVerified === false && conversationMessagesForView.length > 0);
+  useEffect(() => {
+    if (!visible || !selectedSessionIdForView || !selectedSessionMaterializedForView
+      || showMessagesSkeletonForView || panelSnapshot.historyVerified === false) return;
+    if (AppState.currentState === "active") {
+      acknowledgeAttention(backendIdForView, selectedSessionIdForView);
+      return;
+    }
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") acknowledgeAttention(backendIdForView, selectedSessionIdForView);
+    });
+    return () => subscription.remove();
+  }, [acknowledgeAttention, backendIdForView, panelSnapshot.historyVerified, selectedSessionIdForView,
+    selectedSessionMaterializedForView, showMessagesSkeletonForView, visible]);
   const connectionDataSync = useMemo<RunnerWsDataSyncStatus>(() => {
     const selectedSessionIdForSync = isPanelSnapshotView
       ? String(panelSnapshot.selectedSessionId || "").trim()

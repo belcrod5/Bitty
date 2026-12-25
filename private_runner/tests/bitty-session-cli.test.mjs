@@ -43,6 +43,20 @@ async function fixture(t, handler) {
 const ready = { context: 'ctx_current', status: 'ready', epoch: 'epoch-1', expectedGeneration: 7 };
 const send = (response, value) => response.end(JSON.stringify(value));
 
+test('board-attention makes one authenticated POST with only the turn context', async t => {
+  const f = await fixture(t, (_, response) => send(response, { status: 'applied' }));
+  const result = await f.run(['board-attention', '--context', 'ctx_current']);
+  assert.equal(result.code, 0);
+  assert.deepEqual(JSON.parse(result.stdout), { status: 'applied' });
+  assert.equal((await f.run(['board-attention', '--context', 'ctx_current', '--session', 'other'])).code, 1);
+  assert.equal(f.requests.length, 1);
+  const [request] = f.requests;
+  assert.equal(request.method, 'POST');
+  assert.equal(request.url, '/skia-board/attention');
+  assert.equal(request.headers.authorization, 'Bearer test-private-token');
+  assert.deepEqual(request.body, { context: 'ctx_current' });
+});
+
 test('control mutation uses trusted context generation, prints recoverable ID, never forwards display identity as authority', async t => {
   const f = await fixture(t, (request, response) => send(response, request.method === 'POST'
     ? { operationId: request.body.operationId, status: 'applied', desired: 'stopped', observed: 'stopped' } : ready));
