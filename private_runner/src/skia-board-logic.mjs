@@ -164,7 +164,7 @@ export function parseSkiaBoardCard(raw) {
 
 // unknown入力を常に正規のボードstateへ正規化する(空でもオブジェクトを返す)。
 // 保存済みデータの読み込みと差分opの適用対象に使う。
-export function normalizeSkiaBoardState(raw) {
+export function normalizeSkiaBoardState(raw, { restoreAttention = false } = {}) {
   const record = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   const cardsRaw = Array.isArray(record.cards) ? record.cards : [];
   const seenCardIds = new Set();
@@ -175,6 +175,10 @@ export function normalizeSkiaBoardState(raw) {
     const id = skiaBoardCardId(card);
     if (seenCardIds.has(id)) continue;
     seenCardIds.add(id);
+    // Only a persisted Runner snapshot can restore a signal. Import/addCard carry layout.
+    if (restoreAttention && card.kind === "session" && card.backendId && typeof cardRaw.attentionId === "string") {
+      card.attentionId = cardRaw.attentionId;
+    }
     cards.push(card);
   }
   const excludedSessionIds = Array.from(new Set(

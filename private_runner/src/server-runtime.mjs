@@ -5430,6 +5430,7 @@ const skiaBoardIngest = createSkiaBoardIngest({
 const skiaBoardHttpHandler = createSkiaBoardHttpHandler({
   service: skiaBoardService,
   ingest: skiaBoardIngest,
+  sessionForActiveTurn: (contextId) => agentService.sessionForActiveTurn(contextId, agentOwnerSubjectId),
   readJsonBody,
   json,
   activity: orchestratorActivity,

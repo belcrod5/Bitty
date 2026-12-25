@@ -30,6 +30,7 @@ type SkiaBoardCardAppearance = {
 export type SkiaBoardSessionCard = SkiaBoardCardPosition & {
   kind: "session";
   sessionId: string;
+  attentionId?: string;
   // カード単独でランナーへサマリを問い合わせるための出所情報(ランナー側スキーマ拡張)。
   directory?: string;
   backendId?: string;
@@ -253,6 +254,7 @@ export function parseSkiaBoardState(raw: unknown): SkiaBoardState | null {
       sessionId,
       ...(directory ? { directory } : {}),
       ...(backendId ? { backendId } : {}),
+      ...(backendId && typeof card.attentionId === "string" ? { attentionId: card.attentionId } : {}),
       col,
       row,
     };

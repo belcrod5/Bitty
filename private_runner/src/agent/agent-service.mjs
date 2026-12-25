@@ -1257,6 +1257,16 @@ export function createAgentService({
     respondToAction,
     subscribe,
     getActiveRun,
+    // A panel alert belongs to the originating run even after the app changes screens
+    // or the short-lived microphone control grant expires.
+    sessionForActiveTurn(contextId, subjectId) {
+      if (!contextId) return null;
+      for (const run of runs.values()) {
+        if (run.subjectId === subjectId && run.appControl?.id === contextId
+          && run.state === "running" && run.sessionResolved) return run.sessionRef;
+      }
+      return null;
+    },
     async inspectRun({ runId, clientOperationId, requestHash }, context = {}) {
       const subjectId = String(context.subjectId || "").trim();
       const run = runs.get(String(runId || ""));

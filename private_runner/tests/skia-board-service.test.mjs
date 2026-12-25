@@ -277,3 +277,28 @@ test("a corrupted store fails closed instead of reinitializing", async () => {
     await assert.rejects(service.importBoard({ board: importableBoard() }), /failed to parse/);
   });
 });
+
+test("session attention survives reload and clears only the observed signal", async () => {
+  await withTempStorePath(async (storePath) => {
+    const revisions = [];
+    const options = { storePath, broadcast: ({ revision }) => revisions.push(revision) };
+    const service = createSkiaBoardService(options);
+    const board = importableBoard();
+    board.cards[0].backendId = "claude";
+    const ref = { backendId: "claude", nativeSessionId: "session-1" };
+    const original = await service.importBoard({ board });
+    assert.equal(await service.requestAttention({ ...ref, backendId: "codex" }), false);
+    assert.equal(await service.requestAttention(ref), true);
+    const first = (await service.getBoard()).board.cards[0].attentionId;
+    assert.ok(first);
+    const reloaded = createSkiaBoardService(options);
+    assert.equal((await reloaded.getBoard()).board.cards[0].attentionId, first);
+    await reloaded.requestAttention(ref);
+    const acknowledge = (attentionId) => reloaded.applyOps({ baseRevision: 3,
+      ops: [{ type: "acknowledgeAttention", attentionId }] });
+    const latest = (await acknowledge(first)).board.cards[0].attentionId;
+    assert.ok(latest && latest !== first);
+    assert.deepEqual((await acknowledge(latest)).board, original.board);
+    assert.deepEqual(revisions, [1, 2, 3, 4]);
+  });
+});

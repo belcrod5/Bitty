@@ -261,6 +261,33 @@ function BoardWrapper({ children }: PropsWithChildren) {
 }
 
 describe("useSkiaMiniChatSessions", () => {
+  it("keeps a new signal received during acknowledgement, without changing unread", async () => {
+    const card = { ...sessionCard("session-1", 0, 0), backendId: "codex" };
+    seedRunnerBoard([{ ...card, attentionId: "first" }]);
+    mockConversation([{ ...session(1), lastReadAt: session(1).updatedAt }]);
+    const { result } = await renderHook(() => ({
+      panel: useSkiaMiniChatSessions().sessions[0],
+      board: useSkiaBoard(),
+    }), { wrapper: BoardWrapper });
+    await flush();
+    expect(result.current.panel).toMatchObject({ needsAttention: true, unread: false });
+    await act(async () => result.current.board.acknowledgeAttention("claude", "session-1"));
+    expect(mockPostSkiaBoardOps).not.toHaveBeenCalled();
+    const pending = deferred<Awaited<ReturnType<typeof postSkiaBoardOps>>>();
+    mockPostSkiaBoardOps.mockReturnValueOnce(pending.promise);
+    await act(async () => result.current.board.acknowledgeAttention("codex", "session-1"));
+    expect(result.current.panel.needsAttention).toBe(false);
+    expect(mockPostSkiaBoardOps.mock.calls[0][1].ops).toEqual([{ type: "acknowledgeAttention", attentionId: "first" }]);
+    runnerStore = { initialized: true, revision: 3, board: boardOf([{ ...card, attentionId: "second" }]) };
+    await act(async () => {
+      mockWsEmitter.handlers.forEach((handler) => handler({ payload: { revision: 3 } }));
+      pending.resolve({ status: "ok", snapshot: { initialized: true, revision: 2, board: boardOf([card]) } });
+    });
+    await flush();
+    expect(result.current.panel).toMatchObject({ needsAttention: true, unread: false });
+    expect(result.current.board.state?.cards[0]).toMatchObject({ attentionId: "second" });
+  });
+
   it("marks a read card before panel hydration, independent of unread state and backend collisions", async () => {
     seedRunnerBoard([sessionCard("session-1", 0, 0), sessionCard("session-2", 1, 0)]);
     mockConversation([{ ...session(1), lastReadAt: session(1).updatedAt }, session(2)]);

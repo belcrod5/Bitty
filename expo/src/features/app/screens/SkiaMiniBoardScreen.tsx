@@ -12,6 +12,7 @@ import {
   Text,
   TouchableOpacity,
   useWindowDimensions,
+  type LayoutRectangle,
   View,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
@@ -37,11 +38,13 @@ import {
   cancelAnimation,
   Easing,
   runOnJS,
+  runOnUI,
   useAnimatedReaction,
   useDerivedValue,
   useFrameCallback,
   useSharedValue,
   withDecay,
+  withRepeat,
   withTiming,
   withSequence,
   type SharedValue,
@@ -62,6 +65,7 @@ import {
 import { useOrchestratorActivities, type OrchestratorActivity } from "../hooks/useOrchestratorActivities";
 import { RunningSessionCount } from "../components/RunningSessionCount";
 import type { VoiceOrchestrator } from "../components/VoiceOrchestratorIcon";
+import { SkiaBoardAttentionArrows } from "../components/SkiaBoardAttentionArrows";
 import { SkiaBoardActivityStatus, activityStatusText } from "../components/SkiaBoardActivityStatus";
 import { DIRECTORY_MARKER_COLORS } from "../theme/directoryMarkerColors";
 import {
@@ -133,7 +137,7 @@ const WHEEL_ZOOM_ANIMATION = {
   duration: 100,
   easing: Easing.out(Easing.cubic),
 };
-const DOUBLE_TAP_ZOOM_ANIMATION = {
+const VIEWPORT_ANIMATION = {
   duration: 300,
   easing: Easing.inOut(Easing.cubic),
 };
@@ -396,6 +400,7 @@ type BoardCardProps = {
   theme: VisualTheme;
   selected: boolean;
   selectionOpacity: SharedValue<number>;
+  attentionOpacity: SharedValue<number>;
   titleFontSize: number;
   bodyFontSize: number;
   runnerUrl: string;
@@ -413,6 +418,7 @@ const BoardCard = memo(function BoardCard({
   theme,
   selected,
   selectionOpacity,
+  attentionOpacity,
   titleFontSize,
   bodyFontSize,
   runnerUrl,
@@ -704,6 +710,13 @@ const BoardCard = memo(function BoardCard({
   return (
     <Group transform={transform}>
       <Picture picture={picture} />
+      {isSession && item.needsAttention ? (
+        <RoundedRect
+          x={4} y={4} width={cardWidth - 8} height={cardHeight - 8} r={11}
+          style="stroke" strokeWidth={5}
+          color={theme.colors.warningBorderStrong} opacity={attentionOpacity}
+        />
+      ) : null}
       {selected ? (
         <RoundedRect
           x={0} y={0} width={cardWidth} height={cardHeight} r={14}
@@ -743,7 +756,7 @@ export function SkiaMiniBoardScreen({
   const reduceMotion = useReduceMotionEnabled();
   const canvasHostRef = useRef<View | null>(null);
   const selectionOpacity = useSharedValue(1);
-  const { width: windowWidth } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const { activeScreen, openDrawer, unreadCount, drawerOpen } = useAppShell();
   const unreadBadgeOpacity = useRef(new Animated.Value(1)).current;
   const [completionFlashing, setCompletionFlashing] = useState(false);
@@ -824,6 +837,19 @@ export function SkiaMiniBoardScreen({
     updateBoardCardAppearance,
     tidyBoard,
   } = useSkiaMiniChatSessions();
+  const attentionOpacity = useSharedValue(1);
+  const attentionTargets = useMemo(() => items.flatMap((item, index) =>
+    item.kind === "session" && item.needsAttention ? [{ index, cardId: item.cardId, title: item.title }] : []
+  ), [items]);
+  const pulseAttention = activeScreen === "skia_board" && reduceMotion === false && attentionTargets.length > 0;
+  useEffect(() => {
+    if (!pulseAttention) return;
+    attentionOpacity.value = withRepeat(withTiming(0.25, { duration: 650 }), -1, true);
+    return () => {
+      cancelAnimation(attentionOpacity);
+      attentionOpacity.value = 1;
+    };
+  }, [attentionOpacity, pulseAttention]);
   const activityImages = useRef(new Map<string, { image: SkImage | null; version: number }>());
   const activityImageVersion = useRef(0);
   const activityPlacement = useMemo(() => {
@@ -879,7 +905,7 @@ export function SkiaMiniBoardScreen({
   } | null>(null);
   const [runnerMedia, setRunnerMedia] = useState<RunnerMediaFile | null>(null);
   const [runnerFileViewerTarget, setRunnerFileViewerTarget] = useState<RunnerFileViewerTarget | null>(null);
-  const [viewportWidth, setViewportWidth] = useState(windowWidth);
+  const [viewport, setViewport] = useState({ width: windowWidth, height: windowHeight });
   const openAppearanceEditor = useCallback((item: Exclude<SkiaMiniBoardItem, SkiaMiniChatSession>) => {
     setAppearanceTarget({
       cardId: item.cardId,
@@ -891,7 +917,7 @@ export function SkiaMiniBoardScreen({
   }, []);
   const cardWidth = Math.max(
     SKIA_BOARD_MIN_CARD_WIDTH,
-    Math.min(270, (viewportWidth - BOARD_PADDING * 2 - CARD_GAP) / 2)
+    Math.min(270, (viewport.width - BOARD_PADDING * 2 - CARD_GAP) / 2)
   );
   const positions = useSharedValue<CardPosition[]>([]);
   const sectionRects = useSharedValue<SkiaBoardSectionRect[]>([]);
@@ -1505,6 +1531,35 @@ export function SkiaMiniBoardScreen({
   ]);
   const boardScale = useDerivedValue(() => [{ scale: scale.value }]);
 
+  const animateViewport = useCallback((x: number, y: number, nextScale: number, animation: WithTimingConfig) => {
+    "worklet";
+    // An unchanged axis can finish immediately. Save only after a moving axis finishes.
+    const zoom = scale.value !== nextScale;
+    const panX = boardX.value !== x;
+    const save = (finished?: boolean) => {
+      if (finished) runOnJS(persistViewport)(x, y, nextScale);
+    };
+    scale.value = withTiming(nextScale, animation, zoom ? save : undefined);
+    boardX.value = withTiming(x, animation, !zoom && panX ? save : undefined);
+    boardY.value = withTiming(y, animation, !zoom && !panX ? save : undefined);
+  }, [boardX, boardY, persistViewport, scale]);
+
+  const focusAttention = (cardId: string, frame: LayoutRectangle) => {
+    const index = itemsRef.current.findIndex((item) => item.cardId === cardId && item.kind === "session" && item.needsAttention);
+    if (index < 0) return;
+    markViewportInteraction();
+    runOnUI(() => {
+      const position = positions.value[index];
+      if (!position) return;
+      stopCameraMotion();
+      const nextScale = Math.max(MIN_SCALE, Math.min(scale.value, frame.width / cardWidth, frame.height / CARD_HEIGHT));
+      if (nextScale !== scale.value) doubleTapZoomTargets.value = null;
+      const x = frame.x + frame.width / 2 - (position.x + cardWidth / 2) * nextScale;
+      const y = frame.y + frame.height / 2 - (position.y + CARD_HEIGHT / 2) * nextScale;
+      animateViewport(x, y, nextScale, reduceMotion === false ? VIEWPORT_ANIMATION : { duration: 0 });
+    })();
+  };
+
   const gestures = useMemo(() => {
     const applySectionMove = ({ targets, dx, dy }: SectionMove) => {
       "worklet";
@@ -1744,15 +1799,6 @@ export function SkiaMiniBoardScreen({
       return index < 0 ? null : { kind: "section" as const, index };
     };
 
-    const animateViewport = (x: number, y: number, nextScale: number, animation: WithTimingConfig) => {
-      "worklet";
-      scale.value = withTiming(nextScale, animation, (finished) => {
-        if (finished) runOnJS(persistViewport)(x, y, nextScale);
-      });
-      boardX.value = withTiming(x, animation);
-      boardY.value = withTiming(y, animation);
-    };
-
     const tap = Gesture.Tap()
       .maxDistance(8)
       .onEnd((event, success) => {
@@ -1791,7 +1837,7 @@ export function SkiaMiniBoardScreen({
         doubleTapZoomTargets.value = { nextScale: targets.alternateScale, alternateScale: nextScale };
         const x = (event.x - boardX.value) / scale.value;
         const y = (event.y - boardY.value) / scale.value;
-        animateViewport(event.x - x * nextScale, event.y - y * nextScale, nextScale, DOUBLE_TAP_ZOOM_ANIMATION);
+        animateViewport(event.x - x * nextScale, event.y - y * nextScale, nextScale, VIEWPORT_ANIMATION);
       });
 
     // 長押しの移動許容内ではpanがactiveにならないため、選択状態に関係なく
@@ -1905,6 +1951,7 @@ export function SkiaMiniBoardScreen({
     activeCardX,
     activeCardY,
     activeSectionGesture,
+    animateViewport,
     boardX,
     boardY,
     cardWidth,
@@ -2068,7 +2115,8 @@ export function SkiaMiniBoardScreen({
           testID="skia-board-canvas-host"
           style={screenStyles.canvasHost}
           onLayout={(event) => {
-            setViewportWidth(event.nativeEvent.layout.width);
+            const { width, height } = event.nativeEvent.layout;
+            setViewport({ width, height });
           }}
         >
           <Canvas style={StyleSheet.absoluteFill}>
@@ -2124,6 +2172,7 @@ export function SkiaMiniBoardScreen({
                     theme={theme}
                     selected={item.cardId === selectedCardId}
                     selectionOpacity={selectionOpacity}
+                    attentionOpacity={attentionOpacity}
                     titleFontSize={titleFontSize}
                     bodyFontSize={bodyFontSize}
                     runnerUrl={runnerUrl}
@@ -2136,6 +2185,23 @@ export function SkiaMiniBoardScreen({
           </Canvas>
         </View>
       </GestureDetector>
+
+      {activeScreen === "skia_board" && attentionTargets.length > 0 && (
+        <SkiaBoardAttentionArrows
+          targets={attentionTargets}
+          positions={positions}
+          boardX={boardX}
+          boardY={boardY}
+          scale={scale}
+          cardWidth={cardWidth}
+          viewport={viewport}
+          opacity={attentionOpacity}
+          theme={theme}
+          topInset={screenStyles.header.minHeight}
+          bottomInset={screenStyles.footerRow.minHeight + screenStyles.footerRow.marginBottom}
+          onPress={focusAttention}
+        />
+      )}
 
       <SkiaBoardActivityStatus
         badges={[...activityPlacement.global, ...Array.from(activityPlacement.cards.values()).flat()]}
