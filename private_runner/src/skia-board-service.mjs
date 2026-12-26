@@ -12,6 +12,8 @@ import path from "node:path";
 import { promises as defaultFileSystem } from "node:fs";
 import {
   addSkiaBoardCard,
+  connectSkiaBoardSessions,
+  disconnectSkiaBoardSessions,
   emptySkiaBoardState,
   ingestSkiaBoardSessions,
   moveSkiaBoardCard,
@@ -80,6 +82,12 @@ const OP_APPLIERS = {
     op.row
   ),
   addCard: (board, op) => addSkiaBoardCard(board, op.card),
+  connectSessions: (board, op) => {
+    const result = connectSkiaBoardSessions(board, op);
+    if (!result) throw new SkiaBoardValidationError("connectSessions requires two distinct session cards");
+    return result;
+  },
+  disconnectSessions: disconnectSkiaBoardSessions,
   acknowledgeAttention: (board, op) => {
     if (!op.attentionId) throw new SkiaBoardValidationError("attentionId is required");
     const index = board.cards.findIndex((card) => card.kind === "session" && card.attentionId === op.attentionId);

@@ -30,6 +30,9 @@ const usage = `Usage:
   bitty-session.mjs workspaces
   bitty-session.mjs sessions --cwd <path> [--backend <id|all>] [--cursor <cursor>]
   bitty-session.mjs board
+  bitty-session.mjs team
+  bitty-session.mjs team-connect --session <peer> [--backend <id>] [--section <new label>] [--new-cwd <path>]
+  bitty-session.mjs team-disconnect --session <peer> [--backend <id>]
   bitty-session.mjs board-attention --context <context>
   bitty-session.mjs board-apply < board-ops.json
   bitty-session.mjs board-remove --session <id> [--backend <id>] [--cwd <path>]
@@ -322,6 +325,95 @@ async function listOrchestrators(token) {
   });
 }
 
+async function applyBoardOps(token, baseRevision, ops) {
+  const result = await http(token, "/skia-board/ops", null, {
+    method: "POST", body: JSON.stringify({ baseRevision, ops }),
+  });
+  if (!result.initialized || !Array.isArray(result.board?.cards)
+    || !Number.isInteger(result.revision) || result.revision < baseRevision) {
+    throw new Error("Invalid board response; check the current board before retrying");
+  }
+  return result;
+}
+
+function sessionCard(snapshot, sessionId, backendId, cwd) {
+  if (!snapshot.initialized || !Array.isArray(snapshot.board?.cards)) throw new Error("Skia board is not initialized");
+  const matches = snapshot.board.cards.filter(card => card.kind === "session" && card.sessionId === sessionId);
+  if (matches.length !== 1) throw new Error(`Expected one session card, found ${matches.length}: ${sessionId}`);
+  const card = matches[0];
+  if (backendId && card.backendId && card.backendId !== backendId) throw new Error(`Session card backend mismatch: ${card.backendId}`);
+  if (cwd && card.directory && card.directory !== cwd) throw new Error(`Session card directory mismatch: ${card.directory}`);
+  return card;
+}
+
+async function team(token, command, opts) {
+  const connect = command === "team-connect";
+  if (command === "team") assertOptions(opts, []);
+  else assertOptions(opts, connect ? ["--session", "--backend", "--section", "--new-cwd"] : ["--session", "--backend"]);
+  const from = process.env.CODEX_THREAD_ID?.trim();
+  if (!from) throw new Error("Team commands require the current Codex session");
+  const to = command === "team" ? null : required(opts, "--session");
+  if (to === from) throw new Error("Choose a different session");
+  const label = opts["--section"] && required(opts, "--section");
+  const newCwd = opts["--new-cwd"] && required(opts, "--new-cwd");
+  const backend = newCwd ? required(opts, "--backend") : opts["--backend"];
+  if (newCwd && !path.isAbsolute(newCwd)) throw new Error("--new-cwd must be absolute");
+  let snapshot = await http(token, "/skia-board");
+  const member = (id) => {
+    const expectedBackend = id === from ? "codex" : id === to ? backend : undefined;
+    const { sessionId, backendId, directory, col, row } = sessionCard(snapshot, id, expectedBackend, id === to ? newCwd : undefined);
+    if (snapshot.board.excludedSessionIds?.includes(id)) throw new Error(`Excluded session: ${id}`);
+    const sections = (snapshot.board.sections || []).filter(s => col + 1 > s.col && row + 1 > s.row
+      && col < s.col + s.colSpan && row < s.row + s.rowSpan).map(({ id, label }) => ({ id, label }));
+    return { sessionId, backendId, directory, col, row, sections };
+  };
+  if (to) {
+    const self = member(from);
+    const { cards, sections = [], excludedSessionIds = [] } = snapshot.board;
+    const ops = [];
+    const addPeer = newCwd && !cards.some(c => c.kind === "session" && c.sessionId === to);
+    if (addPeer) {
+      if (excludedSessionIds.includes(to)) throw new Error(`Excluded session: ${to}`);
+      ops.push({ type: "addCard", card: { kind: "session", sessionId: to, backendId: backend, directory: newCwd } });
+    }
+    const peer = addPeer ? null : member(to);
+    ops.push({ type: connect ? "connectSessions" : "disconnectSessions", from, to });
+    let section;
+    if (label) {
+      if (self.sections.length || peer?.sections.length) throw new Error("Already grouped; connect in place without --section");
+      // Keep both panels within the default two columns. Leave space above for the section label.
+      section = { id: randomUUID(), label, col: -0.05, row: Math.max(0.1, self.row - 0.35),
+        colSpan: 2.1, rowSpan: 1.55, color: "#4C82E8", opacity: 0.16 };
+      for (const item of [...cards, ...sections].sort((a, b) => a.row - b.row)) {
+        if (item.row >= section.row + section.rowSpan + 0.1) break;
+        if (item.kind === "session" && (item.sessionId === from || item.sessionId === to)) continue;
+        if (item.col >= section.col + section.colSpan || item.col + (item.colSpan ?? 1) <= section.col) continue;
+        section.row = Math.max(section.row, item.row + (item.rowSpan ?? 1) + 0.1);
+      }
+      const row = section.row + 0.35;
+      ops.push({ type: "upsertSection", section },
+        { type: "moveCard", cardId: `session:${from}`, col: 0, row },
+        { type: "moveCard", cardId: `session:${to}`, col: 1, row });
+    }
+    snapshot = await applyBoardOps(token, snapshot.revision, ops);
+    if (section) {
+      const placed = [member(from), member(to)].every((card, i) => card.sections.some(s => s.id === section.id && s.label === label)
+        && card.row === section.row + 0.35 && card.col === i);
+      if (!placed) throw new Error("Team section could not be verified");
+    }
+  }
+  const self = member(from);
+  const peers = [];
+  for (const link of snapshot.board.links || []) {
+    const outgoing = link.from === from;
+    if (!outgoing && link.to !== from) continue;
+    const id = outgoing ? link.to : link.from;
+    peers.push({ ...member(id), direction: outgoing ? "out" : "in" });
+  }
+  if (to && peers.some(peer => peer.sessionId === to) !== connect) throw new Error("Session link could not be verified");
+  return { self, connectionCount: peers.length, peers };
+}
+
 async function main() {
   const [command, ...args] = process.argv.slice(2);
   if (!command || command === "help" || command === "--help") return console.log(usage);
@@ -360,39 +452,15 @@ async function main() {
       || body.ops.some((op) => !op || typeof op !== "object" || Array.isArray(op) || typeof op.type !== "string")) {
       throw new Error("Expected { baseRevision: non-negative integer, ops: [1–100 operation objects] }");
     }
-    result = await http(token, "/skia-board/ops", null, {
-      method: "POST",
-      body: JSON.stringify({ baseRevision: body.baseRevision, ops: body.ops }),
-    });
-    if (!result.initialized || !Array.isArray(result.board?.cards)
-      || !Number.isInteger(result.revision) || result.revision < body.baseRevision) {
-      throw new Error("Invalid board response; check the current board before retrying");
-    }
+    result = await applyBoardOps(token, body.baseRevision, body.ops);
+  } else if (["team", "team-connect", "team-disconnect"].includes(command)) {
+    result = await team(token, command, opts);
   } else if (command === "board-remove") {
     assertOptions(opts, ["--session", "--backend", "--cwd"]);
     const sessionId = required(opts, "--session");
-    const backendId = opts["--backend"];
-    const cwd = opts["--cwd"];
     const snapshot = await http(token, "/skia-board");
-    if (!snapshot.initialized || !snapshot.board || !Array.isArray(snapshot.board.cards)) {
-      throw new Error("Skia board is not initialized");
-    }
-    const matches = snapshot.board.cards.filter((card) => card.kind === "session" && card.sessionId === sessionId);
-    if (matches.length !== 1) throw new Error(`Expected one session card, found ${matches.length}: ${sessionId}`);
-    const card = matches[0];
-    if (backendId && card.backendId && card.backendId !== backendId) {
-      throw new Error(`Session card backend mismatch: ${card.backendId}`);
-    }
-    if (cwd && card.directory && card.directory !== cwd) {
-      throw new Error(`Session card directory mismatch: ${card.directory}`);
-    }
-    const updated = await http(token, "/skia-board/ops", null, {
-      method: "POST",
-      body: JSON.stringify({
-        baseRevision: snapshot.revision,
-        ops: [{ type: "removeCard", cardId: `session:${sessionId}` }],
-      }),
-    });
+    sessionCard(snapshot, sessionId, opts["--backend"], opts["--cwd"]);
+    const updated = await applyBoardOps(token, snapshot.revision, [{ type: "removeCard", cardId: `session:${sessionId}` }]);
     if (updated.board?.cards?.some((entry) => entry.kind === "session" && entry.sessionId === sessionId)
       || !updated.board?.excludedSessionIds?.includes(sessionId)) {
       throw new Error(`Session card removal could not be verified: ${sessionId}`);

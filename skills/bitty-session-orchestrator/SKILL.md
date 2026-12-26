@@ -1,6 +1,6 @@
 ---
 name: bitty-session-orchestrator
-description: Flag urgent Bitty replies on their panel, coordinate Codex/Claude sessions and Skia cards, or stop or move voice input.
+description: Propose Skia teams for long tasks, link Codex/Claude panels, manage sessions/cards, flag alerts or move/stop voice.
 ---
 
 # Bitty sessions and voice control
@@ -15,6 +15,7 @@ Read only the reference needed for the request:
 
 - Stop microphone input or move the user's ongoing conversation: [references/app-control.md](references/app-control.md).
 - Start/send/wait/respond or change a Codex session to neutral mode: [references/sessions.md](references/sessions.md). `handoff --backend ...` changes session mode; **`control handoff` moves voice interaction**.
+- For a large task with separate goals, or to form, check or disconnect a Skia team, read [references/team.md](references/team.md) before starting another session.
 - Add, remove, or arrange Skia board cards: [references/board.md](references/board.md).
 
 ## Find the intended conversation

@@ -19,6 +19,7 @@ Supported operations (all use the existing server semantics):
 | `setFileCardUnavailable` | `rootDir`, `path`, `unavailable` |
 | `upsertSection` | `section`: `{id, label, col, row, colSpan, rowSpan, color, opacity, borderOnly?}` |
 | `removeSection` | `sectionId` |
+| `connectSessions` / `disconnectSessions` | `from`, `to` raw session IDs. See [team.md](team.md) for approvals and team commands. |
 | `tidyCards` | optional `visibleCardIds` |
 
 Card IDs are `session:<sessionId>`, `directory:<directory>`, and `file:<rootDir>\n<path>`; encode the file ID separator as `\n` inside JSON strings. New cards occupy the first free cell; `addCard` ignores supplied coordinates. To preserve a replaced card's position, follow its removal/addition with `moveCard` in the same batch. Adding an existing card does not duplicate it. Removing a card does not delete its file, directory, or session; session removal also excludes automatic readdition. Adding that session back clears the exclusion. `imagePath` is an absolute Runner-host path.
