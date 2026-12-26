@@ -88,6 +88,7 @@ import {
   SkiaBoardSectionOverlay,
   SkiaBoardSectionRegion,
 } from "../components/SkiaBoardSection";
+import { SkiaBoardSessionLinks } from "../components/SkiaBoardSessionLinks";
 import { SkiaBoardSectionEditor } from "../components/SkiaBoardSectionEditor";
 import {
   SkiaBoardCardAppearanceEditor,
@@ -824,6 +825,7 @@ export function SkiaMiniBoardScreen({
     directorySync,
     items,
     sections,
+    links,
     cardTextScale,
     setBoardCardTextScale,
     moveBoardCard,
@@ -2139,6 +2141,15 @@ export function SkiaMiniBoardScreen({
                     selected={section.id === selectedSectionId}
                   />
                 ))}
+                {!!links?.length && (
+                  <SkiaBoardSessionLinks
+                    links={links}
+                    cardIds={cardIds}
+                    positions={positions}
+                    cardWidth={cardWidth}
+                    theme={theme}
+                  />
+                )}
                 <SkiaBoardSectionDraft
                   draft={draftSection}
                   color={DEFAULT_SECTION_COLOR}

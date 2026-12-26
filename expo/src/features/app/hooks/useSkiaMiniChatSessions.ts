@@ -512,6 +512,7 @@ export function useSkiaMiniChatSessions() {
     sessions,
     items,
     sections: boardState?.sections || [],
+    links: boardState?.links,
     cardTextScale: boardState?.cardTextScale ?? SKIA_BOARD_DEFAULT_TEXT_SCALE,
     setBoardCardTextScale,
     moveBoardCard,

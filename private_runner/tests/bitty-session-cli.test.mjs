@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { createSkiaBoardService } from '../src/skia-board-service.mjs';
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
 const cli = path.join(repoRoot, 'skills/bitty-session-orchestrator/scripts/bitty-session.mjs');
@@ -321,4 +322,80 @@ test('malformed token cannot leak through HTTP or WebSocket header validation er
     assert.ok(!`${result.stdout}${result.stderr}`.includes('private-token'));
   }
   assert.equal(f.requests.length, 0);
+});
+
+async function teamFixture(t, ids) {
+  const f = await fixture(t, async (request, response) => {
+    if (request.url === '/skia-board') return send(response, await service.getBoard());
+    assert.equal(request.url, '/skia-board/ops');
+    send(response, await service.applyOps(request.body));
+  });
+  const service = createSkiaBoardService({ storePath: path.join(f.dir, 'board.json') });
+  const cards = ids.map((sessionId, col) =>
+    ({ kind: 'session', sessionId, backendId: 'codex', col, row: 0 }));
+  await service.importBoard({ board: { cards } });
+  return { ...f, service };
+}
+
+test('team keeps the label and both panels visible on an empty 390px-wide board', async t => {
+  const f = await teamFixture(t, ['display-only', 'qa']);
+  const result = await f.run(['team-connect', '--session', 'qa', '--section', '検証']);
+  assert.equal(result.code, 0, result.stderr);
+  const { cards, sections: [section] } = (await f.service.getBoard()).board;
+  // Default Skia grid at scale 1, including the 22px label above the section.
+  const width = 390;
+  const cardWidth = (width - 2 * 18 - 18) / 2;
+  assert.ok(18 + section.row * 130 - 22 >= 0);
+  assert.ok(18 + section.col * (cardWidth + 18) >= 0);
+  assert.ok((section.col + section.colSpan) * (cardWidth + 18) <= width);
+  assert.deepEqual(cards.map(card => card.col), [0, 1]);
+  assert.ok(18 + cards[1].col * (cardWidth + 18) + cardWidth <= width);
+  assert.equal(cards[0].row, cards[1].row);
+});
+
+test('team creates one section and link with an un-ingested session, sees only direct peers and disconnects in place', async t => {
+  const f = await teamFixture(t, ['display-only', 'other', 'unrelated']);
+  const { service } = f;
+  await service.applyOps({ baseRevision: 1, ops: [{ type: 'connectSessions', from: 'other', to: 'unrelated' }] });
+  const args = ['team-connect', '--session', 'qa', '--section', '検証', '--backend', 'codex', '--new-cwd', '/project'];
+  const linked = await f.run(args);
+  assert.equal(linked.code, 0, linked.stderr);
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.requests[1].body.baseRevision, 2);
+  const { self, peers, connectionCount } = JSON.parse(linked.stdout);
+  assert.equal(connectionCount, 1);
+  assert.equal(self.sections[0].label, '検証');
+  assert.equal(self.col, 0);
+  const { cards, sections: [section] } = (await service.getBoard()).board;
+  assert.equal(cards[1].row, 0);
+  assert.ok(18 + section.row * 130 - 22 > 18 + 112);
+  assert.deepEqual(peers, [{ sessionId: 'qa', backendId: 'codex', directory: '/project',
+    col: 1, row: self.row, sections: self.sections, direction: 'out' }]);
+  assert.doesNotMatch(linked.stdout, /unrelated/);
+  const incoming = await f.run(['team'], '', { CODEX_THREAD_ID: 'qa' });
+  assert.equal(JSON.parse(incoming.stdout).peers[0].direction, 'in');
+  assert.equal((await f.run(args)).code, 1);
+  const before = (await service.getBoard()).board;
+  const result = await f.run(['team-disconnect', '--session', 'display-only'], '', { CODEX_THREAD_ID: 'qa' });
+  assert.equal(JSON.parse(result.stdout).connectionCount, 0);
+  assert.deepEqual((await service.getBoard()).board, { ...before, links: [{ from: 'other', to: 'unrelated' }] });
+  assert.equal((await f.run(['team-connect', '--session', 'other'])).code, 0);
+  assert.deepEqual((await service.getBoard()).board.cards, before.cards);
+});
+
+test('team rejects missing, ambiguous, excluded, self and wrong backend before edits and checks resulting link', async t => {
+  const cards = ['display-only', 'qa', 'dup', 'dup'].map(sessionId => ({ kind: 'session', sessionId, backendId: 'codex' }));
+  const f = await fixture(t, (_, response) => send(response, {
+    initialized: true, revision: 1, board: { cards, excludedSessionIds: ['hidden'] },
+  }));
+  assert.equal((await f.run(['team'], '', { CODEX_THREAD_ID: '' })).code, 1);
+  for (const args of [['missing'], ['dup'], ['hidden', '--backend', 'codex', '--new-cwd', '/project'],
+    ['display-only'], ['qa', '--backend', 'claude'], ['qa', '--from', 'spoof']]) {
+    assert.equal((await f.run(['team-connect', '--session', ...args])).code, 1);
+  }
+  assert.ok(f.requests.every(r => r.method === 'GET'));
+  const result = await f.run(['team-connect', '--session', 'qa']);
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /could not be verified/);
+  assert.equal(f.requests.filter(r => r.method === 'POST').length, 1);
 });

@@ -41,6 +41,8 @@ jest.mock("../hooks/useSkiaBoardViewportPersistence", () => ({
   }),
 }));
 
+const mockLinkCurve = jest.fn();
+
 // Skia Canvasはjest環境で描画できないため、レイアウトに影響しないスタブへ置換する。
 jest.mock("@shopify/react-native-skia", () => {
   const ReactModule = require("react");
@@ -172,6 +174,14 @@ jest.mock("@shopify/react-native-skia", () => {
       },
       RRectXY: (rect: unknown, rx: number, ry: number) => ({ rect, rx, ry }),
       XYWHRect: (x: number, y: number, width: number, height: number) => ({ x, y, width, height }),
+      PathBuilder: {
+        Make: () => ({
+          moveTo: () => undefined,
+          lineTo: () => undefined,
+          cubicTo: mockLinkCurve,
+          detach: () => ({}),
+        }),
+      },
       Path: {
         Make: () => ({
           moveTo: () => undefined,
@@ -431,6 +441,7 @@ const mockDefaultSession = {
   row: 0,
 };
 let mockSessions = [mockDefaultSession];
+let mockLinks: { from: string; to: string }[] = [];
 let mockSections: Array<{
   id: string;
   label: string;
@@ -466,6 +477,7 @@ jest.mock("../hooks/useSkiaMiniChatSessions", () => ({
     sessions: mockSessions,
     items: mockSessions,
     sections: mockSections,
+    links: mockLinks,
     cardTextScale: 1,
     setBoardCardTextScale: mockSetBoardCardTextScale,
     moveBoardCard: mockMoveBoardCard,
@@ -528,6 +540,33 @@ beforeEach(() => {
   mockMarkViewportInteraction.mockClear();
   mockSessions = [mockDefaultSession];
   mockSections = [];
+  mockLinks = [];
+});
+
+test("session arrows meet visible card edges after reordering and dragging", async () => {
+  const partner = { ...mockDefaultSession, sessionId: "qa", cardId: "session:qa", col: 1 };
+  mockSessions = [partner, mockDefaultSession];
+  const board = () => <SkiaMiniBoardScreen onStartNewSessionInDirectory={jest.fn()} openSessionHistoryPopup={jest.fn()} />;
+  const screen = await render(board());
+  mockLinkCurve.mockClear();
+  mockLinks = [{ from: "session-1", to: "qa" }, { from: "session-1", to: "hidden" }];
+  await screen.rerender(board());
+  // 270px cards, 18px padding and gap, 2px arrow tip clearance.
+  expect(mockLinkCurve).toHaveBeenCalledTimes(1);
+  expect(mockLinkCurve).toHaveBeenCalledWith(296, 74, 296, 74, 304, 74);
+
+  const { Pan, Tap } = gestureRegistry();
+  await act(async () => { Tap.onEnd({ x: 350, y: 80 }, true); });
+  await act(async () => {
+    Pan.onTouchesDown({ numberOfTouches: 1 });
+    Pan.onBegin({ x: 350, y: 80 });
+    Pan.onStart();
+    Pan.onUpdate({ numberOfPointers: 1, translationX: -288, translationY: 130 });
+    Pan.onFinalize({}, true);
+  });
+  // Re-evaluate the Reanimated mock after moving the target below the source.
+  await screen.rerender(board());
+  expect(mockLinkCurve).toHaveBeenLastCalledWith(153, 138, 153, 138, 153, 146);
 });
 
 test.each([true, false])("attention highlights a read panel independently of unread (reduceMotion=%s)", async (reduceMotion) => {

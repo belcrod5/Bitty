@@ -162,6 +162,15 @@ export function parseSkiaBoardCard(raw) {
   };
 }
 
+function validSessionPair(cardIds, from, to) {
+  return typeof from === "string" && typeof to === "string" && from !== to
+    && cardIds.has(`session:${from}`) && cardIds.has(`session:${to}`);
+}
+
+function pairKey(from, to) {
+  return JSON.stringify(from < to ? [from, to] : [to, from]);
+}
+
 // unknown入力を常に正規のボードstateへ正規化する(空でもオブジェクトを返す)。
 // 保存済みデータの読み込みと差分opの適用対象に使う。
 export function normalizeSkiaBoardState(raw, { restoreAttention = false } = {}) {
@@ -195,10 +204,20 @@ export function normalizeSkiaBoardState(raw, { restoreAttention = false } = {}) 
     seenSectionIds.add(section.id);
     sections.push(section);
   }
+  const links = [];
+  const pairs = new Set();
+  for (const link of Array.isArray(record.links) ? record.links : []) {
+    if (!validSessionPair(seenCardIds, link?.from, link?.to)) continue;
+    const key = pairKey(link.from, link.to);
+    if (pairs.has(key)) continue;
+    pairs.add(key);
+    links.push({ from: link.from, to: link.to });
+  }
   const ingestedUpdatedAtMsRaw = Number(record.ingestedUpdatedAtMs);
   return {
     cards,
     sections,
+    ...(links.length ? { links } : {}),
     excludedSessionIds,
     ingestedUpdatedAtMs: Number.isFinite(ingestedUpdatedAtMsRaw)
       ? Math.max(0, ingestedUpdatedAtMsRaw)
@@ -304,6 +323,29 @@ export function addSkiaBoardCard(state, cardRaw) {
   return addSkiaBoardDirectoryCard(state, card);
 }
 
+export function connectSkiaBoardSessions(state, { from, to }) {
+  const ids = new Set(state.cards.map(skiaBoardCardId));
+  if (!validSessionPair(ids, from, to)) return null;
+  const key = pairKey(from, to);
+  const links = state.links || [];
+  if (links.some((link) => pairKey(link.from, link.to) === key)) return state;
+  return { ...state, links: [...links, { from, to }] };
+}
+
+function removeLinks(state, matches) {
+  if (!state.links) return state;
+  const { links, ...board } = state;
+  const remaining = links.filter((link) => !matches(link));
+  if (remaining.length === links.length) return state;
+  return remaining.length ? { ...board, links: remaining } : board;
+}
+
+export function disconnectSkiaBoardSessions(state, { from, to }) {
+  if (typeof from !== "string" || typeof to !== "string") return state;
+  const key = pairKey(from, to);
+  return removeLinks(state, (link) => pairKey(link.from, link.to) === key);
+}
+
 // カード削除。sessionカードは以後の自動再追加を除外リストで防ぐ。
 export function removeSkiaBoardCard(state, cardId) {
   const index = state.cards.findIndex((card) => skiaBoardCardId(card) === cardId);
@@ -312,7 +354,7 @@ export function removeSkiaBoardCard(state, cardId) {
   const cards = state.cards.filter((_, cardIndex) => cardIndex !== index);
   if (card.kind !== "session") return { ...state, cards };
   return {
-    ...state,
+    ...removeLinks(state, (link) => link.from === card.sessionId || link.to === card.sessionId),
     cards,
     excludedSessionIds: state.excludedSessionIds.includes(card.sessionId)
       ? state.excludedSessionIds

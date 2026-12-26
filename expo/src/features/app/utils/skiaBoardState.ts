@@ -99,7 +99,10 @@ function parseSkiaBoardSection(raw: unknown): SkiaBoardSection | null {
   };
 }
 
+export type SkiaBoardLink = { from: string; to: string };
+
 export type SkiaBoardState = {
+  links?: SkiaBoardLink[];
   cards: SkiaBoardCard[];
   sections: SkiaBoardSection[];
   excludedSessionIds: string[];
@@ -277,6 +280,17 @@ export function parseSkiaBoardState(raw: unknown): SkiaBoardState | null {
     seenSectionIds.add(section.id);
     sections.push(section);
   }
+  const links: SkiaBoardLink[] = [];
+  const pairs = new Set<string>();
+  for (const link of Array.isArray(record.links) ? record.links : []) {
+    const { from, to } = link ?? {};
+    if (typeof from !== "string" || typeof to !== "string" || from === to
+      || !seenCardIds.has(`session:${from}`) || !seenCardIds.has(`session:${to}`)) continue;
+    const key = JSON.stringify(from < to ? [from, to] : [to, from]);
+    if (pairs.has(key)) continue;
+    pairs.add(key);
+    links.push({ from, to });
+  }
   const ingestedUpdatedAtMsRaw = Number(record.ingestedUpdatedAtMs);
   const hasStoredTextScale = (
     typeof record.cardTextScale === "number"
@@ -291,6 +305,7 @@ export function parseSkiaBoardState(raw: unknown): SkiaBoardState | null {
   return {
     cards,
     sections,
+    ...(links.length ? { links } : {}),
     excludedSessionIds,
     ingestedUpdatedAtMs: Number.isFinite(ingestedUpdatedAtMsRaw)
       ? Math.max(0, ingestedUpdatedAtMsRaw)
@@ -363,6 +378,7 @@ export function removeSkiaBoardSession(state: SkiaBoardState, sessionId: string)
   return {
     ...state,
     cards: state.cards.filter((card) => card.kind !== "session" || card.sessionId !== sessionId),
+    links: state.links?.filter(({ from, to }) => from !== sessionId && to !== sessionId),
     excludedSessionIds: state.excludedSessionIds.includes(sessionId)
       ? state.excludedSessionIds
       : [...state.excludedSessionIds, sessionId],
