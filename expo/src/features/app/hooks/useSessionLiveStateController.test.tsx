@@ -9,6 +9,7 @@ import type {
 } from "./useLlmSessionExplorer";
 import type { PanelRuntimeEntry } from "./usePanelNewSessionController";
 import { useConversationRuntimeStoreController } from "./useConversationRuntimeStoreController";
+import { reconcileRestoredTurn } from "../utils/sessionRestoreRuntimeSnapshot";
 import { useSessionLiveStateController } from "./useSessionLiveStateController";
 
 jest.mock("../../codex/codexAppServerClient", () => ({
@@ -293,10 +294,11 @@ describe("onLiveStateNotRunning", () => {
   });
 });
 
-describe("confirmed terminal live-state reconciliation", () => {
+describe("live-state reconciliation", () => {
   async function buildReconciliationHarness(probeOptions = disabledProbeOptions, hasOwnedRequest = () => false) {
     const setActiveResponding = jest.fn();
     const setActiveThreadStatus = jest.fn();
+    const applyRestoredRuntime = jest.fn();
     const log = jest.fn();
     const rendered = await renderHook(() => {
       const runtimeStore = useConversationRuntimeStoreController();
@@ -328,7 +330,7 @@ describe("confirmed terminal live-state reconciliation", () => {
           { id: "message-1", role: "assistant", content: "latest" },
         ]),
         panelEntriesRef,
-        applyRestoredRuntime: jest.fn(),
+        applyRestoredRuntime,
         hasOwnedRequest,
         getRuntime: runtimeStore.getConversationRuntimeSnapshot,
         upsertRuntime: runtimeStore.upsertConversationRuntimeSnapshot,
@@ -336,13 +338,89 @@ describe("confirmed terminal live-state reconciliation", () => {
         createPanelSnapshot: (_panelId, base, patch) => ({ ...base, ...patch }),
         setActiveResponding,
         setActiveThreadStatus,
-        startRelay: jest.fn(() => true),
+        startRelay: (sessionId, { startedAtMs, reason }) => Boolean(
+          runtimeStore.ensureConversationRuntimeRequestForRelay({ sessionId, startedAtMs, reason })
+        ),
         log,
       });
       return { controller, entries, runtimeStore };
     });
-    return { ...rendered, setActiveResponding, setActiveThreadStatus, log };
+    return { ...rendered, setActiveResponding, setActiveThreadStatus, applyRestoredRuntime, log };
   }
+
+  const running = {
+    threadId: "thread-1", threadStatusType: "active", hasRunningTurn: true,
+    runningTurn: { status: "running", summary: "", startedAt: new Date(600).toISOString(), updatedAt: "" },
+  };
+  const history = { ...restored(Promise.resolve(running)), ...running, liveStatePromise: undefined };
+
+  it.each(["immediate", "late"])("keeps the original completion when %s panel history reports a later server start", async (timing) => {
+    const { result } = await buildReconciliationHarness(disabledProbeOptions, () => true);
+    const { runtimeStore, controller, entries } = result.current;
+    const request = activeRequest(500);
+    await act(async () => {
+      runtimeStore.upsertConversationRuntimeSnapshot({ sessionId: "thread-1", request });
+      controller.applyPanel({
+        restored: timing === "late" ? restored(Promise.resolve(running)) : history,
+        snapshot: entries["panel-2"].snapshot, panelId: "panel-2", directory: "/workspace",
+        requestStartedAtMsAtHydrationApply: 500, executionGenerationAtHydrationApply: 0, isCurrent: () => true,
+      });
+    });
+    expect(runtimeStore.getConversationRuntimePreview("thread-1")).toMatchObject({
+      isResponding: true, requestStartedAtMs: 500,
+    });
+    runtimeStore.upsertConversationRuntimeSnapshot({
+      sessionId: "thread-1", request: { ...request, lifecycle: "completed", status: "completed" },
+    });
+    expect(runtimeStore.getConversationRuntimePreview("thread-1")?.isResponding).toBe(false);
+  });
+
+  it.each([
+    { lifecycle: "completed", startedAtMs: 600, shouldRestore: false },
+    { lifecycle: "completed", startedAtMs: 800, shouldRestore: true },
+    { lifecycle: "error", startedAtMs: 500, shouldRestore: true },
+  ] as const)("reconciles server start $startedAtMs after $lifecycle for both restore paths", async ({
+    lifecycle, startedAtMs, shouldRestore,
+  }) => {
+    const { result, applyRestoredRuntime } = await buildReconciliationHarness();
+    const { runtimeStore, controller } = result.current;
+    const request = { ...activeRequest(500), lifecycle, status: lifecycle, completedAtMs: 700 };
+    const live = { ...running, runningTurn: { ...running.runningTurn, startedAt: new Date(startedAtMs).toISOString() } };
+    runtimeStore.upsertConversationRuntimeSnapshot({ sessionId: "thread-1", request });
+    await act(async () => {
+      controller.applyActive({
+        restored: restored(Promise.resolve(live)), nextSessionId: "thread-1", directory: "/workspace",
+        restoredMessages: [], effectiveContextUsedPct: null, restoreReplyRequestForThread: () => false,
+        setReply: jest.fn(), requestStartedAtMsAtRestoreApply: 500, executionGenerationAtRestoreApply: 0,
+        isCurrent: () => true,
+      });
+    });
+    expect(applyRestoredRuntime).toHaveBeenCalledTimes(shouldRestore ? 1 : 0);
+    const reconciled = reconcileRestoredTurn({ ...history, ...live }, request);
+    expect(reconciled.hasRunningTurn).toBe(shouldRestore);
+    controller.applyPanel({
+      restored: reconciled, snapshot: snapshot(), panelId: "panel-1", directory: "/workspace",
+      requestStartedAtMsAtHydrationApply: 500, executionGenerationAtHydrationApply: 0, isCurrent: () => true,
+    });
+    expect(runtimeStore.getConversationRuntimePreview("thread-1")?.isResponding).toBe(shouldRestore);
+  });
+
+  it("discards late running state before writing a completed panel", async () => {
+    const { result } = await buildReconciliationHarness();
+    const { runtimeStore, controller, entries } = result.current;
+    runtimeStore.upsertConversationRuntimeSnapshot({
+      sessionId: "thread-1",
+      request: { ...activeRequest(500), lifecycle: "completed", status: "completed", completedAtMs: 700 },
+    });
+    await act(async () => {
+      controller.applyPanel({
+        restored: restored(Promise.resolve(running)), snapshot: snapshot(), panelId: "panel-1", directory: "/workspace",
+        requestStartedAtMsAtHydrationApply: 500, executionGenerationAtHydrationApply: 0, isCurrent: () => true,
+      });
+    });
+    expect(result.current.entries).toBe(entries);
+    expect(runtimeStore.getConversationRuntimePreview("thread-1")?.isResponding).toBe(false);
+  });
 
   it.each([false, true])("reconciles first-restore late idle with its captured identity (relay attached=%s)", async (relayAttached) => {
     const harness = await buildReconciliationHarness();

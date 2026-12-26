@@ -296,6 +296,7 @@ import {
   buildRestoredPanelConversation,
   buildRestoredSessionRuntimeSnapshot,
   deriveRestoredSessionThreadStatusType,
+  reconcileRestoredTurn,
   projectRestoredRuntimeStatusToConversation,
 } from "./utils/sessionRestoreRuntimeSnapshot";
 import {
@@ -2245,7 +2246,8 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       });
       if (!isLatestRestoreRequest()) return false;
       markSessionRestoreThreadReadStarted(perf);
-      const restored = await fetchRunnerSessionMessagesCached(nextSessionId, directory, { backendId });
+      const fetched = await fetchRunnerSessionMessagesCached(nextSessionId, directory, { backendId });
+      const restored = reconcileRestoredTurn(fetched, getConversationRuntimeSnapshot(nextSessionId)?.request);
       const restoredDirectory = parseLlmDirectory(restored.cwd || directory);
       logSessionRestoreThreadReadDone({
         logSessionDiag,
@@ -2351,6 +2353,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         preserveOtherThreadObserver: opts?.preserveLiveObserver === true,
       });
       setSelectedThreadStatusType(deriveRestoredSessionThreadStatusType(restored));
+      const applied = getConversationRuntimePreview(nextSessionId);
       applyLateActiveSessionLiveState({
         restored,
         restoredMessages,
@@ -2359,12 +2362,8 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         effectiveContextUsedPct,
         restoreReplyRequestForThread,
         setReply,
-        requestStartedAtMsAtRestoreApply: Number(
-          getConversationRuntimeSnapshot(nextSessionId)?.request?.startedAtMs
-        ) || null,
-        executionGenerationAtRestoreApply: Number(
-          getConversationRuntimeSnapshot(nextSessionId)?.executionGeneration
-        ) || 0,
+        requestStartedAtMsAtRestoreApply: applied?.requestStartedAtMs ?? null,
+        executionGenerationAtRestoreApply: applied?.executionGeneration ?? 0,
         isCurrent: isLatestRestoreRequest,
       });
       adoptRestoredSessionDirectory({
@@ -3331,7 +3330,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     }
 
     let codexRelayAttached = false;
-    if (!restoredInFlight && hasRunningTurn) {
+    if (!restoredInFlight && hasRunningTurn && !hasInFlightReplyRequestForThread(nextSessionId)) {
       codexRelayAttached = startCodexRelayObserverForSession(nextSessionId, {
         directory,
         agentBackendId: restored.sourceKind === "agent" ? restored.backendId : undefined,
@@ -4870,7 +4869,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
   ]);
   const {
     applyActive: applyLateActiveSessionLiveState,
-    applyPanel: applyLatePanelSessionLiveState,
+    applyPanel: applyPanelSessionLiveState,
   } = useSessionLiveStateController({
     settingsLoaded,
     selectedSessionId: selectedLlmSessionId,
@@ -5493,7 +5492,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       requestedReasoningEffortHint: reasoningEffortHint,
     }, { throttleMs: 0, detailed: true });
     try {
-      const restored = await fetchRunnerSessionMessagesCached(sessionId, directory, { backendId,
+      const fetched = await fetchRunnerSessionMessagesCached(sessionId, directory, { backendId,
         onCached: (messages) => {
           if (!isCurrentHydration()) return;
           const preview = buildRestoredPanelConversation({ messages, panelId, sessionId });
@@ -5508,6 +5507,8 @@ function AppContent({ onReady }: { onReady?: () => void }) {
           });
         },
       });
+      const runtimeForFreshness = getConversationRuntimeSnapshot(sessionId);
+      const restored = reconcileRestoredTurn(fetched, runtimeForFreshness?.request);
       const restoredSessionId = parseOptionalSessionId(restored.threadId);
       if (restoredSessionId && restoredSessionId !== sessionId) {
         throw new Error(`restored session mismatch: requested=${sessionId} received=${restoredSessionId}`);
@@ -5589,9 +5590,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       const selectedSessionMarkerColor = parseDirectoryMarkerColor(
         runnerSessionValue(sessionMarkerColorsById, backendId, markerSessionId) || runnerSessionValue(sessionMarkerColorsById, backendId, sessionId)
       );
-      const restoredResponding = Boolean(restored.hasRunningTurn);
       const restoredThreadStatusType = deriveRestoredSessionThreadStatusType(restored);
-      const runtimeForFreshness = getConversationRuntimeSnapshot(resolvedSessionId || sessionId);
       // このsnapshotは共有conversation runtime storeへも書き込まれ、同一セッションを
       // 表示する全パネル(drawer含む)の表示を置換する。TTS再生中はターゲットの
       // ライブIDを復元会話側で維持し、再生表示が孤立しないようにする。
@@ -5621,7 +5620,8 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         } : null,
         requestStartedAtMsAtHydrationStart,
         restoredConversation: conversationForSnapshot,
-        restoredHasRunningTurn: restoredResponding,
+        // 本文の鮮度は取得時の状態で判定し、完了後にターン途中の履歴で上書きしない。
+        restoredHasRunningTurn: fetched.hasRunningTurn,
         restoredThreadStatusType,
         restoredUpdatedAtMs: parseIsoTimestampMs(restored.updatedAt) ?? parseIsoTimestampMs(lastConversation?.at),
         restoredMessageCount: conversation.length,
@@ -5647,7 +5647,8 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         reasoningEffort: panelReasoningEffort,
         serviceTier: restored.serviceTier || "default",
         contextUsedPct,
-        isResponding: hydrationConversation.isResponding,
+        isResponding: hydrationConversation.preserveRuntimeConversation
+          ? hydrationConversation.isResponding : restored.hasRunningTurn,
         isHydrating: false,
         selectedThreadStatusType: hydrationConversation.selectedThreadStatusType,
         inheritedConversationMessages: inheritedConversation,
@@ -5691,33 +5692,14 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         messageCount: snapshot.conversationMessages.length,
         preservedRuntimeConversation: hydrationConversation.preserveRuntimeConversation,
       }, { throttleMs: 0 });
-      if (restoredResponding && snapshot.selectedSessionId) {
-        const runningStartedAtMsRaw = Date.parse(String(restored.runningTurn?.startedAt || ""));
-        const relayAttached = startCodexRelayObserverForSession(snapshot.selectedSessionId, {
-          directory: restoredDirectory,
-          agentBackendId: restored.sourceKind === "agent" ? restored.backendId : undefined,
-          startedAtMs: Number.isFinite(runningStartedAtMsRaw) ? runningStartedAtMsRaw : Date.now(),
-          reason: "session_restored_running_turn",
-          // 承認待ち復元はpending approvalを再送するためwatermarkを無視する。
-          ignoreWatermark: snapshot.selectedThreadStatusType === "waiting_approval",
-        });
-        logSessionDiag("panel_runtime_hydrate_session_player_attach", {
-          diagnosticCycleId,
-          panelId,
-          sessionId: snapshot.selectedSessionId,
-          directory: restoredDirectory,
-          relayAttached,
-          selectedThreadStatusType: snapshot.selectedThreadStatusType,
-        }, { throttleMs: 0 });
-      }
-      const runtimeAtHydrationApply = getConversationRuntimePreview(snapshot.selectedSessionId);
-      applyLatePanelSessionLiveState({
+      applyPanelSessionLiveState({
+        diagnosticCycleId,
         restored,
         snapshot,
         panelId,
         directory: restoredDirectory,
-        requestStartedAtMsAtHydrationApply: runtimeAtHydrationApply?.requestStartedAtMs ?? null,
-        executionGenerationAtHydrationApply: Number(runtimeAtHydrationApply?.executionGeneration) || 0,
+        requestStartedAtMsAtHydrationApply: expectedRequestStartedAtMs,
+        executionGenerationAtHydrationApply: runtimeAfterHydration.executionGeneration,
         isCurrent: isCurrentHydration,
       });
       return "applied" as const;
@@ -5762,12 +5744,11 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     }
   }, [
     beginPanelHydration,
-    applyLatePanelSessionLiveState,
+    applyPanelSessionLiveState,
     buildConversationMessage,
     createEmptyPanelRuntimeSnapshot,
     createPanelRuntimeSnapshot,
     fetchRunnerSessionMessagesCached,
-    getConversationRuntimePreview,
     getConversationRuntimeSnapshot,
     logSessionDiag,
     registerSessionHistoryPage,
@@ -5775,7 +5756,6 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     registeredDirectories,
     sessionMarkerColorsById,
     sessionTitleOverridesById,
-    startCodexRelayObserverForSession,
     upsertConversationRuntimeSnapshot,
   ]);
   const applyOlderSessionHistoryPageToState = useApplySessionHistoryPage({
