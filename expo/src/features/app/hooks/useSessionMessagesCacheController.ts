@@ -1,6 +1,6 @@
 import type { RunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketManager";
 import * as FileSystem from "expo-file-system/legacy";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import * as Crypto from "expo-crypto";
 import { requestChatMedia } from "../utils/chatMedia";
 import type { MediaIdentity } from "../../agent/media";
@@ -60,11 +60,18 @@ export type SessionMessagesCacheControllerDeps = {
   writeDebounceMs?: number;
 };
 
+type HistoryReadOptions = {
+  backendId?: string;
+  cursor?: string;
+  onCached?: (rows: RunnerSessionMessage[]) => void;
+  isCurrentHydration?: () => boolean;
+};
+
 export type SessionMessagesCacheController = {
   fetchRunnerSessionMessagesCached: (
     sessionIdRaw: unknown,
     directoryRaw?: unknown,
-    options?: { backendId?: string; cursor?: string; onCached?: (rows: RunnerSessionMessage[]) => void },
+    options?: HistoryReadOptions,
   ) => Promise<RunnerSessionMessagesResult>;
   // デバウンス中の書き込みを即時反映する(テスト・診断用)。
   flushPendingWrites: () => Promise<void>;
@@ -113,8 +120,12 @@ export function createSessionMessagesCacheController(
   };
   const fetchScoped: FetchRunnerSessionMessagesFn = async (...args) => {
     assertCurrent();
-    const result = await deps.fetchSessionMessages(...args);
-    assertCurrent();
+    let result: RunnerSessionMessagesResult;
+    try {
+      result = await deps.fetchSessionMessages(...args);
+    } finally {
+      assertCurrent();
+    }
     if (deps.mediaIdentity && result.messages.some((row) => row.mediaIdentity
       && (row.mediaIdentity.storeId !== deps.mediaIdentity!.storeId || row.mediaIdentity.subjectId !== deps.mediaIdentity!.subjectId))) {
       throw makeCodedError("media_scope_mismatch", "History belongs to another Runner owner");
@@ -508,7 +519,7 @@ export function createSessionMessagesCacheController(
   async function fetchRunnerSessionMessagesCached(
     sessionIdRaw: unknown,
     directoryRaw?: unknown,
-    options?: { backendId?: string; cursor?: string; onCached?: (rows: RunnerSessionMessage[]) => void },
+    options?: HistoryReadOptions,
   ): Promise<RunnerSessionMessagesResult> {
     if (deps.cacheScope === null) return fetchScoped(sessionIdRaw, directoryRaw, options);
     assertCurrent();
@@ -567,9 +578,12 @@ export function useSessionMessagesCacheController(options: {
   fetchSessionMessages: FetchRunnerSessionMessagesFn;
   onSessionDiagLog?: SessionDiagLogFn;
 }): SessionMessagesCacheController {
-  const generation = useSyncExternalStore(options.manager?.subscribeSnapshot || (() => () => {}),
-    () => options.manager?.getSnapshot?.().generation || 0);
+  const generation = useSyncExternalStore(options.manager?.subscribeSnapshot || (() => () => {}), () => {
+    const snapshot = options.manager?.getSnapshot?.();
+    return `${snapshot?.connectionScopeGeneration ?? 0}:${snapshot?.generation ?? 0}`;
+  });
   const [verified, setVerified] = useState<{ connection: string; scope: string; identity: MediaIdentity } | null>(null);
+  const runner = JSON.stringify([options.runnerUrl, options.runnerToken, options.manager?.getSnapshot?.().connectionScopeGeneration]);
   const connection = JSON.stringify([options.runnerUrl, options.runnerToken, generation]);
   useEffect(() => {
     let disposed = false;
@@ -585,24 +599,40 @@ export function useSessionMessagesCacheController(options: {
   const cacheScope = options.runnerUrl === undefined ? undefined : verified?.connection === connection ? verified.scope : null;
   const diagRef = useRef(options.onSessionDiagLog);
   diagRef.current = options.onSessionDiagLog;
-  const activeConnection = useRef(connection);
-  activeConnection.current = connection;
-  const controllerRef = useRef<SessionMessagesCacheController | null>(null);
-  const scopeRef = useRef(cacheScope);
-  const controllerConnection = useRef(connection);
-  if (!controllerRef.current || scopeRef.current !== cacheScope || controllerConnection.current !== connection) {
-    scopeRef.current = cacheScope;
-    controllerConnection.current = connection;
-    const boundConnection = connection;
-    const frozenFetch = options.fetchSessionMessages;
-    controllerRef.current = createSessionMessagesCacheController({
+  const active = useRef<{
+    runner: string;
+    connection: string;
+    cacheScope: typeof cacheScope;
+    controller: SessionMessagesCacheController;
+  } | null>(null);
+  if (!active.current || active.current.connection !== connection || active.current.cacheScope !== cacheScope) {
+    const controller: SessionMessagesCacheController = createSessionMessagesCacheController({
       cacheScope,
       ...(verified?.connection === connection ? { mediaIdentity: verified.identity } : {}),
-      isCurrent: () => activeConnection.current === boundConnection && scopeRef.current === cacheScope,
-      fetchSessionMessages: (sessionIdRaw, directoryRaw, fetchOptions) =>
-        frozenFetch(sessionIdRaw, directoryRaw, fetchOptions),
+      isCurrent: () => active.current?.controller === controller,
+      fetchSessionMessages: options.fetchSessionMessages,
       onSessionDiagLog: (event, payload) => diagRef.current?.(event, payload),
     });
+    active.current = { runner, connection, cacheScope, controller };
   }
-  return controllerRef.current;
+  const initial = active.current;
+  return useMemo<SessionMessagesCacheController>(() => ({
+    flushPendingWrites: initial.controller.flushPendingWrites,
+    async fetchRunnerSessionMessagesCached(sessionId, directory, readOptions) {
+      let current = initial;
+      // 復帰時はWS再接続と所有者の確認で順にキャッシュが切り替わる。
+      // 古い結果は破棄し、まだ開こうとしているパネルだけ現行の接続で読み直す。
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await current.controller.fetchRunnerSessionMessagesCached(sessionId, directory, readOptions);
+        } catch (error) {
+          const next = active.current;
+          if (errorCode(error) !== "stale_cache_scope" || attempt >= 2 || !readOptions?.isCurrentHydration?.()
+            || !next || next === current || next.runner !== initial.runner
+            || (initial.cacheScope && next.cacheScope && initial.cacheScope !== next.cacheScope)) throw error;
+          current = next;
+        }
+      }
+    },
+  }), [initial]);
 }

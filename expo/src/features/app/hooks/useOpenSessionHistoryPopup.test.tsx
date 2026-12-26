@@ -52,3 +52,43 @@ test("does not request a close when validation fails before presentation", async
   expect(currentOptions.presentPanel).not.toHaveBeenCalled();
   expect(currentOptions.requestClose).not.toHaveBeenCalled();
 });
+
+test("deduplicates queued board taps, but refreshes a notification and opens again after dismissal", async () => {
+  const currentOptions = options(jest.fn(async () => "applied" as const));
+  const target = { backendId: "codex", sessionId: "session-1", source: "all", origin: "skia_board" } as const;
+  const { result, rerender } = await renderHook((visible: boolean) => useOpenSessionHistoryPopup({
+    ...currentOptions,
+    visibleSnapshot: visible ? { backendId: target.backendId, selectedSessionId: target.sessionId } : null,
+  }), { initialProps: false });
+
+  const tap = result.current;
+  await act(async () => { await Promise.all([tap(target), tap(target)]); });
+  await rerender(true);
+  await act(async () => { await tap(target); });
+  expect(currentOptions.hydrate).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    await result.current({ ...target, origin: "drawer", source: "notification" });
+  });
+  expect(currentOptions.setCycleId).toHaveBeenCalledTimes(1);
+  expect(currentOptions.presentPanel).toHaveBeenCalledTimes(1);
+  expect(currentOptions.hydrate).toHaveBeenCalledTimes(2);
+  await rerender(false);
+  await act(async () => { await tap(target); });
+  expect(currentOptions.presentPanel).toHaveBeenCalledTimes(2);
+
+  await act(async () => { await tap({ ...target, backendId: "claude" }); });
+  expect(currentOptions.presentPanel).toHaveBeenCalledTimes(3);
+});
+
+test("keeps an already loaded popup open when a background refresh fails", async () => {
+  const currentOptions = options(jest.fn(async () => "failed" as const));
+  const { result } = await renderHook(() => useOpenSessionHistoryPopup({
+    ...currentOptions, visibleSnapshot: { backendId: "codex", selectedSessionId: "session-1" },
+  }));
+  await act(async () => {
+    expect(await result.current({ sessionId: "session-1", source: "notification" })).toBe(false);
+  });
+  expect(currentOptions.requestClose).not.toHaveBeenCalled();
+  expect(currentOptions.markRead).not.toHaveBeenCalled();
+  expect(currentOptions.showToast).toHaveBeenCalled();
+});

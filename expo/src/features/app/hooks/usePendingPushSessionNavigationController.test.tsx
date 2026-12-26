@@ -165,6 +165,16 @@ describe("usePendingPushSessionNavigationController", () => {
     }));
   });
 
+  it("does not replay a failed notification on app renders, but retries on foreground", async () => {
+    currentTarget = target("failed", "/repo", 1);
+    const { rerender, open } = await renderController({ open: jest.fn().mockResolvedValue(false) });
+    await rerender({});
+    await rerender({});
+    expect(open).toHaveBeenCalledTimes(1);
+    await act(async () => appStateListeners.forEach((listener) => listener("active")));
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
   it("retains a rejected intent without creating an unhandled navigation failure", async () => {
     currentTarget = target("rejected", "/repo", 4);
     const { open } = await renderController({

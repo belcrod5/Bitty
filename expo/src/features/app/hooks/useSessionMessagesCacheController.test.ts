@@ -48,7 +48,16 @@ import type {
   RunnerSessionMessage,
   RunnerSessionMessagesResult,
 } from "./useLlmSessionExplorer";
-import { createSessionMessagesCacheController } from "./useSessionMessagesCacheController";
+import { act, renderHook } from "@testing-library/react-native";
+import { createSessionMessagesCacheController, useSessionMessagesCacheController } from "./useSessionMessagesCacheController";
+import type { RunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketManager";
+import { requestChatMedia } from "../utils/chatMedia";
+
+jest.mock("../utils/chatMedia", () => ({ requestChatMedia: jest.fn() }));
+jest.mock("expo-crypto", () => ({
+  CryptoDigestAlgorithm: { SHA256: "sha256" },
+  digestStringAsync: async (_algorithm: string, input: string) => input,
+}));
 import { parseSessionCacheFile } from "../utils/sessionMessagesCache";
 
 const CACHE_DIR = "file:///cache/session-messages-cache/";
@@ -676,5 +685,66 @@ describe("verified owner cache boundary", () => {
     await expect(controller.fetchRunnerSessionMessagesCached(SESSION_ID)).rejects.toMatchObject({ code: "media_scope_mismatch" });
     await controller.flushPendingWrites();
     expect(mockFiles.has(`${CACHE_DIR}owner-a/${SESSION_ID}.jsonl`)).toBe(false);
+  });
+});
+
+describe("popup history across Runner reconnection", () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((done) => { resolve = done; });
+    return { promise, resolve };
+  }
+
+  async function setup(fetchSessionMessages: jest.Mock) {
+    const snapshot = { generation: 1, connectionScopeGeneration: 1 };
+    let notify = () => {};
+    const manager = {
+      subscribeSnapshot: (listener: () => void) => { notify = listener; return () => {}; },
+      getSnapshot: () => snapshot,
+    } as unknown as RunnerWebSocketManager;
+    const verify = deferred<{ storeId: string; subjectId: string }>();
+    (requestChatMedia as jest.Mock).mockReturnValue(verify.promise);
+    const hook = await renderHook((runnerToken: string) => useSessionMessagesCacheController({
+      runnerUrl: "https://runner", runnerToken, manager, fetchSessionMessages,
+    }), { initialProps: "token" });
+    return { ...hook, snapshot, verify, notify: () => notify() };
+  }
+
+  it("keeps the same popup request through socket generation and cache verification changes", async () => {
+    const first = deferred<RunnerSessionMessagesResult>();
+    const reconnect = deferred<RunnerSessionMessagesResult>();
+    const fresh = makeResult({ messages: [row("fresh", "latest")] });
+    const fetch = jest.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(reconnect.promise).mockResolvedValue(fresh);
+    const { result, rerender, snapshot, verify } = await setup(fetch);
+    const request = result.current.fetchRunnerSessionMessagesCached(SESSION_ID, "/workspace", {
+      backendId: "claude", isCurrentHydration: () => true,
+    });
+    snapshot.generation++;
+    await rerender("token");
+    await act(async () => first.resolve(makeResult()));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await act(async () => verify.resolve({ storeId: "store", subjectId: "owner" }));
+    reconnect.resolve(makeResult());
+    await expect(request).resolves.toEqual(fresh);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenLastCalledWith(SESSION_ID, "/workspace", { backendId: "claude" });
+  });
+
+  it.each(["dismissed", "preview", "credentials", "scope"])("does not retry stale history after %s", async (reason) => {
+    const pending = deferred<RunnerSessionMessagesResult>();
+    const fetch = jest.fn().mockReturnValue(pending.promise);
+    const { result, rerender, snapshot, notify } = await setup(fetch);
+    const request = result.current.fetchRunnerSessionMessagesCached(SESSION_ID, "/workspace", {
+      isCurrentHydration: reason === "preview" ? undefined : () => reason !== "dismissed",
+    });
+    if (reason === "credentials") await rerender("different");
+    else {
+      if (reason === "scope") snapshot.connectionScopeGeneration++;
+      else snapshot.generation++;
+      await act(async () => notify());
+    }
+    pending.resolve(makeResult());
+    await expect(request).rejects.toMatchObject({ code: "stale_cache_scope" });
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 });

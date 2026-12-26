@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
 import { AppState } from "react-native";
 import {
   clearPendingPushSessionTarget,
@@ -16,7 +16,7 @@ export function usePendingPushSessionNavigationController({
   const navigationInFlightRef = useRef(false);
   const navigatePendingRef = useRef<() => void>(() => {});
 
-  const navigatePending = useCallback(() => {
+  navigatePendingRef.current = () => {
     if (!settingsLoaded || AppState.currentState !== "active" || navigationInFlightRef.current) return;
     const target = getPendingPushSessionTarget();
     if (!target) return;
@@ -37,12 +37,11 @@ export function usePendingPushSessionNavigationController({
       const current = getPendingPushSessionTarget();
       if (current && current.sequence !== target.sequence) navigatePendingRef.current();
     });
-  }, [closeDrawer, normalizedLlmDirectoryForRequest, openSessionHistoryPopup, settingsLoaded]);
-  navigatePendingRef.current = navigatePending;
+  };
 
   useEffect(() => {
-    navigatePending();
-  }, [navigatePending]);
+    navigatePendingRef.current();
+  }, [settingsLoaded]);
 
   useEffect(() => subscribePendingPushSessionTarget(() => {
     navigatePendingRef.current();

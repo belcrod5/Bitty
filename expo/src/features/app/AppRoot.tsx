@@ -5492,13 +5492,15 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       requestedReasoningEffortHint: reasoningEffortHint,
     }, { throttleMs: 0, detailed: true });
     try {
-      const fetched = await fetchRunnerSessionMessagesCached(sessionId, directory, { backendId,
+      const fetched = await fetchRunnerSessionMessagesCached(sessionId, directory, {
+        backendId,
+        isCurrentHydration: panelId === DRAWER_SESSION_POPUP_PANEL_ID ? isCurrentHydration : undefined,
         onCached: (messages) => {
           if (!isCurrentHydration()) return;
           const preview = buildRestoredPanelConversation({ messages, panelId, sessionId });
           setPanelRuntimeEntriesById((entries) => {
             const entry = entries[panelId];
-            if (!entry || String(entry.snapshot.selectedSessionId || "") !== sessionId) return entries;
+            if (!entry || String(entry.snapshot.selectedSessionId || "") !== sessionId || !entry.snapshot.isHydrating) return entries;
             return { ...entries, [panelId]: { ...entry, snapshot: { ...entry.snapshot,
               conversationMessages: preview.filter((message) => !message.inheritedFromParent),
               inheritedConversationMessages: preview.filter((message) => message.inheritedFromParent),
@@ -5994,6 +5996,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
   ]);
   const openSessionHistoryPopup = useOpenSessionHistoryPopup({
     panelId: DRAWER_SESSION_POPUP_PANEL_ID,
+    visibleSnapshot: drawerPopupSnapshot,
     resolveContext: resolveSessionHistoryContext,
     hydrate: hydratePanelFromSessionHistory,
     markRead: markSessionReadFromContext,

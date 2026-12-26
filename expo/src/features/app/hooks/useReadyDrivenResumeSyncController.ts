@@ -67,6 +67,7 @@ type UseReadyDrivenResumeSyncControllerArgs = {
   ) => Promise<boolean>;
   hydratePanelFromSessionHistoryRef: MutableRefObject<(params: {
     panelId: string;
+    backendId: string;
     sessionId: string;
     directory: string;
     diagnosticCycleId?: string;
@@ -268,6 +269,7 @@ export function useReadyDrivenResumeSyncController({
   ) => (
     hydratePanelFromSessionHistoryRef.current({
       panelId: panel.panelId,
+      backendId: panel.backendId,
       sessionId,
       directory: panel.directory,
       diagnosticCycleId,
@@ -310,7 +312,12 @@ export function useReadyDrivenResumeSyncController({
     const selectedSessionId = parseOptionalSessionId(
       selectedLlmSessionIdRef.current || llmConversationSessionIdRef.current
     );
-    const panelEntries = collectPanelEntries();
+    // 初回読み込み中のポップアップは接続変更時も自分で再取得する。
+    // ready の再同期でそのリクエストを supersede すると、通知の既読処理も失われる。
+    const panelEntries = collectPanelEntries().filter((entry) => (
+      entry.panelId !== inputs.drawerSessionPopupPanelId ||
+      !panelRuntimeEntriesByIdRef.current[entry.panelId]?.snapshot.isHydrating
+    ));
     // このクライアントのreply request(turn.ts)がin-flightなセッションのパネルは対象から
     // 外す(選択セッションのreplyLoadingスキップと同じ理屈)。ready遷移ではturn.ts自身の
     // ws_reconnect_resume(seq resume)がライブ復旧するため、ここでhydrateすると
@@ -463,6 +470,7 @@ export function useReadyDrivenResumeSyncController({
     logSessionDiag,
     markSessionReadAsync,
     normalizedLlmDirectoryForRequest,
+    panelRuntimeEntriesByIdRef,
     pruneRespondingAtBackground,
     replyLoadingRef,
     resyncPanel,

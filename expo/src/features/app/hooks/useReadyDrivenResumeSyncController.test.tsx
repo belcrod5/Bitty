@@ -295,6 +295,32 @@ describe("useReadyDrivenResumeSyncController", () => {
     }));
   });
 
+  it("lets an opening popup finish on ready and refreshes other panels with their own backend", async () => {
+    const popup = { sessionId: "session-2", snapshot: {
+      selectedSessionId: "session-2", backendId: "claude", selectedDirectoryPath: "/repo", isHydrating: true,
+    } };
+    const args = baseArgs({
+      drawerSessionPopupPanelId: "popup",
+      panelRuntimeEntriesByIdRef: { current: {
+        popup: popup as never,
+        preview: panelEntry("session-3", "/repo", true),
+      } },
+    });
+    const manager = args.runnerWebSocketManager as unknown as FakeRunnerWebSocketManager;
+    await renderHook(() => useReadyDrivenResumeSyncController(args));
+    await act(async () => manager.setState("ready", 1));
+    await advance(READY_DEBOUNCE_MS);
+    const hydrate = args.hydratePanelFromSessionHistoryRef.current;
+    expect(hydrate).toHaveBeenCalledTimes(1);
+    expect(hydrate).toHaveBeenCalledWith(expect.objectContaining({ panelId: "preview" }));
+    expect(args.markSessionReadAsync).not.toHaveBeenCalled();
+
+    popup.snapshot.isHydrating = false;
+    await act(async () => manager.setState("ready", 2));
+    await advance(READY_DEBOUNCE_MS);
+    expect(hydrate).toHaveBeenCalledWith(expect.objectContaining({ panelId: "popup", backendId: "claude" }));
+  });
+
   it("keeps a drawer-created local draft selectable after a ready transition", async () => {
     const draftSnapshot: PanelRuntimeSnapshot = {
       panelId: "drawer_session_popup",
