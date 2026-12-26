@@ -1,5 +1,6 @@
-import { useCallback, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useRef, type Dispatch, type SetStateAction } from "react";
 import type { PopupChatSourceRect, SessionPopupOrigin } from "../components/popupChatTypes";
+import type { PanelRuntimeSnapshot } from "../contexts/PanelRuntimeStoreContext";
 import type { SessionHistoryContext } from "../utils/sessionHistoryContext";
 import { parseOptionalSessionId, type LlmSessionSource } from "../utils/llmSession";
 import { parseLlmDirectory } from "../utils/settingsParsers";
@@ -16,6 +17,7 @@ export type OpenSessionHistoryPopupParams = {
 
 export function useOpenSessionHistoryPopup(options: {
   panelId: string;
+  visibleSnapshot?: Pick<PanelRuntimeSnapshot, "backendId" | "selectedSessionId" | "isHydrating" | "historyVerified"> | null;
   resolveContext: (sessionId: string, backendId?: string) => SessionHistoryContext | null;
   hydrate: (params: {
     panelId: string;
@@ -56,6 +58,8 @@ export function useOpenSessionHistoryPopup(options: {
     showToast,
     log,
   } = options;
+  const visible = useRef(options.visibleSnapshot);
+  visible.current = options.visibleSnapshot;
   return useCallback(async (params: OpenSessionHistoryPopupParams) => {
     if (params.signal?.aborted) return false;
     const sessionId = parseOptionalSessionId(params.sessionId);
@@ -76,11 +80,20 @@ export function useOpenSessionHistoryPopup(options: {
       return false;
     }
     const cycleId = `drawer-session-popup-${Date.now().toString(36)}`;
-    setSourceRect(params.sourceRect || null);
-    setCycleId(cycleId);
-    setOrigin(params.origin || "drawer");
-    presentPanel(panelId);
-    setHighlight(sessionId);
+    const current = visible.current;
+    const alreadyVisible = current?.backendId === backendId && current.selectedSessionId === sessionId;
+    const refreshing = alreadyVisible && !current.isHydrating && current.historyVerified !== false;
+    // 先に届いたタップで表示中なら、ボードからキュー済みの後続タップは無視する。
+    // 同じチャットへの新しい通知やリンクは表示を保ったまま内容を更新する。
+    if (alreadyVisible && params.origin === "skia_board") return false;
+    if (!alreadyVisible) {
+      visible.current = { backendId, selectedSessionId: sessionId, isHydrating: true };
+      setSourceRect(params.sourceRect || null);
+      setCycleId(cycleId);
+      setOrigin(params.origin || "drawer");
+      presentPanel(panelId);
+      setHighlight(sessionId);
+    }
     try {
       const result = await hydrate({
         panelId,
@@ -100,14 +113,14 @@ export function useOpenSessionHistoryPopup(options: {
       if (params.signal?.aborted || result === "superseded") return false;
       if (result === "failed") {
         showToast("assistant", "セッションをポップアップに読み込めませんでした。");
-        requestClose({ clearHighlight: true });
+        if (!refreshing) requestClose({ clearHighlight: true });
         return false;
       }
       markRead(sessionId, params.source, directory, backendId);
       return true;
     } catch (error) {
       showToast("assistant", `セッション読込に失敗しました: ${error instanceof Error ? error.message : String(error)}`);
-      requestClose({ clearHighlight: true });
+      if (!refreshing) requestClose({ clearHighlight: true });
       return false;
     }
   }, [

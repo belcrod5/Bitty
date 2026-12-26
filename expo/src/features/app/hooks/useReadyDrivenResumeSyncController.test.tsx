@@ -5,6 +5,7 @@ import type { RunnerWsConnectionSnapshot, RunnerWsConnectionState } from "../../
 import type { PanelRuntimeSnapshot } from "../contexts/PanelRuntimeStoreContext";
 import { createResyncRateLimiter } from "../utils/resumeSync";
 import { useChatModelSelection } from "./useChatModelSelection";
+import { usePanelHydrationGuard } from "./usePanelHydrationGuard";
 import { useReadyDrivenResumeSyncController } from "./useReadyDrivenResumeSyncController";
 
 const READY_DEBOUNCE_MS = 250;
@@ -43,6 +44,7 @@ function baseArgs(overrides: Partial<Parameters<typeof useReadyDrivenResumeSyncC
     activeScreen: "skia_board" as const,
     codexWsUrl: "ws://127.0.0.1:8788/runner-ws",
     drawerSessionPopupPanelId: "",
+    isPanelHydrationPending: () => false,
     runnerWebSocketManager: new FakeRunnerWebSocketManager() as unknown as RunnerWebSocketManager,
     resyncRateLimiter: createResyncRateLimiter({
       perSessionMinIntervalMs: 5000,
@@ -293,6 +295,40 @@ describe("useReadyDrivenResumeSyncController", () => {
       directory: "/repo",
       readTrigger: "visible_resume",
     }));
+  });
+
+  it.each([false, true])("protects pending popup reads independently of isHydrating=%s", async (isHydrating) => {
+    const popup = { sessionId: "session-2", snapshot: {
+      selectedSessionId: "session-2", backendId: "claude", selectedDirectoryPath: "/repo", isHydrating,
+    } };
+    const args = baseArgs({
+      drawerSessionPopupPanelId: "popup",
+      panelRuntimeEntriesByIdRef: { current: {
+        popup: popup as never,
+        preview: panelEntry("session-3", "/repo", true),
+      } },
+    });
+    const manager = args.runnerWebSocketManager as unknown as FakeRunnerWebSocketManager;
+    const { result } = await renderHook(() => {
+      const guard = usePanelHydrationGuard();
+      useReadyDrivenResumeSyncController({ ...args, isPanelHydrationPending: guard.isPanelHydrationPending });
+      return guard;
+    });
+    const controller = new AbortController();
+    const request = result.current.beginPanelHydration("popup", controller.signal);
+    await act(async () => manager.setState("ready", 1));
+    await advance(READY_DEBOUNCE_MS);
+    const hydrate = args.hydratePanelFromSessionHistoryRef.current;
+    expect(hydrate).toHaveBeenCalledTimes(1);
+    expect(hydrate).toHaveBeenCalledWith(expect.objectContaining({ panelId: "preview" }));
+    expect(args.markSessionReadAsync).not.toHaveBeenCalled();
+
+    // 音声切替をキャンセルすると UI の isHydrating は true のまま残る。
+    if (isHydrating) controller.abort();
+    else request.finish();
+    await act(async () => manager.setState("ready", 2));
+    await advance(READY_DEBOUNCE_MS);
+    expect(hydrate).toHaveBeenCalledWith(expect.objectContaining({ panelId: "popup", backendId: "claude" }));
   });
 
   it("keeps a drawer-created local draft selectable after a ready transition", async () => {

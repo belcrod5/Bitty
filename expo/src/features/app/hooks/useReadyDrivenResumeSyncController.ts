@@ -44,6 +44,7 @@ type UseReadyDrivenResumeSyncControllerArgs = {
   activeScreen: AppScreen;
   codexWsUrl: string;
   drawerSessionPopupPanelId: string;
+  isPanelHydrationPending: (panelId: string) => boolean;
   runnerWebSocketManager: RunnerWebSocketManager;
   resyncRateLimiter: ResyncRateLimiter;
   codexRelayObserverRef: MutableRefObject<{ threadId: string; panelId?: string; close: () => void } | null>;
@@ -67,6 +68,7 @@ type UseReadyDrivenResumeSyncControllerArgs = {
   ) => Promise<boolean>;
   hydratePanelFromSessionHistoryRef: MutableRefObject<(params: {
     panelId: string;
+    backendId: string;
     sessionId: string;
     directory: string;
     diagnosticCycleId?: string;
@@ -108,6 +110,7 @@ export function useReadyDrivenResumeSyncController({
   activeScreen,
   codexWsUrl,
   drawerSessionPopupPanelId,
+  isPanelHydrationPending,
   runnerWebSocketManager,
   resyncRateLimiter,
   codexRelayObserverRef,
@@ -268,6 +271,7 @@ export function useReadyDrivenResumeSyncController({
   ) => (
     hydratePanelFromSessionHistoryRef.current({
       panelId: panel.panelId,
+      backendId: panel.backendId,
       sessionId,
       directory: panel.directory,
       diagnosticCycleId,
@@ -310,7 +314,11 @@ export function useReadyDrivenResumeSyncController({
     const selectedSessionId = parseOptionalSessionId(
       selectedLlmSessionIdRef.current || llmConversationSessionIdRef.current
     );
-    const panelEntries = collectPanelEntries();
+    // 表示済みのチャットへの通知はスケルトンを出さずに再取得する。
+    // 進行中の取得に ready の再同期が割り込むと、通知の既読処理も失われる。
+    const panelEntries = collectPanelEntries().filter((entry) => (
+      entry.panelId !== inputs.drawerSessionPopupPanelId || !isPanelHydrationPending(entry.panelId)
+    ));
     // このクライアントのreply request(turn.ts)がin-flightなセッションのパネルは対象から
     // 外す(選択セッションのreplyLoadingスキップと同じ理屈)。ready遷移ではturn.ts自身の
     // ws_reconnect_resume(seq resume)がライブ復旧するため、ここでhydrateすると
@@ -463,6 +471,7 @@ export function useReadyDrivenResumeSyncController({
     logSessionDiag,
     markSessionReadAsync,
     normalizedLlmDirectoryForRequest,
+    isPanelHydrationPending,
     pruneRespondingAtBackground,
     replyLoadingRef,
     resyncPanel,
