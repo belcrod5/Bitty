@@ -3,7 +3,7 @@ import { readCodexAppServerThread } from "../../codex/codexAppServerClient";
 import type { RunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketManager";
 import type { PanelRuntimeSnapshot } from "../contexts/PanelRuntimeStoreContext";
 import type { ConversationMessage, LlmSessionMessage } from "../types/appTypes";
-import { deriveRestoredSessionThreadStatusType } from "../utils/sessionRestoreRuntimeSnapshot";
+import { deriveRestoredSessionThreadStatusType, isCompletedRestoredTurn } from "../utils/sessionRestoreRuntimeSnapshot";
 import type { RunnerSessionMessagesResult } from "./useLlmSessionExplorer";
 import type { PanelRuntimeEntry } from "./usePanelNewSessionController";
 
@@ -57,7 +57,7 @@ export function useSessionLiveStateController(options: {
   hasOwnedRequest?: (sessionId: string) => boolean;
   getRuntime: (sessionId: string) => {
     conversationMessages: ConversationMessage[];
-    request?: { startedAtMs?: number } | null;
+    request?: { startedAtMs?: number; lifecycle?: string; completedAtMs?: number | null } | null;
     executionGeneration?: number;
     isResponding?: boolean;
   } | null;
@@ -304,14 +304,10 @@ export function useSessionLiveStateController(options: {
         && activeSessionId !== params.nextSessionId
         && activeSessionId !== liveState.threadId
       ) return;
-      const currentRequestStartedAtMs = Number(
-        currentOptions.getRuntime(params.nextSessionId)?.request?.startedAtMs
-      ) || null;
-      if (currentRequestStartedAtMs !== params.requestStartedAtMsAtRestoreApply) return;
-      const executionGeneration = Number(
-        currentOptions.getRuntime(params.nextSessionId)?.executionGeneration
-      ) || 0;
-      if (executionGeneration !== params.executionGenerationAtRestoreApply) return;
+      const runtime = currentOptions.getRuntime(params.nextSessionId);
+      if ((Number(runtime?.request?.startedAtMs) || null) !== params.requestStartedAtMsAtRestoreApply
+        || (Number(runtime?.executionGeneration) || 0) !== params.executionGenerationAtRestoreApply
+        || isCompletedRestoredTurn(liveState, runtime?.request)) return;
       const restored = { ...params.restored, ...liveState, liveStatePromise: undefined };
       currentOptions.applyRestoredRuntime({
         restored,
@@ -339,7 +335,6 @@ export function useSessionLiveStateController(options: {
     panelId: string;
     directory: string;
     diagnosticCycleId?: string;
-    completedAtMs?: number | null;
     requestStartedAtMsAtHydrationApply: number | null;
     executionGenerationAtHydrationApply: number;
     isCurrent: () => boolean;
@@ -350,7 +345,6 @@ export function useSessionLiveStateController(options: {
       // 端末が実行中のリクエストをサーバー側の開始時刻で置き換えると、端末から届く完了が古いターンとして破棄される。
       if (!restored.hasRunningTurn || !sessionId || current.hasOwnedRequest?.(sessionId)) return;
       const runningStartedAtMs = Date.parse(String(restored.runningTurn?.startedAt || ""));
-      if (params.completedAtMs && runningStartedAtMs <= params.completedAtMs) return;
       const relayAttached = current.startRelay(sessionId, {
         directory: params.directory,
         agentBackendId: restored.sourceKind === "agent" ? restored.backendId : undefined,
@@ -398,6 +392,7 @@ export function useSessionLiveStateController(options: {
       const currentRuntime = currentOptions.getRuntime(sessionId);
       if (
         (Number(currentRuntime?.executionGeneration) || 0) !== params.executionGenerationAtHydrationApply
+        || isCompletedRestoredTurn(liveState, currentRuntime?.request)
       ) return;
       const runtime = currentOptions.upsertRuntime({
         sessionId,
