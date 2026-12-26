@@ -44,6 +44,7 @@ type UseReadyDrivenResumeSyncControllerArgs = {
   activeScreen: AppScreen;
   codexWsUrl: string;
   drawerSessionPopupPanelId: string;
+  isPanelHydrationPending: (panelId: string) => boolean;
   runnerWebSocketManager: RunnerWebSocketManager;
   resyncRateLimiter: ResyncRateLimiter;
   codexRelayObserverRef: MutableRefObject<{ threadId: string; panelId?: string; close: () => void } | null>;
@@ -109,6 +110,7 @@ export function useReadyDrivenResumeSyncController({
   activeScreen,
   codexWsUrl,
   drawerSessionPopupPanelId,
+  isPanelHydrationPending,
   runnerWebSocketManager,
   resyncRateLimiter,
   codexRelayObserverRef,
@@ -312,11 +314,10 @@ export function useReadyDrivenResumeSyncController({
     const selectedSessionId = parseOptionalSessionId(
       selectedLlmSessionIdRef.current || llmConversationSessionIdRef.current
     );
-    // 初回読み込み中のポップアップは接続変更時も自分で再取得する。
-    // ready の再同期でそのリクエストを supersede すると、通知の既読処理も失われる。
+    // 表示済みのチャットへの通知はスケルトンを出さずに再取得する。
+    // 進行中の取得に ready の再同期が割り込むと、通知の既読処理も失われる。
     const panelEntries = collectPanelEntries().filter((entry) => (
-      entry.panelId !== inputs.drawerSessionPopupPanelId ||
-      !panelRuntimeEntriesByIdRef.current[entry.panelId]?.snapshot.isHydrating
+      entry.panelId !== inputs.drawerSessionPopupPanelId || !isPanelHydrationPending(entry.panelId)
     ));
     // このクライアントのreply request(turn.ts)がin-flightなセッションのパネルは対象から
     // 外す(選択セッションのreplyLoadingスキップと同じ理屈)。ready遷移ではturn.ts自身の
@@ -470,7 +471,7 @@ export function useReadyDrivenResumeSyncController({
     logSessionDiag,
     markSessionReadAsync,
     normalizedLlmDirectoryForRequest,
-    panelRuntimeEntriesByIdRef,
+    isPanelHydrationPending,
     pruneRespondingAtBackground,
     replyLoadingRef,
     resyncPanel,

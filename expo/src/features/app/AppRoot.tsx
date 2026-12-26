@@ -3741,6 +3741,11 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     setLlmSessionRestoreError,
   });
 
+  const {
+    beginPanelHydration,
+    invalidatePanelHydration,
+    isPanelHydrationPending,
+  } = usePanelHydrationGuard();
   // バックグラウンド復帰・WS再接続時の一元再同期(ready遷移駆動)。
   // 旧AppState "active"駆動のresumeLatestSessionOnActiveを置き換える。
   // このクライアントのreply request(turn.ts)がin-flightなセッションはturn.ts自身の
@@ -3754,6 +3759,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     activeScreen,
     codexWsUrl,
     drawerSessionPopupPanelId,
+    isPanelHydrationPending,
     runnerWebSocketManager,
     resyncRateLimiter: resumeSyncRateLimiter,
     codexRelayObserverRef,
@@ -4796,10 +4802,6 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     cancelCodexQueuedTurnForMessage,
     logSessionDiag,
   });
-  const {
-    beginPanelHydration,
-    invalidatePanelHydration,
-  } = usePanelHydrationGuard();
   useEffect(() => {
     panelRuntimeEntriesByIdRef.current = panelRuntimeEntriesById;
   }, [panelRuntimeEntriesById]);
@@ -5454,8 +5456,6 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       ? panelAtHydrationStart.settingsRevision : undefined;
     const runtimeAtHydrationStart = getConversationRuntimeSnapshot(sessionId);
     const requestStartedAtMsAtHydrationStart = Number(runtimeAtHydrationStart?.request?.startedAtMs) || null;
-    const currentHydration = beginPanelHydration(panelId);
-    const isCurrentHydration = () => !params.signal?.aborted && currentHydration();
     logSessionDiag("panel_runtime_hydrate_start", {
       diagnosticCycleId,
       panelId,
@@ -5491,6 +5491,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       requestedModelRefHint: modelRefHint,
       requestedReasoningEffortHint: reasoningEffortHint,
     }, { throttleMs: 0, detailed: true });
+    const { isCurrent: isCurrentHydration, finish } = beginPanelHydration(panelId, params.signal);
     try {
       const fetched = await fetchRunnerSessionMessagesCached(sessionId, directory, {
         backendId,
@@ -5743,6 +5744,8 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         };
       });
       return "failed" as const;
+    } finally {
+      finish();
     }
   }, [
     beginPanelHydration,
