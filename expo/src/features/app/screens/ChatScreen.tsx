@@ -972,7 +972,7 @@ export function ChatScreen({
     }
   }, [chatFindCurrentIndex, chatFindMatches.length]);
 
-  const chatListExtraData = `${chatListLayoutVersion}|find:${chatFindOpen ? activeChatFindMatch?.messageId || "" : ""}:${activeChatFindMatch?.offset ?? -1}|browser:${browserInputs.map((request) => `${request.requestId}:${request.status}`).join(",")}`;
+  const chatListRevision = `${chatListLayoutVersion}|find:${chatFindOpen ? activeChatFindMatch?.messageId || "" : ""}:${activeChatFindMatch?.offset ?? -1}|browser:${browserInputs.map((request) => `${request.requestId}:${request.status}`).join(",")}`;
   const scrollChatListToBottomSettled = useCallback((animated = false) => {
     clearPendingBottomScrollFrames();
     const scrollToBottomOnNextFrame = (nextAnimated: boolean) => {
@@ -1790,6 +1790,9 @@ export function ChatScreen({
 
   const mediaSnapshot = useChatMediaSnapshot({ runnerUrl, runnerToken, backendId: backendIdForView,
     sessionId: selectedSessionIdForView, messages: conversationMessagesForView, identity: mediaDraft.identity });
+  const chatListExtraData = useMemo(() => ({
+    chatListRevision, mediaRevision: mediaSnapshot.revisionKey, selectableQuestion, resolveChatImageSource,
+  }), [chatListRevision, mediaSnapshot.revisionKey, selectableQuestion, resolveChatImageSource]);
   const handlePastedImage = useCallback((image: PastedImage) => {
     void mediaDraft.paste(image).catch(async (error) => {
       if (image.uri.startsWith(`${FileSystem.documentDirectory}chat-media-staging/`)) await FileSystem.deleteAsync(image.uri, { idempotent: true }).catch(() => {});
@@ -2317,7 +2320,7 @@ export function ChatScreen({
               onStartReachedThreshold={0.1}
               estimatedItemSize={CHAT_ESTIMATED_ITEM_SIZE}
               estimatedListSize={estimatedChatListSize}
-              extraData={`${chatListExtraData}|media:${mediaSnapshot.revisionKey}|question:${selectableQuestion || ""}`}
+              extraData={chatListExtraData}
               getItemType={(item) => "browserInput" in item ? "browser_input" : getConversationMessageItemType(item)}
               getEstimatedItemSize={(index, item, type) => "browserInput" in item ? 280 : getEstimatedConversationMessageSize(index, item, type)}
               suggestEstimatedItemSize={__DEV__}

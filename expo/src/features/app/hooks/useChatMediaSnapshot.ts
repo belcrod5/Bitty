@@ -11,14 +11,15 @@ export function useChatMediaSnapshot(options: MediaConnection & {
   backendId: string; sessionId: string; messages: ConversationMessage[]; identity?: MediaIdentity;
 }) {
   const scope = JSON.stringify([options.identity?.storeId, options.identity?.subjectId, options.backendId, options.sessionId]);
-  const [visibleIds, setVisibleIds] = useState<string[] | null>(null);
+  const session = JSON.stringify([options.backendId, options.sessionId]);
+  const [viewport, setViewport] = useState<{ session: string; ids: string[] } | null>(null);
   const [state, setState] = useState<{ scope: string; items: Record<string, Item> }>({ scope, items: {} });
   const activeScope = useRef("");
   const connectionScope = JSON.stringify([scope, options.runnerUrl, options.runnerToken]);
   activeScope.current = connectionScope;
-  const initialIds = options.messages.slice(-20).flatMap((message) => message.itemId ? [message.itemId] : []);
-  const itemIdsKey = JSON.stringify((visibleIds ?? initialIds).slice(0, 64));
-  useEffect(() => { setVisibleIds(null); }, [scope]);
+  const visibleIds = viewport?.session === session ? viewport.ids
+    : options.messages.slice(-20).flatMap((message) => message.itemId ? [message.itemId] : []);
+  const itemIdsKey = JSON.stringify(visibleIds);
   useEffect(() => {
     if (!options.identity || !options.sessionId) return;
     let disposed = false;
@@ -61,9 +62,17 @@ export function useChatMediaSnapshot(options: MediaConnection & {
     if (current && current.revision >= (message.mediaSnapshotRevision || 0)) return mergeMediaImages(message.images || [], current.images);
     return message.images || [];
   };
-  const onVisible = useCallback((ids: string[]) => setVisibleIds((current) => {
+  const onVisible = useCallback((ids: string[]) => setViewport((current) => {
     const bounded = [...new Set(ids)].slice(0, 64);
-    return JSON.stringify(current) === JSON.stringify(bounded) ? current : bounded;
-  }), []);
-  return { imagesForMessage, onVisible, isVisible: (message: ConversationMessage) => (visibleIds ?? initialIds).includes(message.itemId || ""), revisionKey: useMemo(() => JSON.stringify(items), [items]) };
+    return current?.session === session && JSON.stringify(current.ids) === JSON.stringify(bounded)
+      ? current : { session, ids: bounded };
+  }), [session]);
+  // Text-only rows entering the viewport don't need to invalidate the list.
+  const imageIds = useMemo(() => new Set(options.messages.filter((message) => message.images?.length)
+    .map((message) => message.itemId)), [options.messages]);
+  const imageItems = useMemo(() => JSON.stringify(Object.entries(items)
+    .filter(([id, item]) => imageIds.has(id) || item.images.length)), [items, imageIds]);
+  const visibleImages = visibleIds.filter((id) => imageIds.has(id) || items[id]?.images.length);
+  const revisionKey = `${scope}|${imageItems}|${JSON.stringify(visibleImages)}`;
+  return { imagesForMessage, onVisible, isVisible: (message: ConversationMessage) => visibleIds.includes(message.itemId || ""), revisionKey };
 }

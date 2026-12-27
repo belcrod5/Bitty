@@ -33,3 +33,34 @@ test("a response from the previous owner cannot be applied after switching scope
   await act(async () => complete({ ...identity, mediaRevision: 99, items: [{ itemId: "native1", images: [], snapshotRevision: 99 }] }));
   expect(result.current.imagesForMessage(message)).toEqual([image]);
 });
+
+test("keeps the measured viewport when media identity arrives after the initial layout", async () => {
+  mockRequest.mockResolvedValue({ ...identity, mediaRevision: 2, items: [] });
+  const messages = [message, ...Array.from({ length: 20 }, (_, i) => ({
+    id: `ui${i}`, itemId: `other${i}`, role: "assistant" as const, content: "text",
+  }))];
+  const { result, rerender } = await renderHook((ready: boolean) =>
+    useChatMediaSnapshot({ ...options, messages, identity: ready ? identity : undefined }), { initialProps: false });
+  const initial = result.current.revisionKey;
+  await act(() => result.current.onVisible(["other0"]));
+  expect(result.current.revisionKey).toBe(initial);
+  await act(() => result.current.onVisible(["native1"]));
+  const measured = result.current.revisionKey;
+  expect(measured).not.toBe(initial);
+  expect(result.current.isVisible(message)).toBe(true);
+  await rerender(true);
+  expect(result.current.revisionKey).not.toBe(measured);
+  expect(result.current.isVisible(message)).toBe(true);
+  expect(mockRequest).toHaveBeenCalledTimes(1);
+  expect(mockRequest).toHaveBeenCalledWith(expect.anything(), "/snapshot", expect.objectContaining({ itemIds: ["native1"] }));
+});
+
+test("does not request visible items from the previous session", async () => {
+  mockRequest.mockResolvedValue({ ...identity, mediaRevision: 2, items: [] });
+  const { result, rerender } = await renderHook((props: typeof options) => useChatMediaSnapshot(props), { initialProps: options });
+  await act(() => result.current.onVisible(["native1"]));
+  mockRequest.mockClear();
+  await rerender({ ...options, sessionId: "other", messages: [{ ...message, itemId: "other1" }] });
+  expect(mockRequest).toHaveBeenCalledTimes(1);
+  expect(mockRequest).toHaveBeenCalledWith(expect.anything(), "/snapshot", expect.objectContaining({ itemIds: ["other1"] }));
+});
