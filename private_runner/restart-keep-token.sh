@@ -6,15 +6,21 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 # Only the ordinary full restart goes through Launch Services. Keep special
 # modes, scripts outside the app-enabled checkout, and uninstalled Macs on CLI.
-APP="$HOME/Applications/Bitty Runner.app"
 if [[ "${BITTY_RUNNER_APP:-}" == 1 ]]; then
   # The app owns this foreground supervisor. Reserve fd 3 for its ready byte.
   exec 3>&1 >&2
-elif [[ "$OSTYPE" == darwin* && -d "$APP" && -f "$SCRIPT_DIR/native/macos-runner/Info.plist" ]] &&
+elif [[ "$OSTYPE" == darwin* && -f "$SCRIPT_DIR/native/macos-runner/Info.plist" ]] &&
      { [[ $# == 0 && "${RUN_LOCAL_MODE:-full}" == full ]] ||
        [[ $# == 2 && "$1" == --mode && "$2" == full ]]; }; then
-  /usr/bin/codesign --verify --strict -R '=identifier "com.bitty.private-runner.launcher" and anchor apple generic' "$APP"
-  exec /usr/bin/open -g -a "$APP" "$SCRIPT_DIR/restart-keep-token.sh"
+  source "$SCRIPT_DIR/native/macos-runner/app-path.sh"
+  if [[ -d "$runner_app" ]]; then
+    if [[ -L "${runner_app%/*}" || -L "$runner_app" ]]; then
+      echo "[restart-keep-token] refusing a symbolic link to Bitty Runner: $runner_app" >&2
+      exit 1
+    fi
+    /usr/bin/codesign --verify --strict -R '=identifier "com.bitty.private-runner.launcher" and anchor apple generic' "$runner_app"
+    exec /usr/bin/open -g -a "$runner_app" "$SCRIPT_DIR/restart-keep-token.sh"
+  fi
 fi
 
 # Match run-local.sh: relative paths from .env are resolved from the repository root.

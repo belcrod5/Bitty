@@ -164,7 +164,7 @@ LAN HTTPSも使う場合は `RUNNER_LOCAL_HOSTNAME` または `RUNNER_LOCAL_URL=
 ## 着信番号の自動調査（macOS、初期状態はオフ）
 
 1. iPhone と Mac で[電話と FaceTime の iCloud 同期](https://support.apple.com/ja-jp/guide/icloud/mmc2662aa6e0/icloud)を設定し、Mac に着信履歴が届くことを確認します。
-2. 初回は `./private_runner/scripts/install-macos-runner.sh` を実行します。macOS 13 以降で署名済みアプリを `~/Applications/Bitty Runner.app` に配置します。
+2. 初回は `./private_runner/scripts/install-macos-runner.sh` を実行します。macOS 13 以降で署名済みアプリを `~/Applications/Bitty Runner.app` に配置します。`~/アプリケーション/Bitty Runner.app` にだけインストール済みの場合は、その場所で更新・起動します。
 3. Mac の「システム設定」→「プライバシーとセキュリティ」→「フルディスクアクセス」で **Bitty Runner** を許可します。この権限は通話履歴以外のファイルや子プロセスにも及び得るため、信頼できる端末と worktree だけで利用してください。
 4. 使いたい worktree の `./private_runner/restart-keep-token.sh` を iPhone のリンクか CLI で実行します。引数なしと `--mode full` では専用アプリがその worktree の Runner を起動します。ログイン時の自動起動はメニューバーで選べます。
 5. iPhone の Bitty で「設定」→「着信識別」から自動調査を有効にします。着信履歴の番号は有効にしたログインセッションに渡ります。端末が連絡先を確認し、調査を依頼した番号を Codex と Web 検索に送ります。

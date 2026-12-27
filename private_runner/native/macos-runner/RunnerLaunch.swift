@@ -1,5 +1,12 @@
 import Foundation
 
+func isInstalledRunner(_ bundle: URL, home: URL) -> Bool {
+    guard bundle.resolvingSymlinksInPath().path == bundle.path else { return false }
+    return ["Applications", "アプリケーション"].contains {
+        bundle.path == home.appendingPathComponent($0 + "/Bitty Runner.app").path
+    }
+}
+
 // Only the two roots recorded at signing time are trusted. A request selects a
 // checkout, never a command, a shell fragment, or an environment.
 struct RunnerRepository {

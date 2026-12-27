@@ -75,9 +75,11 @@ if [[ "$mode" == sign-only ]]; then
   exit 0
 fi
 
-destination="$HOME/Applications/Bitty Runner.app"
-mkdir -p "$HOME/Applications"
-stage="$(mktemp -d "$HOME/Applications/.bitty-runner.XXXXXX")"
+source "$source_dir/app-path.sh"
+destination="$runner_app"
+[[ ! -L "${destination%/*}" ]] || fail "Unexpected installation directory."
+mkdir -p "${destination%/*}"
+stage="$(mktemp -d "${destination%/*}/.bitty-runner.XXXXXX")"
 cleanup() {
   if [[ -d "$stage/previous.app" && ! -e "$destination" ]]; then
     mv "$stage/previous.app" "$destination" || fail "Restore the previous app from $stage/previous.app."

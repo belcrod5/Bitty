@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -26,6 +26,7 @@ function fixture(t) {
   const source = join(runner, "native/macos-runner");
   for (const dir of [bin, dest, source, join(runner, "scripts")]) mkdirSync(dir, { recursive: true });
   copyFileSync(new URL("../scripts/install-macos-runner.sh", import.meta.url), entry);
+  copyFileSync(new URL("../native/macos-runner/app-path.sh", import.meta.url), join(source, "app-path.sh"));
   writeFileSync(join(source, "Info.plist"), "");
   writeFileSync(join(dest, "old"), "original");
   writeFileSync(join(checkout, ".env"), 'BITTY_WORKTREE_ROOT="../work trees"\nBITTY_MAIN_REPO_ROOT="' + main + '"\n');
@@ -73,4 +74,30 @@ test("installer preserves the previous app on ambiguous identities, unsafe updat
   writeFileSync(join(checkout, ".env"), "BITTY_MAIN_REPO_ROOT=/\n");
   assert.notEqual(run().status, 0);
   assert.equal(readFileSync(join(dest, "old"), "utf8"), "original");
+});
+
+test("installer and restart link use the same signed app after a Japanese folder rename", t => {
+  const { run, dest, home, checkout } = fixture(t);
+  const japanese = join(home, "アプリケーション", "Bitty Runner.app");
+  renameSync(join(home, "Applications"), join(home, "アプリケーション"));
+  const update = run();
+  assert.equal(update.status, 0, update.stderr);
+  assert.ok(existsSync(join(japanese, "Contents/Info.plist")));
+  assert.ok(!existsSync(dest));
+
+  const link = join(checkout, "private_runner/restart-keep-token.sh");
+  const script = readFileSync(new URL("../restart-keep-token.sh", import.meta.url), "utf8");
+  writeFileSync(link, script.replace("/usr/bin/codesign", "echo verify").replace("/usr/bin/open", "echo open"));
+  const restart = (...args) => spawnSync("/bin/bash", [link, ...args], {
+    encoding: "utf8", env: { HOME: home, OSTYPE: "darwin", PATH: "/usr/bin:/bin" },
+  });
+  const result = restart();
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.stdout.includes(` ${japanese}\nopen -g -a ${japanese} ${link}\n`));
+  mkdirSync(dest, { recursive: true });
+  assert.ok(restart("--mode", "full").stdout.includes(`open -g -a ${dest} ${link}\n`));
+  rmSync(dest, { recursive: true });
+  symlinkSync(japanese, dest);
+  assert.notEqual(restart().status, 0);
+  assert.notEqual(run().status, 0);
 });

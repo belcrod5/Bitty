@@ -14,6 +14,18 @@ struct RunnerLaunchTests {
         let fs = FileManager.default
         let dir = fs.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("Runner Tests \(UUID())")
         defer { try? fs.removeItem(at: dir) }
+        let english = dir.appendingPathComponent("Applications/Bitty Runner.app")
+        let japanese = dir.appendingPathComponent("アプリケーション/Bitty Runner.app".decomposedStringWithCanonicalMapping)
+        try fs.createDirectory(at: japanese, withIntermediateDirectories: true)
+        precondition(isInstalledRunner(japanese, home: dir))
+        precondition(!isInstalledRunner(dir.appendingPathComponent("Downloads/Bitty Runner.app"), home: dir))
+        try fs.createDirectory(at: english.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fs.createSymbolicLink(at: english, withDestinationURL: japanese)
+        precondition(!isInstalledRunner(english, home: dir))
+        try fs.removeItem(at: english)
+        try fs.createDirectory(at: english, withIntermediateDirectories: false)
+        precondition(isInstalledRunner(english, home: dir))
+
         let main = dir.appendingPathComponent("main")
         let trees = dir.appendingPathComponent("worktrees")
         let first = trees.appendingPathComponent("feat/first")

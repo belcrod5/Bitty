@@ -16,8 +16,7 @@ final class BittyRunner: NSObject, NSApplicationDelegate, NSMenuDelegate {
     static func main() {
         let app = NSApplication.shared
         let info = Bundle.main.infoDictionary
-        let installed = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Bitty Runner.app")
-        guard Bundle.main.bundleURL.resolvingSymlinksInPath().path == installed.path,
+        guard isInstalledRunner(Bundle.main.bundleURL, home: FileManager.default.homeDirectoryForCurrentUser),
               let repository = RunnerRepository(main: info?["BittyMainRoot"] as? String,
                                                 worktrees: info?["BittyWorktreeRoot"] as? String)
         else { exit(1) }
