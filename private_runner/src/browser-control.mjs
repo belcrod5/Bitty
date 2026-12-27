@@ -3,12 +3,13 @@ import { RUNNER_AUTHENTICATION } from "./runner-login-http.mjs";
 import { validBrowserControlInput } from "./remote-control-input.mjs";
 import { prepareDesktopControl, validateDesktopControlTarget, desktopFailures } from "./desktop-control.mjs";
 
+const PENDING_TTL_MS = 24 * 60 * 60_000;
 const failure = (code) => Object.assign(new Error(code), { code });
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const terminal = new Set(["completed", "cancelled", "expired", "invalidated", "failed", "control_status_unknown"]);
 const requestErrors = new Set(["context_expired", "capability_unsupported", "session_unresolved", "request_conflict", "request_unavailable", "capacity_exceeded", "desktop_control_busy"]);
 
-export function createBrowserControlService({ appControl, sendEnvelope, prepareDesktop = prepareDesktopControl, isSessionActive = () => true, now = Date.now, log } = {}) {
+export function createBrowserControlService({ appControl, sendEnvelope, onSessionControl, prepareDesktop = prepareDesktopControl, isSessionActive = () => true, now = Date.now, log } = {}) {
   const entries = new Map(), devices = new Map();
   let ordering = 0, latestComputerStart = 0, stopping = Promise.resolve(true);
   const preparing = new Set();
@@ -36,6 +37,15 @@ export function createBrowserControlService({ appControl, sendEnvelope, prepareD
     try { log?.({ requestId: entry.id, phase, elapsedMs: Math.max(0, now() - (run?.startedAt ?? now())), ...(reason ? { reason } : {}),
       ...(terminal.has(phase) || phase === "interrupted" ? { framesSent: run?.framesSent || 0, renderAckCommands: run?.renderAckCommands || 0 } : {}) }); } catch {}
   }
+  function markPending(entry) {
+    entry.status = "pending";
+    if (entry.conversation.kind !== "session") return;
+    clearTimeout(entry.expiryTimer);
+    // Expire abandoned cards even when no further browser requests trigger prune().
+    const remaining = PENDING_TTL_MS - (now() - Date.parse(entry.createdAt));
+    entry.expiryTimer = setTimeout(() => finish(entry, "expired"), remaining);
+    entry.expiryTimer.unref?.();
+  }
   function detach(entry, uncertain = false) {
     const run = entry.run; entry.run = null;
     if (uncertain && run?.sequence) entry.inputStatusUnknown = true;
@@ -43,7 +53,7 @@ export function createBrowserControlService({ appControl, sendEnvelope, prepareD
       try { trackClose(run.browser.close()); } catch { trackClose(Promise.reject(failure("desktop_control_unavailable"))); }
     }
     run?.controller.abort();
-    if (!terminal.has(entry.status)) entry.status = "pending";
+    if (!terminal.has(entry.status)) markPending(entry);
     if (run && entry.status === "pending") { try { sendEnvelope(run.ws, { channel: "control", op: "browser.control.resolved", payload: { ...result(entry), controlId: run.id } }); } catch {} }
     return run;
   }
@@ -52,6 +62,8 @@ export function createBrowserControlService({ appControl, sendEnvelope, prepareD
     const run = entry.run;
     if (status === "cancelled" && run?.queued > 0 && run.sequence > 0) entry.inputStatusUnknown = true;
     entry.status = status; entry.finishedAt = now(); diagnose(entry, status, reason, run); detach(entry);
+    clearTimeout(entry.expiryTimer);
+    if (entry.conversation.kind === "session") onSessionControl?.(null);
     const sockets = new Set([socket, run?.ws, ...[...devices].filter(([, auth]) => owns(entry, auth)).map(([ws]) => ws)]);
     for (const ws of sockets) { if (ws) { try { sendEnvelope(ws, { channel: "control", op: "browser.control.resolved", payload: result(entry) }); } catch {} } }
   }
@@ -67,7 +79,7 @@ export function createBrowserControlService({ appControl, sendEnvelope, prepareD
   }
   function prune() {
     for (const [id, entry] of entries) {
-      if (!terminal.has(entry.status) && (!isSessionActive(entry.deviceSessionId) || !entry.run && now() - Date.parse(entry.createdAt) >= 24 * 60 * 60_000)) finish(entry, "expired");
+      if (!terminal.has(entry.status) && (!isSessionActive(entry.deviceSessionId) || !entry.run && now() - Date.parse(entry.createdAt) >= PENDING_TTL_MS)) finish(entry, "expired");
       if (entry.finishedAt && now() - entry.finishedAt >= 15 * 60_000) entries.delete(id);
     }
   }
@@ -91,8 +103,11 @@ export function createBrowserControlService({ appControl, sendEnvelope, prepareD
     if (entries.size >= 128) throw failure("capacity_exceeded");
     if (replaced) finish(replaced, "cancelled", undefined, context.ws);
     const entry = { id: body.requestId, subjectId, deviceSessionId: context.deviceSessionId, canonical, conversation, target,
-      origin: "Mac全体", status: "pending", createdAt: new Date(now()).toISOString(), run: null, inputStatusUnknown: replaced?.inputStatusUnknown === true };
-    entries.set(entry.id, entry); diagnose(entry, "prepared");
+      origin: "Mac全体", createdAt: new Date(now()).toISOString(), run: null, inputStatusUnknown: replaced?.inputStatusUnknown === true };
+    entries.set(entry.id, entry);
+    markPending(entry);
+    if (conversation.kind === "session") onSessionControl?.(conversation.sessionRef);
+    diagnose(entry, "prepared");
     // Card metadata is independent of a live browser or socket. A reconnect sync recovers missed delivery.
     const sockets = new Set([context.ws, ...[...devices].filter(([, auth]) => owns(entry, auth)).map(([ws]) => ws)]);
     for (const ws of sockets) { try { sendEnvelope(ws, { channel: "control", op: "browser.control.request", payload: card(entry) }); } catch {} }
@@ -170,6 +185,7 @@ export function createBrowserControlService({ appControl, sendEnvelope, prepareD
     preparing.add(preparation);
     const run = { id: controlId, ws, controller: new AbortController(), browser: null, queue: Promise.resolve(), queued: 0,
       sequence: 0, framesSent: 0, renderAckCommands: 0, startedAt: now() };
+    clearTimeout(entry.expiryTimer);
     entry.run = run; entry.viewerWs = ws; entry.status = "starting"; diagnose(entry, "start");
     try {
       await previous;
