@@ -14,6 +14,7 @@ module.exports = (config) => {
   });
   config = withInfoPlist(config, (next) => {
     next.modResults.BittyWidgetAppGroup = appGroup;
+    next.modResults.NSContactsUsageDescription = "連絡先にある番号を自動調査から除外するため、iPhone内で電話番号を照合します。連絡先は送信しません。";
     return next;
   });
   return withXcodeProject(config, (next) => {

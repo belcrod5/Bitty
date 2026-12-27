@@ -3,9 +3,9 @@ import CallKit
 final class CallDirectoryHandler: CXCallDirectoryProvider {
   override func beginRequest(with context: CXCallDirectoryExtensionContext) {
     do {
-      let entry = try CallerDirectoryEntry.load()
+      let entries = try CallerDirectoryEntry.load()
       if context.isIncremental { context.removeAllIdentificationEntries() }
-      if let entry {
+      for entry in entries.sorted(by: { $0.number < $1.number }) {
         context.addIdentificationEntry(withNextSequentialPhoneNumber: entry.number, label: entry.label)
       }
       context.completeRequest()

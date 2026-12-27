@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import { access, mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { setImmediate } from "node:timers/promises";
+import test from "node:test";
+import { createCallerIdHttpHandler } from "../src/caller-id.mjs";
+import { RUNNER_AUTHENTICATION } from "../src/runner-login-http.mjs";
+import { fakeClient } from "./helpers/structured-codex-client.mjs";
+
+const on = { enabled: true };
+const off = { enabled: false };
+const settings = { model: "gpt-5.4-mini", effort: "low", systemPrompt: "{TEL} の発信元" };
+
+async function fixture(t, { hold, enabled = true, missing = false } = {}) {
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.UTC(2026, 0, 1) });
+  const dir = await mkdtemp(path.join(os.tmpdir(), "bitty-caller-history-"));
+  const historyFile = path.join(dir, "calls.sqlite");
+  const db = new DatabaseSync(historyFile);
+  db.exec(`CREATE TABLE ZCALLRECORD (Z_PK INTEGER PRIMARY KEY, ZDATE REAL,
+    ZADDRESS BLOB, ZORIGINATED INTEGER, ZSERVICE_PROVIDER TEXT)`);
+  const insert = db.prepare("INSERT INTO ZCALLRECORD VALUES(NULL,?,?,?,?)");
+  const pushes = [];
+  const clients = [];
+  const sessions = new Set(["one", "two"]);
+  const handler = createCallerIdHttpHandler({
+    history: {
+      historyFile: missing ? path.join(dir, "missing.sqlite") : historyFile,
+      enabled,
+      isSessionActive: id => sessions.has(id),
+      pushDeviceStore: { listDevices: async () => [...sessions].map(id => ({ authSessionId: id, apnsToken: id })) },
+      apnsClient: { sendToDevice: async (...args) => pushes.push(args) },
+    },
+    workspaceDirectory: dir,
+    createClient: () => {
+      const client = fakeClient({ name: "架空店舗" }, { tool: "webSearch", hold });
+      clients.push(client);
+      return client;
+    },
+    readJsonBody: async req => req.body,
+    json: (res, status, payload) => Object.assign(res, { status, payload }),
+  });
+  t.after(async () => {
+    handler.close();
+    db.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  async function post(body, sessionId = "one", route = "/caller-id/auto") {
+    const response = {};
+    const req = { method: "POST", body, [RUNNER_AUTHENTICATION]: { sessionId } };
+    assert.equal(await handler(req, response, route), true);
+    return response;
+  }
+  return {
+    db, pushes, clients, sessions, post, dir,
+    approve: (id, overrides, sessionId) => post({ ...settings, id, ...overrides }, sessionId, "/caller-id/auto/lookup"),
+    calls: async sessionId => (await post(on, sessionId)).payload.calls,
+    incoming(phone, offset = 1, from = 0, provider = "com.apple.Telephony") {
+      insert.run((Date.now() - Date.UTC(2001, 0, 1)) / 1000 + offset, phone, from, provider);
+    },
+    tick: async (ms = 15_000) => { t.mock.timers.tick(ms); await setImmediate(); },
+  };
+}
+
+test("auto requires both a live Runner session and Mac opt-in, never exposes SQLite errors", async t => {
+  const { post } = await fixture(t, { enabled: false });
+  for (const id of [null, "revoked"]) assert.equal((await post(on, id)).status, 401);
+  assert.equal((await post({ enabled: "true" })).status, 400);
+  assert.deepEqual(await post(on), { status: 503, payload: { error: "call_history_disabled" } });
+  assert.deepEqual(await post(off), { status: 200, payload: { calls: [] } });
+});
+
+test("unknown schema is unsupported", async t => {
+  const { db, post } = await fixture(t);
+  db.exec("DROP TABLE ZCALLRECORD");
+  assert.deepEqual((await post(on)).payload, { error: "call_history_unsupported" });
+});
+
+test("missing call database is not created by the reader", async t => {
+  const { post, dir } = await fixture(t, { missing: true });
+  assert.deepEqual((await post(on)).payload, { error: "call_history_unavailable" });
+  await assert.rejects(access(path.join(dir, "missing.sqlite")), { code: "ENOENT" });
+});
+
+test("filters stale, outgoing, third-party and foreign calls, isolates sessions and trusts only stored numbers", async t => {
+  const { incoming, calls, tick, clients, pushes, approve } = await fixture(t);
+  incoming("09000000111", 1);
+  assert.deepEqual(await calls(), []);
+  incoming("09000000222", -10);
+  incoming("09000000333", 1, 1);
+  incoming("09000000444", 1, 0, "com.apple.FaceTime");
+  incoming("+12025550100");
+  incoming("非通知");
+  incoming("090-0000-0000", 2);
+  incoming("03 0000 0000", 3);
+  incoming(Buffer.from("+81 90 0000 0000"), 4);
+  await tick();
+  const list = await calls();
+  assert.deepEqual(list.map(c => c.phone), ["0300000000", "09000000000"]);
+  assert.ok(list.every(c => c.state === "new"));
+  assert.equal(clients.length, 0);
+  assert.equal(pushes.length, 1);
+  assert.equal(pushes[0][0], "one");
+  assert.deepEqual(pushes[0][1], { aps: { "content-available": 1 }, bittyCallerRefresh: 1 });
+  assert.equal(pushes[0][2].authSessionId, "one");
+  assert.equal(pushes[0][2].pushType, "background");
+  assert.deepEqual(await calls("two"), []);
+  const id = list[0].id;
+  assert.equal((await approve(id, {}, "two")).status, 404);
+  assert.equal((await approve(id, { systemPrompt: "no number" })).status, 400);
+  assert.equal((await approve(id, { phone: "09000000555" })).status, 200);
+  await approve(id);
+  assert.equal((await calls())[0].state, "pending");
+  await t.waitFor(() => assert.equal(pushes.length, 2));
+  const turn = clients[0].calls.find(item => item.method === "turn/start");
+  assert.equal(turn.params.input[0].text, "0300000000");
+  assert.equal(clients.length, 1);
+  assert.deepEqual((await calls())[0], { ...list[0], state: "done", name: "架空店舗" });
+  await tick();
+  assert.deepEqual(pushes.map(([token]) => token), ["one", "one"]);
+});
+
+test("disable aborts active work, drops queued jobs and restarts with a fresh watermark", async t => {
+  const { incoming, calls, tick, clients, pushes, approve, post } = await fixture(t, { hold: true });
+  await calls();
+  incoming("09000000001");
+  incoming("09000000002");
+  await tick();
+  for (const { id } of await calls()) await approve(id);
+  await t.waitFor(() => assert.ok(clients[0]?.calls.some(c => c.method === "turn/start")));
+  assert.equal(clients.length, 1);
+  await post(off);
+  await tick();
+  assert.ok(clients[0].closeCount > 0);
+  assert.equal(clients.length, 1);
+  assert.equal(pushes.length, 1);
+  assert.deepEqual(await calls(), []);
+  await tick();
+  assert.deepEqual(await calls(), []);
+});
+
+test("inactive or expired sessions cannot retain or fetch prior incoming calls", async t => {
+  const { incoming, calls, tick, sessions, pushes } = await fixture(t);
+  await calls();
+  sessions.delete("one");
+  incoming("09000000123");
+  await tick();
+  sessions.add("one");
+  assert.deepEqual(await calls(), []);
+  await tick(86_400_000);
+  incoming("09000000234");
+  await tick();
+  assert.deepEqual(await calls(), []);
+  assert.equal(pushes.length, 0);
+});
+
+test("bounded list and hourly approval budget cap automatic searches", async t => {
+  const { incoming, calls, tick, approve } = await fixture(t, { hold: true });
+  await calls();
+  for (let n = 0; n < 40; n++) incoming(String(9000000000 + n).padStart(11, "0"));
+  await tick();
+  const list = await calls();
+  assert.equal(list.length, 32);
+  for (const { id } of list) await approve(id);
+  const approved = await calls();
+  assert.equal(approved.filter(c => c.state === "pending").length, 12);
+  assert.equal(approved.filter(c => c.state === "failed").length, 20);
+});

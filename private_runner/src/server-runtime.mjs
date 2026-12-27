@@ -5445,6 +5445,7 @@ const googleCloudHttpHandler = createGoogleCloudHttpHandler({
   usageLedger: googleCloudUsageLedger,
 });
 const callerIdHttpHandler = createCallerIdHttpHandler({
+  history: { apnsClient, pushDeviceStore, isSessionActive: runnerLoginService.isSessionActive },
   createClient: createCodexRpcClient,
   workspaceDirectory: path.join(WORKSPACE_ROOT, "private_runner/logs/caller-id-workspace"),
   readJsonBody,
@@ -10147,6 +10148,7 @@ if (!RUNNER_SKIP_SERVER_START) {
     if (shutdown) return shutdown;
     stopRequested = true;
     browserControlService.close();
+    callerIdHttpHandler.close();
     server.close(); localHttpsServer?.close();
     server.closeAllConnections(); localHttpsServer?.closeAllConnections();
     codexScheduleService.stop(); codexAuthService.markUnready();

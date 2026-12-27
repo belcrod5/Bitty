@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AppState, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { Alert, AppState, DeviceEventEmitter, ScrollView, Switch, Text, TextInput, TouchableOpacity, View } from "react-native";
 import { CodexModelSettings } from "../app/components/CodexModelSettings";
 import { useAppSettings } from "../app/contexts/AppSettingsContext";
 import { KeyboardAvoidingView } from "../app/keyboardController";
@@ -7,7 +7,7 @@ import { useAppStyles } from "../app/styles";
 import { CALLER_LOOKUP_SETTINGS_FIELD, mutatePersistedSettings, readPersistedSettingsField } from "../app/utils/persistedSettingsFile";
 import { runnerSettingsRequest } from "../app/utils/runnerSettingsRequest";
 import { parseReasoningEffort, type ReasoningEffort } from "../app/utils/settingsParsers";
-import { callerDirectory } from "./callerDirectory";
+import { type AutomaticCallerStatus, CALLER_SYNC_FINISHED, callerDirectory } from "./callerDirectory";
 
 type LookupSettings = { model: string; effort: ReasoningEffort; systemPrompt: string };
 const DEFAULTS: LookupSettings = {
@@ -34,6 +34,10 @@ export function CallerIdSettingsScreen({ onBack }: { onBack: () => void }) {
   const [settings, setSettings] = useState<LookupSettings | null>(null);
   const [draftPrompt, setDraftPrompt] = useState<string | null>(null);
   const [status, setStatus] = useState<keyof typeof STATUS>("unknown");
+  const [automatic, setAutomatic] = useState<AutomaticCallerStatus | null>(null);
+  const [showAll, setShowAll] = useState(false);
+  const [changing, setChanging] = useState(false);
+  const [automaticError, setAutomaticError] = useState("");
   const [phone, setPhone] = useState("");
   const [candidate, setCandidate] = useState("");
   const [busy, setBusy] = useState(false);
@@ -41,25 +45,43 @@ export function CallerIdSettingsScreen({ onBack }: { onBack: () => void }) {
   const [error, setError] = useState("");
   const [settingsError, setSettingsError] = useState("");
 
+  async function refreshAutomatic() {
+    if (!callerDirectory?.getAutomaticStatus) return;
+    try {
+      setAutomatic(await callerDirectory.getAutomaticStatus());
+    } catch {
+      setAutomaticError("自動調査の状態を確認できませんでした。");
+    }
+  }
+
   useEffect(() => {
     void readPersistedSettingsField(CALLER_LOOKUP_SETTINGS_FIELD)
       .then((raw) => setSettings(parseSettings(raw)))
       .catch(() => setSettingsError("調査設定を読み込めませんでした。"));
     const directory = callerDirectory;
     if (!directory) return;
-    const refresh = () => directory.getStatus().then(setStatus).catch(() => setStatus("unknown"));
-    void refresh();
+    const refresh = () => {
+      void directory.getStatus().then(setStatus).catch(() => setStatus("unknown"));
+      void refreshAutomatic();
+    };
+    refresh();
+    const synced = DeviceEventEmitter.addListener(CALLER_SYNC_FINISHED, refreshAutomatic);
     const subscription = AppState.addEventListener("change", (state) => {
-      if (state === "active") void refresh();
+      if (state === "active") refresh();
     });
-    return () => subscription.remove();
+    return () => { subscription.remove(); synced.remove(); };
   }, []);
 
-  function save(next: LookupSettings) {
+  async function save(next: LookupSettings) {
     setSettings(next);
     setSettingsError("");
-    void mutatePersistedSettings((current) => ({ ...current, [CALLER_LOOKUP_SETTINGS_FIELD]: next }))
-      .catch(() => setSettingsError("調査設定を保存できませんでした。"));
+    try {
+      await mutatePersistedSettings((current) => ({ ...current, [CALLER_LOOKUP_SETTINGS_FIELD]: next }));
+      return true;
+    } catch {
+      setSettingsError("調査設定を保存できませんでした。");
+      return false;
+    }
   }
 
   const systemPrompt = draftPrompt ?? settings?.systemPrompt;
@@ -70,6 +92,32 @@ export function CallerIdSettingsScreen({ onBack }: { onBack: () => void }) {
       save({ ...settings, systemPrompt: prompt });
       setDraftPrompt(null);
     }
+  }
+
+  async function toggleAutomatic(enabled: boolean) {
+    if (!callerDirectory || changing) return;
+    setChanging(true);
+    setAutomaticError("");
+    try {
+      if (enabled) {
+        if (!settings || !systemPrompt || !validPrompt) return;
+        if (!(await save({ ...settings, systemPrompt }))) return;
+        setDraftPrompt(null);
+      }
+      await callerDirectory.setAutomatic(enabled);
+    } catch (failure) {
+      setAutomaticError(failure instanceof Error ? failure.message : "自動調査の設定を変更できませんでした。");
+    } finally {
+      await refreshAutomatic();
+      setChanging(false);
+    }
+  }
+
+  function confirmAutomatic(enabled: boolean) {
+    if (!enabled) return void toggleAutomatic(false);
+    Alert.alert("未登録の番号を自動で調べますか？",
+      "オンにした後の国内からの着信を、Macに同期された履歴で確認します。連絡先へのフルアクセスを許可すると、iPhone内で登録済みの番号を除外します。\n\n未登録の番号をRunner経由でCodexとWeb検索に送信し、設定したプロンプトで調べます。判明した事業者名はこの端末に保存し、次回の着信に表示します。",
+      [{ text: "キャンセル", style: "cancel" }, { text: "オンにする", onPress: () => void toggleAutomatic(true) }]);
   }
 
   async function run(action: "lookup" | "test" | "apply" | "clear") {
@@ -95,13 +143,15 @@ export function CallerIdSettingsScreen({ onBack }: { onBack: () => void }) {
       } else if (callerDirectory) {
         if (action === "clear") {
           await callerDirectory.setEntry("", "");
-          setMessage("登録を解除しました。");
+          setMessage("すべての登録を解除しました。");
+          setAutomaticError("");
         } else {
           const label = action === "test" ? "Bitty テスト" : candidate;
           await callerDirectory.setEntry(phone.trim(), label);
           setMessage(`${phone.trim()} を「${label}」で登録しました。`);
         }
         setCandidate("");
+        await refreshAutomatic();
       }
     } catch (failure) {
       if (failure && typeof failure === "object" && "status" in failure && failure.status === 400) {
@@ -114,7 +164,8 @@ export function CallerIdSettingsScreen({ onBack }: { onBack: () => void }) {
     }
   }
 
-  const canUpdate = !!callerDirectory && !busy;
+  const canUpdate = !!callerDirectory && !busy && !changing;
+  const autoError = automaticError || automatic?.error;
   const canRegister = canUpdate && status === "enabled" && !!phone.trim();
   const canLookup = validPrompt && !busy && !!phone.trim();
   return (
@@ -135,13 +186,52 @@ export function CallerIdSettingsScreen({ onBack }: { onBack: () => void }) {
               </View>
               <Text style={styles.settingsActionText}>設定を開く ›</Text>
             </TouchableOpacity>
+            {automatic && <View style={[styles.settingsRow, styles.settingsRowDivider]}>
+              <View style={styles.settingsRowLabelWrap}>
+                <Text style={styles.settingsRowLabel}>未登録の番号を自動調査</Text>
+                <Text style={styles.settingsRowDescription}>{changing ? "設定中…" : automatic.pending
+                  ? `${automatic.pending}件を調査中…` : "Macの通話履歴と連携"}</Text>
+              </View>
+              <Switch accessibilityLabel="未登録の番号を自動調査" value={automatic.enabled}
+                disabled={changing || (!automatic.enabled && (status !== "enabled" || !validPrompt || !settings))}
+                onValueChange={confirmAutomatic} />
+            </View>}
           </View>
+          {automatic?.enabled && automatic.lastResult
+            ? <Text style={styles.settingsFooterText}>{automatic.lastResult}</Text> : null}
+          {autoError ? <Text accessibilityRole="alert" style={styles.settingsErrorText}>{autoError}</Text> : null}
           <Text style={styles.settingsFooterText}>{callerDirectory
-            ? "iOSでBittyを有効にすると、ここで登録した番号からの着信に名前を表示します。連絡先の名前が優先されます。登録できるのは最後の1件です。"
+            ? "登録した名前は次回の着信に表示されます。連絡先の名前が優先されます。着信後に調査し、バックグラウンドで更新できなかった場合はBittyを開くと再試行します。"
             : "このバージョンでは番号の調査のみ利用できます。着信に名前を表示するには、対応するアプリが必要です。"}</Text>
         </View>
 
+        {!!automatic?.entries.length && <View style={styles.settingsSection}>
+          <View style={styles.settingsSectionHeader}>
+            <Text style={styles.settingsSectionTitle}>登録済み（{automatic.entries.length}件）</Text>
+          </View>
+          <View style={styles.settingsGroup}>
+            {automatic.entries.slice(0, showAll ? undefined : 3).map(({ phone, name }, index) => (
+              <View key={phone} style={[styles.settingsRow, index > 0 && styles.settingsRowDivider]}>
+                <View style={styles.settingsRowLabelWrap}>
+                  <Text selectable style={styles.settingsRowLabel}>{name}</Text>
+                  <Text selectable style={styles.settingsRowDescription}>{phone}</Text>
+                </View>
+              </View>
+            ))}
+            {automatic.entries.length > 3 && <TouchableOpacity accessibilityRole="button"
+              style={[styles.settingsRow, styles.settingsRowDivider]} onPress={() => setShowAll(!showAll)}>
+              <Text style={styles.settingsActionText}>{showAll ? "閉じる" : "すべて表示"}</Text>
+            </TouchableOpacity>}
+            <TouchableOpacity accessibilityRole="button" style={[styles.settingsRow, styles.settingsRowDivider]} disabled={!canUpdate}
+              onPress={() => Alert.alert("すべての登録を解除しますか？", "Bittyの着信識別に登録した名前をすべて削除し、自動調査もオフにします。",
+                [{ text: "キャンセル", style: "cancel" }, { text: "解除する", style: "destructive", onPress: () => void run("clear") }])}>
+              <Text style={styles.settingsDangerText}>すべての登録を解除</Text>
+            </TouchableOpacity>
+          </View>
+        </View>}
+
         <View style={styles.settingsSection}>
+          <View style={styles.settingsSectionHeader}><Text style={styles.settingsSectionTitle}>手動で調査</Text></View>
           <View style={styles.settingsGroup}>
             <View style={styles.settingsInputRow}>
               <View style={styles.settingsInputContent}>
@@ -153,7 +243,7 @@ export function CallerIdSettingsScreen({ onBack }: { onBack: () => void }) {
                     setMessage("");
                     setError("");
                   }} />
-                <Text style={styles.settingsRowDescription}>「番号を調査」を押したときだけ、入力した番号をRunner経由でCodexとWeb検索に送信します。</Text>
+                <Text style={styles.settingsRowDescription}>「番号を調査」を押すと、入力した番号をRunner経由でCodexとWeb検索に送信します。</Text>
               </View>
             </View>
             <TouchableOpacity accessibilityRole="button" style={[styles.settingsRow, styles.settingsRowDivider, !canLookup && styles.buttonDisabled]}
@@ -173,9 +263,6 @@ export function CallerIdSettingsScreen({ onBack }: { onBack: () => void }) {
               disabled={!canRegister} onPress={() => run("test")}>
               <Text style={styles.settingsActionText}>「Bitty テスト」で登録</Text>
             </TouchableOpacity>
-            <TouchableOpacity accessibilityRole="button" style={[styles.settingsRow, !canUpdate && styles.buttonDisabled]} disabled={!canUpdate} onPress={() => run("clear")}>
-              <Text style={styles.settingsDangerText}>登録を解除</Text>
-            </TouchableOpacity>
           </View>
           {busy ? <Text style={styles.settingsFooterText}>処理中…</Text> : null}
           {message ? <Text style={styles.settingsFooterText}>{message}</Text> : null}
@@ -194,7 +281,7 @@ export function CallerIdSettingsScreen({ onBack }: { onBack: () => void }) {
                   multiline maxLength={4000} autoCorrect={false} autoCapitalize="none"
                   value={systemPrompt} onChangeText={setDraftPrompt} onBlur={() => savePrompt()} />
                 <Text style={validPrompt ? styles.settingsRowDescription : styles.settingsErrorText}>
-                  {validPrompt ? "{TEL} を入力した電話番号に置き換えます。" : "{TEL} が必要です。プロンプトは保存されません。"}
+                  {validPrompt ? "{TEL} を調査対象の電話番号に置き換えます。" : "{TEL} が必要です。プロンプトは保存されません。"}
                 </Text>
               </View>
             </View>

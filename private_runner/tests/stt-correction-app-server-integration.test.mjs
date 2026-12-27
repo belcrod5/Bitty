@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { createServer } from "node:http";
 import net from "node:net";
 import os from "node:os";
@@ -26,14 +26,30 @@ async function freePort() {
 test("isolated app server keeps STT context separate from caller lookup and enables web search only for lookup",
   { skip: !enabled, timeout: 40000 }, async (t) => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "bitty-stt-correction-integration-"));
-    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    let codex;
+    let upstream;
+    t.after(async () => {
+      if (codex?.exitCode === null && codex.signalCode === null) {
+        const closed = once(codex, "close");
+        const forceStop = setTimeout(() => codex.kill("SIGKILL"), 2000);
+        codex.kill();
+        try { await closed; } finally { clearTimeout(forceStop); }
+      }
+      if (upstream?.listening) {
+        await new Promise(resolve => {
+          upstream.close(resolve);
+          upstream.closeAllConnections();
+        });
+      }
+      await fs.rm(root, { recursive: true, force: true });
+    });
     await fs.writeFile(path.join(root, "AGENTS.md"), "ANCESTOR_AGENTS_SENTINEL");
     const codexHome = path.join(root, "codex-home");
     await fs.mkdir(codexHome);
     await fs.writeFile(path.join(codexHome, "config.toml"),
       '[mcp_servers.probe]\ncommand = "/bin/false"\n');
     const upstreamRequests = [];
-    const upstream = createServer(async (request, response) => {
+    upstream = createServer(async (request, response) => {
       if (request.url !== "/v1/responses") { response.writeHead(404).end(); return; }
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
@@ -56,9 +72,8 @@ test("isolated app server keeps STT context separate from caller lookup and enab
       response.end();
     });
     await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
-    t.after(() => new Promise((resolve) => upstream.close(resolve)));
     const appPort = await freePort();
-    const codex = spawn("codex", ["app-server", "--listen", `ws://127.0.0.1:${appPort}`,
+    codex = spawn("codex", ["app-server", "--listen", `ws://127.0.0.1:${appPort}`,
       "-c", 'model_provider="bitty_mock"', "-c", 'model="gpt-6-luna"',
       "-c", 'model_providers.bitty_mock.name="Bitty Mock"',
       "-c", `model_providers.bitty_mock.base_url="http://127.0.0.1:${upstream.address().port}/v1"`,
@@ -74,10 +89,6 @@ test("isolated app server keeps STT context separate from caller lookup and enab
     });
     let stderr = "";
     codex.stderr.on("data", (chunk) => { stderr = `${stderr}${chunk}`.slice(-4000); });
-    t.after(async () => {
-      codex.kill();
-      if (codex.exitCode === null) await Promise.race([new Promise((resolve) => codex.once("exit", resolve)), delay(2000)]);
-    });
     let ready = false;
     for (let i = 0; i < 100; i++) {
       if (codex.exitCode !== null) break;

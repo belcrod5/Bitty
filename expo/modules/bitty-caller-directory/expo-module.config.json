@@ -1,1 +1,1 @@
-{"platforms":["ios"],"apple":{"modules":["BittyCallerDirectoryModule"]}}
+{"platforms":["ios"],"apple":{"modules":["BittyCallerDirectoryModule"],"appDelegateSubscribers":["BittyCallerRefreshSubscriber"]}}

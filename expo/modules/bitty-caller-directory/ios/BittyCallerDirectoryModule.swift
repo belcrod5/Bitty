@@ -1,52 +1,46 @@
 import CallKit
 import ExpoModulesCore
+import UIKit
 
 public final class BittyCallerDirectoryModule: Module {
-  private let manager = CXCallDirectoryManager.sharedInstance
-  private let identifier = (Bundle.main.bundleIdentifier ?? "") + ".callerid"
-  @MainActor private var updating = false
+  private let directory = AutomaticCallerLookup.shared
 
   public func definition() -> ModuleDefinition {
     Name("BittyCallerDirectory")
     AsyncFunction("getStatus") { () async throws -> String in
-      switch try await self.manager.enabledStatusForExtension(withIdentifier: self.identifier) {
+      switch try await self.directory.extensionStatus() {
       case .enabled: return "enabled"
       case .disabled: return "disabled"
       default: return "unknown"
       }
     }
     AsyncFunction("openSettings") { () async throws in
-      try await self.manager.openSettings()
+      try await CXCallDirectoryManager.sharedInstance.openSettings()
     }
     AsyncFunction("setEntry") { (phone: String, name: String) async throws in
-      try await self.update(CallerDirectoryEntry.parse(phone: phone, name: name))
+      try await self.directory.update(CallerDirectoryEntry.parse(phone: phone, name: name))
+    }
+    AsyncFunction("setAutomatic") { (enabled: Bool) async throws in
+      try await self.directory.setAutomatic(enabled)
+    }
+    AsyncFunction("syncAutomatic") { () async throws in
+      _ = try await self.directory.sync()
+    }
+    AsyncFunction("getAutomaticStatus") { () async throws -> [String: Any] in
+      try await self.directory.status()
     }
   }
+}
 
-  @MainActor private func update(_ entry: CallerDirectoryEntry?) async throws {
-    guard !updating else {
-      throw NSError(domain: "BittyCallerDirectory", code: 3,
-        userInfo: [NSLocalizedDescriptionKey: "着信識別を更新中です。"])
-    }
-    updating = true
-    defer { updating = false }
-
-    let status = try await manager.enabledStatusForExtension(withIdentifier: identifier)
-    if status == .disabled && entry == nil {
-      try CallerDirectoryEntry.save(nil)
-      return
-    }
-    guard status == .enabled else {
-      throw NSError(domain: "BittyCallerDirectory", code: 1,
-        userInfo: [NSLocalizedDescriptionKey: "設定でBittyの着信識別を有効にしてください。"])
-    }
-    let previous = try CallerDirectoryEntry.load()
-    try CallerDirectoryEntry.save(entry)
-    do {
-      try await manager.reloadExtension(withIdentifier: identifier)
-    } catch {
-      try CallerDirectoryEntry.save(previous)
-      throw error
+public final class BittyCallerRefreshSubscriber: ExpoAppDelegateSubscriber {
+  public func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+    fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+    guard userInfo["bittyCallerRefresh"] as? Int == 1 else { completionHandler(.noData); return }
+    Task {
+      do {
+        let changed = try await AutomaticCallerLookup.shared.sync()
+        completionHandler(changed ? .newData : .noData)
+      } catch { completionHandler(.failed) }
     }
   }
 }

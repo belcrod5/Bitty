@@ -1,15 +1,23 @@
 import Foundation
 
-struct CallerDirectoryEntry: Codable {
+struct CallerDirectoryEntry: Codable, Equatable {
   let number: Int64
   let label: String
+  // Old single-entry files contain manual registrations and have no source field.
+  var automatic: Bool?
+
+  var phone: String {
+    let digits = String(number)
+    return digits.hasPrefix("81") ? "0" + digits.dropFirst(2) : "+" + digits
+  }
 
   static func parse(phone: String, name: String) throws -> CallerDirectoryEntry? {
     let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
     let input = phone.trimmingCharacters(in: .whitespacesAndNewlines)
     if input.isEmpty && label.isEmpty { return nil }
-
-    let compact = input.filter { !$0.isWhitespace && !"-()".contains($0) }
+    let compact = input.precomposedStringWithCompatibilityMapping.filter {
+      !$0.isWhitespace && !$0.unicodeScalars.allSatisfy { $0.properties.isDash } && !"()ー−".contains($0)
+    }
     let invalid = NSError(domain: "BittyCallerDirectory", code: 2,
       userInfo: [NSLocalizedDescriptionKey: "電話番号と80文字以内の表示名を確認してください。"])
     let digits: String
@@ -25,6 +33,16 @@ struct CallerDirectoryEntry: Codable {
     return CallerDirectoryEntry(number: number, label: label)
   }
 
+  static func adding(_ entry: Self, to entries: [Self]) -> [Self] {
+    if entry.automatic == true && entries.contains(where: { $0.number == entry.number }) { return entries }
+    var result = entries.filter { $0.number != entry.number }
+    result.append(entry)
+    if result.count > 200 {
+      result.remove(at: result.firstIndex { $0.automatic == true } ?? 0)
+    }
+    return result
+  }
+
   private static func location() throws -> URL {
     guard let group = Bundle.main.object(forInfoDictionaryKey: "BittyWidgetAppGroup") as? String,
       let directory = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else {
@@ -33,15 +51,21 @@ struct CallerDirectoryEntry: Codable {
     return directory.appendingPathComponent("caller-directory.json")
   }
 
-  static func load() throws -> CallerDirectoryEntry? {
+  static func decode(_ data: Data) throws -> [Self] {
+    let decoder = JSONDecoder()
+    if let entries = try? decoder.decode([Self].self, from: data) { return entries }
+    return try decoder.decode(Self?.self, from: data).map { [$0] } ?? []
+  }
+
+  static func load() throws -> [Self] {
     do {
-      return try JSONDecoder().decode(Self?.self, from: Data(contentsOf: location()))
+      return try decode(Data(contentsOf: location()))
     } catch CocoaError.fileReadNoSuchFile {
-      return nil
+      return []
     }
   }
 
-  static func save(_ entry: CallerDirectoryEntry?) throws {
-    try JSONEncoder().encode(entry).write(to: location(), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+  static func save(_ entries: [Self]) throws {
+    try JSONEncoder().encode(entries).write(to: location(), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
   }
 }

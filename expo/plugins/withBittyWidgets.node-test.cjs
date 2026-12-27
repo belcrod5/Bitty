@@ -80,5 +80,6 @@ test("host app gets the same App Group without replacing existing capabilities",
   assert.deepEqual(entitlements.modResults["com.apple.security.application-groups"], ["group.existing", "group.app.bitty.mobile.widgets"]);
   assert.equal(entitlements.modResults["aps-environment"], "development");
   const info = await config.mods.ios.infoPlist({ ...config, modRequest, modResults: {} });
+  assert.match(info.modResults.NSContactsUsageDescription, /自動調査/);
   assert.equal(info.modResults.BittyWidgetAppGroup, "group.app.bitty.mobile.widgets");
 });

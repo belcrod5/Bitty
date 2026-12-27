@@ -161,6 +161,16 @@ LAN HTTPSも使う場合は `RUNNER_LOCAL_HOSTNAME` または `RUNNER_LOCAL_URL=
 保存先を変更する場合は `RUNNER_LOCAL_TLS_DIR` をRunnerとQR表示の両方に設定します。
 不正なURLや安全でない保存先では起動・QR表示を停止し、平文接続へ戻りません。
 
+## 着信番号の自動調査（macOS、初期状態はオフ）
+
+1. iPhone と Mac で[電話と FaceTime の iCloud 同期](https://support.apple.com/ja-jp/guide/icloud/mmc2662aa6e0/icloud)を設定し、Mac に着信履歴が届くことを確認します。
+2. 信頼する端末だけがログインしている Runner で、リポジトリ直下から `BITTY_CALL_HISTORY_ENABLED=1 ./private_runner/restart-keep-token.sh --mode full` を実行します。常時有効にする場合は `private_runner/.env` にこの変数を設定します。
+3. iPhone の Bitty で「設定」→「着信識別」から自動調査を有効にします。着信履歴の番号は有効にしたログインセッションに渡ります。端末が連絡先を確認し、調査を依頼した番号を Codex と Web 検索に送ります。
+
+Runner は有効化後の国内着信（国内形式または +81）を約15秒ごとに読み、直近24時間の最大128件から重複を除いた最新32番号をセッションごとにメモリに保持します。自動調査は Runner 全体で1時間に12件までです。端末から24時間確認がない場合、停止時、ログアウト時、Runner 再起動時には監視を終了し、次回の開始前の履歴は取り込みません。APNs の通知には番号を含めません。同期や通知が遅れると初回の着信には間に合いません。
+
+Mac の非公開データベース `~/Library/Application Support/CallHistoryDB/CallHistory.storedata` を読み取り専用で使います。`ZCALLRECORD` の `Z_PK`、`ZDATE`、`ZADDRESS`、`ZORIGINATED`、`ZSERVICE_PROVIDER` が必要で、電話回線の着信（`com.apple.Telephony`）が対象です。`call_history_unsupported` は非対応の OS や形式、`call_history_unavailable` は未同期、読み取りの拒否などを示します。権限を広げたくない場合は手動調査を利用できます。
+
 ## クライアント診断ログ
 `POST /client-logs` で受けたイベントは JSONL で保存されます。
 

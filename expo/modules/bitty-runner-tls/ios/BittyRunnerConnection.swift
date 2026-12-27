@@ -33,11 +33,17 @@ public enum BittyRunnerConnection {
     fileprivate let runnerUrl: String
     fileprivate let configuredRunnerUrl: String
     fileprivate let token: String
+    fileprivate let localUrl: String
     fileprivate let cloudflareUrl: String
     fileprivate let clientId: String
     fileprivate let clientSecret: String
 
     public var identity: String { BittyRunnerConnection.identity(runnerUrl: configuredRunnerUrl, runnerToken: token) }
+
+    // Local and Cloudflare routes share a single validated session.
+    public var sessionIdentity: String {
+      BittyRunnerConnection.identity(runnerUrl: localUrl + "\0" + cloudflareUrl, runnerToken: token)
+    }
 
     public func matches(runnerUrl: String, runnerToken: String) -> Bool {
       configuredRunnerUrl == runnerUrl.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -95,7 +101,7 @@ public enum BittyRunnerConnection {
     else if !cloudflare.isEmpty { runnerUrl = cloudflare }
     else { return nil }
     return Configuration(runnerUrl: runnerUrl, configuredRunnerUrl: current, token: token,
-      cloudflareUrl: cloudflare, clientId: clientId, clientSecret: clientSecret)
+      localUrl: local, cloudflareUrl: cloudflare, clientId: clientId, clientSecret: clientSecret)
   }
 
   static func sameOrigin(_ left: URL, _ right: URL) -> Bool {
