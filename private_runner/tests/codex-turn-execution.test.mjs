@@ -1574,6 +1574,73 @@ test("expiry waits for a new child's parent lookup and never closes a concurrent
   assert.deepEqual(clients.map((client) => client.closeCount), [1, 1, 1]);
 });
 
+for (const listedParent of [true, false]) {
+  test(`session listing cannot replace an active child's pending lookup (parent listed: ${listedParent})`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const lookup = Promise.withResolvers();
+    const parentSessionRef = { backendId: "codex", nativeSessionId: "parent" };
+    const child = { sessionRef: { backendId: "codex", nativeSessionId: "child" }, canonicalCwd: "/work", isSubagent: true };
+    const { backend, clients, start, notify } = managedSessions({
+      resolveNativeActiveSession: (id) => id === "child" ? lookup.promise : null,
+      listSessions: async () => ({ sessions: [listedParent ? { ...child, parentSessionRef } : child] }),
+    });
+    await start("run", "parent");
+    await start("other", "other");
+    t.mock.timers.tick(IDLE_MS - 1);
+    notify("thread/status/changed", { threadId: "child", status: "active" });
+    await backend.listSessions({});
+    assert.equal(backend.listActiveSessions()[0].isSubagent, true);
+    notify("thread/status/changed", { threadId: "child", status: { type: "active", activeFlags: ["waitingOnApproval"] } });
+    lookup.resolve({ ...child, parentSessionRef });
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(1);
+    assert.deepEqual(clients.map((client) => client.closeCount), [0, 1]);
+    assert.deepEqual(backend.listActiveSessions()[0].parentSessionRef, parentSessionRef);
+    await backend.close();
+  });
+}
+
+test("a child that finishes before its parent is resolved restarts only its ancestors' idle deadlines", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const lookup = Promise.withResolvers();
+  const { clients, start, notify } = managedSessions({
+    resolveNativeActiveSession: (id) => id === "child" ? lookup.promise : null,
+  });
+  for (const id of ["ancestor", "parent", "other"]) await start(id, id);
+  notify("thread/started", { thread: { id: "parent", parentThreadId: "ancestor", status: { type: "idle" } } });
+  t.mock.timers.tick(IDLE_MS - 1);
+  notify("thread/status/changed", { threadId: "child", status: "active" });
+  notify("thread/status/changed", { threadId: "child", status: "idle" });
+  lookup.resolve({ parentSessionRef: { backendId: "codex", nativeSessionId: "parent" } });
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(1);
+  assert.deepEqual(clients.map((client) => client.closeCount), [0, 0, 1]);
+  t.mock.timers.tick(IDLE_MS - 1);
+  assert.deepEqual(clients.map((client) => client.closeCount), [1, 1, 1]);
+});
+
+for (const readStarted of [true, false]) {
+  test(`short child activity retains its thread/read lookup across idle and completion (read started: ${readStarted})`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { clients, start, notify } = managedSessions();
+    await start("run", "parent");
+    const read = Promise.withResolvers();
+    const requests = t.mock.method(clients[0], "request", () => read.promise);
+    t.mock.timers.tick(IDLE_MS - 1);
+    notify("thread/status/changed", { threadId: "child", status: "active" });
+    if (readStarted) await new Promise((resolve) => setImmediate(resolve));
+    notify("thread/status/changed", { threadId: "child", status: "idle" });
+    notify("turn/completed", { threadId: "child" });
+    read.resolve({ thread: { id: "child", parentThreadId: "parent" } });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(requests.mock.calls.map((call) => call.arguments[0]), ["thread/read"]);
+    t.mock.timers.tick(IDLE_MS - 1);
+    assert.equal(clients[0].closeCount, 0);
+    t.mock.timers.tick(1);
+    assert.equal(clients[0].closeCount, 1);
+  });
+}
+
 test("an unresolved active child protects possible parents until idle or disconnect", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { clients, start, notify } = managedSessions();

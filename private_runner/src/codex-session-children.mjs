@@ -25,6 +25,7 @@ export function createCodexSessionChildrenObserver({
     // Relationship resolution may finish after a newer native state or disconnect.
     const lookup = Promise.resolve(resolveSession(childId)).then((session) => {
       if (pending.get(childId) === lookup) changed(childId, session?.parentSessionRef?.nativeSessionId, status);
+      return session;
     });
     pending.set(childId, lookup);
     try {
