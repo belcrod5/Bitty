@@ -17,7 +17,7 @@ test("clean Expo template generates the widget and call directory extensions and
     const projectPath = path.join(temp, "package/ios/HelloWorld.xcodeproj/project.pbxproj");
     let project = xcode.project(projectPath);
     project.parseSync();
-    const config = plugin({ name: "Bitty", slug: "bitty", version: "1.0.0", ios: { bundleIdentifier: "app.bitty.mobile" } });
+    const config = plugin({ name: "Bitty", slug: "bitty", version: "2.3.4", ios: { bundleIdentifier: "app.bitty.mobile" } });
     const modRequest = { projectRoot: path.resolve(__dirname, ".."), platformProjectRoot: path.join(temp, "package/ios"),
       nextMod: async (value) => value };
     await config.mods.ios.xcodeproj({ ...config, modRequest, modResults: project });
@@ -62,6 +62,7 @@ test("clean Expo template generates the widget and call directory extensions and
         assert.equal(extensionPlist.NSExtension.NSExtensionPrincipalClass, "$(PRODUCT_MODULE_NAME).CallDirectoryHandler");
       }
       assert.equal(extensionPlist.BittyWidgetAppGroup, "group.app.bitty.mobile.widgets");
+      assert.equal(settings.MARKETING_VERSION, config.version);
       assert.equal(settings.SKIP_INSTALL, "YES");
       assert.equal(settings.IPHONEOS_DEPLOYMENT_TARGET, minOS);
       const entitlements = plist.parse(fs.readFileSync(path.join(modRequest.platformProjectRoot, settings.CODE_SIGN_ENTITLEMENTS), "utf8"));

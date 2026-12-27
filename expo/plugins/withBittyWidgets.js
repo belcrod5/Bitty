@@ -80,7 +80,7 @@ module.exports = (config) => {
         PRODUCT_BUNDLE_IDENTIFIER: id, PRODUCT_MODULE_NAME: moduleName, SWIFT_VERSION: "5.0",
         TARGETED_DEVICE_FAMILY: host.TARGETED_DEVICE_FAMILY || '"1,2"',
         CURRENT_PROJECT_VERSION: host.CURRENT_PROJECT_VERSION || "1",
-        MARKETING_VERSION: host.MARKETING_VERSION || next.version || "1.0.0",
+        MARKETING_VERSION: next.version || host.MARKETING_VERSION || "1.0.0",
         ...(host.DEVELOPMENT_TEAM ? { DEVELOPMENT_TEAM: host.DEVELOPMENT_TEAM } : {}),
       });
     }
