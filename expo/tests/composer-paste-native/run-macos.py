@@ -189,5 +189,5 @@ int main(void) { @autoreleasepool {
  } return 0; }
 '''
     (root / "harness.mm").write_text(source)
-    subprocess.run(["xcrun", "clang++", "-std=c++20", "-fobjc-arc", "-fblocks", "-Wno-incompatible-pointer-types", "-framework", "AppKit", "-framework", "ImageIO", "-I", str(root), str(root / "harness.mm"), "-o", str(root / "harness")], check=True)
+    subprocess.run(["xcrun", "clang++", "-std=c++20", "-fobjc-arc", "-fblocks", "-Wno-incompatible-pointer-types", "-framework", "AppKit", "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers", "-I", str(root), str(root / "harness.mm"), "-o", str(root / "harness")], check=True)
     subprocess.run([str(root / "harness")], check=True)

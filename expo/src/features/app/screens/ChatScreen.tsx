@@ -7,11 +7,9 @@ import { useChatUserInput } from "../hooks/useChatUserInput";
 import { UserInputForm } from "../components/UserInputForm";
 import { ReplyQuestions } from "../components/ReplyQuestions";
 import { ChatMediaImages } from "../components/ChatMediaImages";
-import { ComposerCameraButton } from "../components/ComposerCameraButton";
+import { ComposerImageButtons, useComposerImageInput } from "../components/ComposerImageButtons";
 import { ComposerImageAttachment } from "../components/ComposerImageAttachment";
-import type { PastedImage } from "../hooks/useComposerImagePaste";
 import type { MediaSend } from "../../agent/media";
-import * as FileSystem from "expo-file-system/legacy";
 import { getCloudflareAccessHeadersForUrl } from "../utils/cloudflareAccessFetch";
 import { resolveRunnerMarkdownImage } from "../utils/runnerFileResources";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
@@ -604,6 +602,12 @@ export function ChatScreen({
   const replyDraftRef = useRef({ scope: replyDraftScope, text: transcriptForView, changeText: setTranscriptForView });
   replyDraftRef.current = { scope: replyDraftScope, text: transcriptForView, changeText: setTranscriptForView };
   const [composerSubmitRequestId, setComposerSubmitRequestId] = useState(0);
+  const imageInput = useComposerImageInput({
+    scope: JSON.stringify([runnerUrl, backendIdForView, selectedSessionIdForView, mediaDraft.identity]),
+    paste: mediaDraft.paste,
+    onError: (message) => showChatBottomToast("assistant", message),
+    selectionLimit: mediaDraft.selectionLimit,
+  });
   const hasComposerTextForView = Boolean(transcriptForView.trim() || mediaDraft.images.length);
   const showComposerFullscreenToggleForView = usesPanelComposerState
     ? Platform.OS === "macos" || panelComposerFocused
@@ -612,7 +616,7 @@ export function ChatScreen({
   const replyRequest = replyLoadingForView && !codexCompactRunningForView && !userInput.requests.length
     ? userInput.replyRequest : undefined;
   const draftReady = !llmSessionRestoreLoadingForView && hasRunnerWsEndpoint && panelSnapshot.historyVerified !== false
-    && !mediaDraft.busy && !mediaDraft.conflict && !mediaDraft.pending;
+    && !imageInput.busy && !mediaDraft.busy && !mediaDraft.conflict && !mediaDraft.pending;
   const canSendForView = draftReady && hasComposerTextForView && (!replyLoadingForView || codexCompactRunningForView)
     && (!mediaDraft.unknown || mediaDraft.retryReady);
   const [sendingReply, setSendingReply] = useState<typeof replyRequest>();
@@ -1194,7 +1198,8 @@ export function ChatScreen({
   ]);
   const sendReplyTranscriptByPanel = useCallback(async (transcriptOverride?: string, onAccepted?: () => void) => {
     const text = (transcriptOverride ?? transcriptForView).trim();
-    const blockedReason = panelSnapshot.historyVerified === false ? "history_verifying"
+    const blockedReason = imageInput.busy ? "picking_images"
+      : panelSnapshot.historyVerified === false ? "history_verifying"
       : !text && !mediaDraft.images.length ? "empty_text"
       : llmSessionRestoreLoadingForView ? "session_restoring"
       : !hasRunnerWsEndpoint ? "runner_endpoint_missing"
@@ -1222,7 +1227,7 @@ export function ChatScreen({
       if (media) void mediaDraft.sendFinished(media).catch(() => {});
     }
   }, [
-    mediaDraft, showChatBottomToast,
+    mediaDraft, imageInput.busy, showChatBottomToast,
     codexCompactRunningForView,
     hasRunnerWsEndpoint,
     llmSessionRestoreLoadingForView,
@@ -1793,12 +1798,6 @@ export function ChatScreen({
   const chatListExtraData = useMemo(() => ({
     chatListRevision, mediaRevision: mediaSnapshot.revisionKey, selectableQuestion, resolveChatImageSource,
   }), [chatListRevision, mediaSnapshot.revisionKey, selectableQuestion, resolveChatImageSource]);
-  const handlePastedImage = useCallback((image: PastedImage) => {
-    void mediaDraft.paste(image).catch(async (error) => {
-      if (image.uri.startsWith(`${FileSystem.documentDirectory}chat-media-staging/`)) await FileSystem.deleteAsync(image.uri, { idempotent: true }).catch(() => {});
-      showChatBottomToast("assistant", error instanceof Error ? error.message : String(error));
-    });
-  }, [mediaDraft.paste, showChatBottomToast]);
   const composerAttachments = mediaDraft.images.length || mediaDraft.error ? (
     <View style={{ paddingHorizontal: 8, paddingVertical: 6, gap: 4 }}>
       <ScrollView horizontal keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 8 }}>
@@ -2616,9 +2615,9 @@ export function ChatScreen({
           ) : null}
           <View testID="chat-composer-input-wrapper" style={[styles.chatInputWrapper, fastModeActive && styles.chatInputWrapperFast]}>
             <ChatComposerInput
-                pasteScope={JSON.stringify([runnerUrl, backendIdForView, selectedSessionIdForView, mediaDraft.identity])}
-                onImagePaste={handlePastedImage}
-                onImagePasteError={(message) => showChatBottomToast("assistant", message)}
+                pasteScope={imageInput.scope}
+                onImagePaste={imageInput.onImage}
+                onImagePasteError={imageInput.onError}
                 inputRef={chatComposerInputRef}
                 value={transcriptForView}
                 showFullscreenButton={showComposerFullscreenToggleForView}
@@ -2679,11 +2678,8 @@ export function ChatScreen({
                 };
                 return (
                   <>
-                    <ComposerCameraButton
-                      scope={JSON.stringify([runnerUrl, backendIdForView, selectedSessionIdForView, mediaDraft.identity])}
-                      onImage={handlePastedImage}
-                      onError={(message) => showChatBottomToast("assistant", message)}
-                      disabled={!mediaDraft.supported || mediaDraft.busy || mediaDraft.unknown || mediaDraft.pending || mediaDraft.conflict}
+                    <ComposerImageButtons
+                      input={imageInput}
                       style={[styles.chatIconButton, styles.chatSlashIconButton]}
                     />
                     <TouchableOpacity
@@ -2746,10 +2742,8 @@ export function ChatScreen({
           </View>
         </View>
         <ComposerFullscreenEditor
-          pasteScope={JSON.stringify([runnerUrl, backendIdForView, selectedSessionIdForView, mediaDraft.identity])}
-          onImagePaste={handlePastedImage} onImagePasteError={(message) => showChatBottomToast("assistant", message)}
+          imageInput={imageInput}
           attachments={composerAttachments} hasAttachments={mediaDraft.images.length > 0}
-          imageInputDisabled={!mediaDraft.supported || mediaDraft.busy || mediaDraft.unknown || mediaDraft.pending || mediaDraft.conflict}
           visible={popupComposerFullscreenOpen && !approvalDialogPending && !browserTyping}
           inputRef={popupComposerFullscreenInputRef}
           value={transcriptForView}

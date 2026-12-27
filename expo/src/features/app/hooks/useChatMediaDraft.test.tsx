@@ -112,6 +112,16 @@ function consume(scope: string) {
   mockRemote.set(scope, { ...remote, text: "", mediaIds: [], images: [], revision: remote.revision + 1 });
 }
 
+test("photo selection respects available slots and pending submissions", async () => {
+  const hook = await renderComposer("selection-limit");
+  expect(hook.result.current.draft.selectionLimit).toBe(8);
+  await attach(hook);
+  expect(hook.result.current.draft.selectionLimit).toBe(7);
+  await act(async () => { await hook.result.current.draft.prepare("caption"); });
+  expect(hook.result.current.draft.selectionLimit).toBe(0);
+  await hook.unmount();
+});
+
 test("image initialization waits for control.ready and recovers after reconnect without remounting", async () => {
   let snapshot = { generation: 1, connectionState: "connecting", url: "wss://runner/runner-ws", connectionId: "one" };
   const listeners = new Set<() => void>();
