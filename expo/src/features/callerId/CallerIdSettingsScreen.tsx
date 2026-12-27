@@ -120,7 +120,7 @@ export function CallerIdSettingsScreen({ onBack }: { onBack: () => void }) {
       [{ text: "キャンセル", style: "cancel" }, { text: "オンにする", onPress: () => void toggleAutomatic(true) }]);
   }
 
-  async function run(action: "lookup" | "test" | "apply" | "clear") {
+  async function run(action: "lookup" | "apply" | "clear" | { remove: string; name: string }) {
     if (busy) return;
     setBusy(true);
     setMessage("");
@@ -141,14 +141,15 @@ export function CallerIdSettingsScreen({ onBack }: { onBack: () => void }) {
           setCandidate(result);
         }
       } else if (callerDirectory) {
-        if (action === "clear") {
+        if (typeof action === "object") {
+          await callerDirectory.removeEntry(action.remove, action.name);
+        } else if (action === "clear") {
           await callerDirectory.setEntry("", "");
           setMessage("すべての登録を解除しました。");
           setAutomaticError("");
         } else {
-          const label = action === "test" ? "Bitty テスト" : candidate;
-          await callerDirectory.setEntry(phone.trim(), label);
-          setMessage(`${phone.trim()} を「${label}」で登録しました。`);
+          await callerDirectory.setEntry(phone.trim(), candidate);
+          setMessage(`${phone.trim()} を「${candidate}」で登録しました。`);
         }
         setCandidate("");
         await refreshAutomatic();
@@ -216,6 +217,11 @@ export function CallerIdSettingsScreen({ onBack }: { onBack: () => void }) {
                   <Text selectable style={styles.settingsRowLabel}>{name}</Text>
                   <Text selectable style={styles.settingsRowDescription}>{phone}</Text>
                 </View>
+                {callerDirectory?.removeEntry && <TouchableOpacity accessibilityRole="button" accessibilityLabel={`${phone} の登録を解除`}
+                  disabled={!canUpdate} onPress={() => Alert.alert("この登録を解除しますか？", `${name}（${phone}）\n自動調査がオンの場合、連絡先にない番号は調査の対象になります。`,
+                    [{ text: "キャンセル", style: "cancel" }, { text: "解除する", style: "destructive", onPress: () => void run({ remove: phone, name }) }])}>
+                  <Text style={styles.settingsDangerText}>解除</Text>
+                </TouchableOpacity>}
               </View>
             ))}
             {automatic.entries.length > 3 && <TouchableOpacity accessibilityRole="button"
@@ -259,10 +265,6 @@ export function CallerIdSettingsScreen({ onBack }: { onBack: () => void }) {
                 <Text style={styles.settingsActionText}>着信に反映</Text>
               </TouchableOpacity>
             </View> : null}
-            <TouchableOpacity accessibilityRole="button" style={[styles.settingsRow, styles.settingsRowDivider, !canRegister && styles.buttonDisabled]}
-              disabled={!canRegister} onPress={() => run("test")}>
-              <Text style={styles.settingsActionText}>「Bitty テスト」で登録</Text>
-            </TouchableOpacity>
           </View>
           {busy ? <Text style={styles.settingsFooterText}>処理中…</Text> : null}
           {message ? <Text style={styles.settingsFooterText}>{message}</Text> : null}

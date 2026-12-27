@@ -18,7 +18,10 @@ public final class BittyCallerDirectoryModule: Module {
       try await CXCallDirectoryManager.sharedInstance.openSettings()
     }
     AsyncFunction("setEntry") { (phone: String, name: String) async throws in
-      try await self.directory.update(CallerDirectoryEntry.parse(phone: phone, name: name))
+      try await self.directory.update(.set(CallerDirectoryEntry.parse(phone: phone, name: name)))
+    }
+    AsyncFunction("removeEntry") { (phone: String, name: String) async throws in
+      try await self.directory.update(.remove(phone: phone, name: name))
     }
     AsyncFunction("setAutomatic") { (enabled: Bool) async throws in
       try await self.directory.setAutomatic(enabled)

@@ -66,7 +66,7 @@ export function createCallerIdHttpHandler({ createClient, workspaceDirectory, re
         try {
           json(res, 200, { calls: automatic.subscribe(sessionId, body.enabled) });
         } catch (error) {
-          const code = ["call_history_disabled", "call_history_unsupported"].includes(error.message)
+          const code = ["call_history_disabled", "call_history_unsupported", "call_history_permission_denied"].includes(error.message)
             ? error.message : "call_history_unavailable";
           json(res, 503, { error: code });
         }

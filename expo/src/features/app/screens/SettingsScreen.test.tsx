@@ -11,7 +11,7 @@ import { CALLER_LOOKUP_SETTINGS_FIELD, PRESERVED_SETTINGS_FIELDS } from "../util
 import { VisualThemeProvider } from "../theme/VisualThemeContext";
 
 const mockDirectory = {
-  getStatus: jest.fn(), openSettings: jest.fn(), setEntry: jest.fn(),
+  getStatus: jest.fn(), openSettings: jest.fn(), setEntry: jest.fn(), removeEntry: jest.fn(),
   getAutomaticStatus: jest.fn(), setAutomatic: jest.fn(),
 };
 const autoOff = { enabled: false, entries: [], pending: 0, error: "" };
@@ -398,7 +398,29 @@ test("no automatic activation after rejection by the native caller directory", a
   expect(screen.getByText("連絡先の権限が必要です。")).toBeTruthy();
 });
 
-test("caller ID testing stays local, refreshes after iOS settings, and only clears after confirmation", async () => {
+test("removing a legacy test entry requires confirmation and preserves other entries and automatic lookup", async () => {
+  const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  const keep = { phone: "0300000000", name: "例示株式会社" };
+  const legacy = { phone: "09000000000", name: "Bitty テスト" };
+  mockDirectory.getAutomaticStatus.mockResolvedValue({ ...autoOff, enabled: true, entries: [keep, legacy] });
+  const screen = await render(<SettingsScreen />);
+  await fireEvent.press(screen.getByLabelText("着信識別"));
+  expect(screen.queryByText("「Bitty テスト」で登録")).toBeNull();
+  await fireEvent.press(screen.getByLabelText("09000000000 の登録を解除"));
+  expect(alert.mock.calls[0][1]).toContain("Bitty テスト（09000000000）");
+  expect(mockDirectory.removeEntry).not.toHaveBeenCalled();
+  mockDirectory.getAutomaticStatus.mockResolvedValue({ ...autoOff, enabled: true, entries: [keep] });
+  await act(async () => alert.mock.calls[0][2]![1].onPress!());
+  expect(mockDirectory.removeEntry).toHaveBeenCalledWith(legacy.phone, legacy.name);
+  expect(mockDirectory.setEntry).not.toHaveBeenCalled();
+  expect(mockDirectory.setAutomatic).not.toHaveBeenCalled();
+  expect(screen.queryByText(legacy.name)).toBeNull();
+  expect(screen.getByText(keep.name)).toBeTruthy();
+  expect(screen.getByLabelText("未登録の番号を自動調査").props.value).toBe(true);
+  expect(mockRequest).not.toHaveBeenCalled();
+});
+
+test("caller ID refreshes after iOS settings and only clears all entries after confirmation", async () => {
   const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
   mockDirectory.getStatus.mockResolvedValueOnce("disabled");
   const events = jest.mocked(AppState.addEventListener);
@@ -406,19 +428,15 @@ test("caller ID testing stays local, refreshes after iOS settings, and only clea
   await fireEvent.press(screen.getByLabelText("着信識別"));
   await fireEvent.press(screen.getByText("設定を開く ›"));
   expect(mockDirectory.openSettings).toHaveBeenCalled();
-  await fireEvent.changeText(screen.getByLabelText("電話番号"), "090-0000-0000");
-  await fireEvent.press(screen.getByText("「Bitty テスト」で登録"));
-  expect(mockDirectory.setEntry).not.toHaveBeenCalled();
   const handleChange = events.mock.calls.findLast(([event]) => event === "change")![1];
   expect(screen.getByLabelText("未登録の番号を自動調査").props.disabled).toBe(true);
-  await act(async () => handleChange("active"));
   mockDirectory.getAutomaticStatus.mockResolvedValueOnce({
-    ...autoOff, entries: [{ phone: "09000000000", name: "Bitty テスト" }],
+    ...autoOff, entries: [{ phone: "09000000000", name: "例示株式会社" }],
   });
-  await fireEvent.press(screen.getByText("「Bitty テスト」で登録"));
-  expect(mockDirectory.setEntry).toHaveBeenCalledWith("090-0000-0000", "Bitty テスト");
+  await act(async () => handleChange("active"));
+  expect(screen.getByLabelText("未登録の番号を自動調査").props.disabled).toBe(false);
   await fireEvent.press(screen.getByText("すべての登録を解除"));
-  expect(mockDirectory.setEntry).toHaveBeenCalledTimes(1);
+  expect(mockDirectory.setEntry).not.toHaveBeenCalled();
   await act(async () => alert.mock.calls[0][2]![1].onPress!());
   expect(mockDirectory.setEntry).toHaveBeenLastCalledWith("", "");
   expect(mockRequest).not.toHaveBeenCalled();
@@ -459,7 +477,7 @@ test("without a native caller directory, manual lookup works and directory actio
   await fireEvent.press(screen.getByText("番号を調査"));
   expect(screen.getByText("例示株式会社")).toBeTruthy();
   expect(screen.queryByLabelText("未登録の番号を自動調査")).toBeNull();
-  for (const label of ["設定を開く ›", "着信に反映", "「Bitty テスト」で登録"]) {
+  for (const label of ["設定を開く ›", "着信に反映"]) {
     expect(screen.getByText(label)).toBeDisabled();
   }
   expect(mockDirectory.getStatus).not.toHaveBeenCalled();

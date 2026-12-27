@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { closeSync, openSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -28,6 +29,14 @@ function readIncoming(file, subscription, now) {
     }
     return Array.from(numbers).reverse();
   } catch (error) {
+    // SQLite masks the OS error on open. Only request permission for a confirmed denial.
+    if (!db) {
+      try {
+        closeSync(openSync(file, "r"));
+      } catch (failure) {
+        if (failure.code === "EPERM" || failure.code === "EACCES") throw new Error("call_history_permission_denied");
+      }
+    }
     throw new Error(error.errcode === 1 ? "call_history_unsupported" : "call_history_unavailable");
   } finally {
     db?.close();

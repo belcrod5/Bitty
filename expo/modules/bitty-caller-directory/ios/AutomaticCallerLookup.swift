@@ -49,20 +49,33 @@ actor AutomaticCallerLookup {
       "lastResult": matches ? lastResult : ""]
   }
 
-  func update(_ entry: CallerDirectoryEntry?) async throws {
+  enum Change {
+    case set(CallerDirectoryEntry?)
+    case remove(phone: String, name: String)
+  }
+
+  func update(_ change: Change) async throws {
     guard !editing, !reloading else { throw busy }
     editing = true
     revision += 1
     defer { editing = false }
-    if entry == nil { await disable() }
+    if case .set(nil) = change { await disable() }
     let status = try await extensionStatus()
-    if status == .disabled && entry == nil {
-      try CallerDirectoryEntry.save([])
-      return
-    }
-    guard status == .enabled else { throw directoryRequired }
     let previous = try CallerDirectoryEntry.load()
-    try await replace(previous, with: entry.map { CallerDirectoryEntry.adding($0, to: previous) } ?? [])
+    let entries: [CallerDirectoryEntry]
+    switch change {
+    case .set(let entry?):
+      guard status == .enabled else { throw directoryRequired }
+      entries = CallerDirectoryEntry.adding(entry, to: previous)
+    case .set(nil):
+      entries = []
+    case .remove(let phone, let name):
+      entries = previous.filter { $0.phone != phone || $0.label != name }
+      guard entries != previous else { return }
+    }
+    if status == .disabled { return try CallerDirectoryEntry.save(entries) }
+    guard status == .enabled else { throw directoryRequired }
+    try await replace(previous, with: entries)
   }
 
   private func replace(_ previous: [CallerDirectoryEntry], with entries: [CallerDirectoryEntry]) async throws {
@@ -213,8 +226,9 @@ actor AutomaticCallerLookup {
     guard (200..<300).contains(http.statusCode) else {
       let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
       switch result?["error"] as? String {
-      case "call_history_disabled": throw Failure("Macのprivate_runner/.envにBITTY_CALL_HISTORY_ENABLED=1を設定し、Runnerを再起動してください。")
-      case "call_history_unavailable": throw Failure("Macの通話履歴を読めません。電話のiCloud同期とRunnerの読み取り権限を確認してください。")
+      case "call_history_disabled": throw Failure("Macで「Bitty Runner」をセットアップし、通話履歴との連携を有効にしてください。")
+      case "call_history_permission_denied": throw Failure("Macの「システム設定」→「プライバシーとセキュリティ」→「フルディスクアクセス」で「Bitty Runner」を許可してください。")
+      case "call_history_unavailable": throw Failure("Macの通話履歴を開けません。MacのFaceTimeにiPhoneの着信履歴が表示されるか確認してください。")
       case "call_history_unsupported": throw Failure("このMacの通話履歴の形式には対応していません。")
       default: throw Failure(http.statusCode == 404 ? "Runnerを自動調査対応版に更新してください。" : "自動調査に失敗しました（HTTP \(http.statusCode)）。")
       }

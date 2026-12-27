@@ -469,3 +469,89 @@ test("startup delegates retention to Runner and exports the actual stdout destin
     assert.deepEqual(JSON.parse(result.stdout), [join(root, "logs/run-local.log"), join(root, "logs/cloudflared-tunnel.log")]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("signed app restart stays in foreground, preserves a token or creates one after stop, and reports readiness", t => {
+  const root = mkdtempSync(join(tmpdir(), "bitty-runner-app-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const runner = join(root, "private_runner");
+  for (const dir of ["src", "bin", "logs"]) mkdirSync(join(runner, dir), { recursive: true });
+  for (const name of ["restart-keep-token.sh", "run-local.sh", "src/run-local-public-runner.sh", "src/codex-version-gate.sh"]) {
+    copyFileSync(join("private_runner", name), join(runner, name));
+    chmodSync(join(runner, name), 0o755);
+  }
+  // Never inspect or signal real system listeners.
+  writeFileSync(join(runner, "bin/netstat"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
+  writeFileSync(join(runner, "bin/lsof"), '#!/bin/bash\ncat "$HOME/fake-listener"\n', { mode: 0o755 });
+  writeFileSync(join(runner, "bin/curl"), '#!/bin/bash\ntest "$UNHEALTHY" = 0\n', { mode: 0o755 });
+  writeFileSync(join(runner, "bin/node"), `#!/bin/bash
+set -eu
+case "$1" in
+  --input-type=module) echo "$HOME/control.sock" ;;
+  -e) echo generated ;;
+  */server.mjs)
+    test -z "\${BITTY_RUNNER_APP-}\${BITTY_RUNNER_PREVIOUS-}\${RUN_LOCAL_RUNNER_TOKEN-}"
+    test "$BITTY_CALL_HISTORY_ENABLED" = 1
+    test ! -e /dev/fd/3
+    printf '%s' "$RUNNER_TOKEN" >"$HOME/received"
+    echo $$ > "$HOME/fake-listener"
+    sleep 0.8
+    rm "$HOME/fake-listener" ;;
+  *) exit 1 ;;
+esac`, { mode: 0o755 });
+  const token = join(runner, "logs/runner-token");
+  const run = (unhealthy = "0") => spawnSync("bash", [join(runner, "restart-keep-token.sh"), "--mode", "runner-only"], {
+    encoding: "utf8", timeout: 6000,
+    env: { HOME: root, PATH: "/usr/bin:/bin", BITTY_RUNNER_APP: "1", BITTY_CALL_HISTORY_ENABLED: "1", UNHEALTHY: unhealthy },
+  });
+  writeFileSync(token, "preserved\n");
+  for (const expected of ["preserved", "generated"]) {
+    const result = run();
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, "1");
+    assert.equal(readFileSync(join(root, "received"), "utf8"), expected);
+  }
+  const unhealthy = run("1");
+  assert.equal(unhealthy.status, 1);
+  assert.equal(unhealthy.stdout, "");
+  assert.match(unhealthy.stderr, /Runner did not become healthy/);
+  writeFileSync(token, "");
+  assert.equal(run().status, 1);
+});
+
+test("only explicit restarts can stop a verified shared supervisor, never arbitrary listeners", t => {
+  const root = mkdtempSync(join(tmpdir(), "bitty app takeover "));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "private_runner/logs"), { recursive: true });
+  const script = readFileSync("private_runner/run-local.sh", "utf8");
+  const stop = script.slice(script.indexOf("stop_managed_predecessor()"), script.indexOf("wait_for_port_release()"));
+  const check = (extra = {}) => spawnSync("bash", ["-c", `
+    set -eu
+    ${stop}
+    find_listening_pids() { if [ "$1" = 8788 ]; then echo "$runner_pid"; else echo "$codex_pid"; fi; }
+    ps() {
+      if [ "$1" = -ww ]; then echo "bash $HOME/private_runner/$parent_script restart --mode full"
+      elif [ "$2" = 222 ]; then echo "$codex_parent"
+      else echo 333; fi
+    }
+    lsof() { echo "n$HOME"; }
+    kill() { [ "$1" != -0 ] || return 1; echo "$*"; }
+    stop_managed_predecessor
+  `], { encoding: "utf8", env: {
+    HOME: root, BITTY_MAIN_REPO_ROOT: root, PATH: "/usr/bin:/bin",
+    CODEX_ENABLE: "1", RUNNER_PORT: "8788", LISTEN_PORT: "4500", runner_pid: "111", codex_pid: "222",
+    previous_supervisor: "", parent_script: "run-local.sh", codex_parent: "333", automatic_login: "0", ...extra,
+  } });
+  for (const extra of [{}, { previous_supervisor: "333" }]) {
+    const result = check(extra);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), "333");
+  }
+  for (const extra of [
+    { automatic_login: "1" }, { codex_parent: "999" }, { previous_supervisor: "999" },
+    { runner_pid: "" }, { runner_pid: "111 444" }, { parent_script: "other.sh" }, { BITTY_MAIN_REPO_ROOT: root + "/other" },
+  ]) {
+    const result = check(extra);
+    assert.notEqual(result.status, 0);
+    assert.equal(result.stdout, "");
+  }
+});

@@ -14,6 +14,7 @@ type CallerDirectory = {
   getStatus(): Promise<"enabled" | "disabled" | "unknown">;
   openSettings(): Promise<void>;
   setEntry(phone: string, name: string): Promise<void>;
+  removeEntry(phone: string, name: string): Promise<void>;
   setAutomatic(enabled: boolean): Promise<void>;
   syncAutomatic(): Promise<void>;
   getAutomaticStatus(): Promise<AutomaticCallerStatus>;

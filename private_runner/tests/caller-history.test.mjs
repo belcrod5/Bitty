@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, mkdtemp, rm } from "node:fs/promises";
+import { access, chmod, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -81,6 +81,29 @@ test("missing call database is not created by the reader", async t => {
   const { post, dir } = await fixture(t, { missing: true });
   assert.deepEqual((await post(on)).payload, { error: "call_history_unavailable" });
   await assert.rejects(access(path.join(dir, "missing.sqlite")), { code: "ENOENT" });
+});
+
+test("read denial reports only a permission code and recovers after access returns", {
+  skip: process.platform === "win32" || process.getuid?.() === 0,
+}, async t => {
+  const { dir, post, calls, incoming, tick, clients, pushes } = await fixture(t);
+  const file = path.join(dir, "calls.sqlite");
+  const denied = { status: 503, payload: { error: "call_history_permission_denied" } };
+  await chmod(file, 0o000);
+  assert.deepEqual(await post(on), denied);
+  await chmod(file, 0o600);
+  assert.deepEqual(await calls(), []);
+  incoming("09000000123");
+  await tick();
+  assert.equal((await calls()).length, 1);
+  await chmod(file, 0o000);
+  await tick();
+  assert.deepEqual(await post(on), denied);
+  assert.equal(clients.length, 0);
+  assert.equal(pushes.length, 1);
+  await chmod(file, 0o600);
+  await tick();
+  assert.equal((await calls()).length, 1);
 });
 
 test("filters stale, outgoing, third-party and foreign calls, isolates sessions and trusts only stored numbers", async t => {
