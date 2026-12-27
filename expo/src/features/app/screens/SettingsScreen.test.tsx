@@ -1,12 +1,34 @@
 import React from "react";
-import { fireEvent, render, waitFor } from "@testing-library/react-native";
+import { AppState } from "react-native";
+import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 
 jest.mock("../keyboardController", () => ({
   KeyboardAvoidingView: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
 }));
 
 import { SettingsScreen } from "./SettingsScreen";
+import { CALLER_LOOKUP_SETTINGS_FIELD, PRESERVED_SETTINGS_FIELDS } from "../utils/persistedSettingsFile";
 import { VisualThemeProvider } from "../theme/VisualThemeContext";
+
+const mockDirectory = { getStatus: jest.fn(), openSettings: jest.fn(), setEntry: jest.fn() };
+let mockNativeAvailable = true;
+const mockRequest = jest.fn();
+let mockStored: Record<string, unknown>;
+jest.mock("../../callerId/callerDirectory", () => ({
+  get callerDirectory() { return mockNativeAvailable ? mockDirectory : null; },
+}));
+jest.mock("../utils/runnerSettingsRequest", () => ({
+  runnerSettingsRequest: (...args: unknown[]) => args[2] === "/caller-id/lookup"
+    ? mockRequest(...args)
+    : Promise.resolve({}),
+}));
+jest.mock("../utils/persistedSettingsFile", () => ({
+  ...jest.requireActual("../utils/persistedSettingsFile"),
+  readPersistedSettingsField: async (field: string) => mockStored[field],
+  mutatePersistedSettings: async (mutate: (current: typeof mockStored) => typeof mockStored) => {
+    mockStored = mutate(mockStored);
+  },
+}));
 
 jest.mock("./ICloudCalendarSettingsScreen", () => ({
   ICloudCalendarSettingsScreen: ({ onBack }: { onBack: () => void }) => {
@@ -124,8 +146,17 @@ jest.mock("../contexts/AppSettingsContext", () => ({
   useAppSettings: () => mockSettings,
 }));
 
+afterEach(() => { jest.restoreAllMocks(); });
+
 beforeEach(() => {
   jest.clearAllMocks();
+  jest.spyOn(AppState, "addEventListener").mockReturnValue({ remove: jest.fn() });
+
+  mockStored = {};
+  mockNativeAvailable = true;
+  mockDirectory.getStatus.mockResolvedValue("enabled");
+  mockDirectory.openSettings.mockResolvedValue(undefined);
+  mockDirectory.setEntry.mockResolvedValue(undefined);
   mockSettings.titleModelId = "gpt-6-luna";
   mockSettings.titleReasoningEffort = "low";
 });
@@ -271,4 +302,94 @@ test("opens a separate iCloud authentication screen and returns to settings", as
   expect(screen.queryByText("アプリ情報")).toBeNull();
   await fireEvent.press(screen.getByLabelText("設定に戻る"));
   expect(screen.getByText("アプリ情報")).toBeTruthy();
+});
+
+test("caller lookup settings persist independently and require the phone placeholder", async () => {
+  const screen = await render(<SettingsScreen />);
+  await fireEvent.press(screen.getByLabelText("着信識別"));
+  const prompt = "番号 {TEL} の名前を調べる";
+  await fireEvent.press(screen.getByLabelText("番号調査モデル"));
+  await fireEvent.press(screen.getByText("GPT-6.1 Luna"));
+  await fireEvent.press(screen.getByLabelText("番号調査の推論レベル"));
+  await fireEvent.press(screen.getByText("中"));
+  await fireEvent.changeText(screen.getByLabelText("システムプロンプト"), prompt);
+  await fireEvent.press(screen.getByLabelText("設定に戻る"));
+  expect(PRESERVED_SETTINGS_FIELDS).toContain(CALLER_LOOKUP_SETTINGS_FIELD);
+  expect(mockStored[CALLER_LOOKUP_SETTINGS_FIELD]).toEqual({ model: "gpt-6.1-luna", effort: "medium", systemPrompt: prompt });
+  expect(mockSelectTitleSettings).not.toHaveBeenCalled();
+  expect(mockSelectModel).not.toHaveBeenCalled();
+  await fireEvent.press(screen.getByLabelText("着信識別"));
+  expect(screen.getByDisplayValue(prompt)).toBeTruthy();
+  expect(screen.getByLabelText("番号調査モデル").props.accessibilityValue.text).toBe("GPT-6.1 Luna");
+  expect(screen.getByLabelText("番号調査の推論レベル").props.accessibilityValue.text).toBe("中");
+  await fireEvent.changeText(screen.getByLabelText("電話番号"), "09000000000");
+  await fireEvent.changeText(screen.getByLabelText("システムプロンプト"), "no placeholder");
+  await fireEvent(screen.getByLabelText("システムプロンプト"), "blur");
+  expect(screen.getByText(/{TEL} が必要/)).toBeTruthy();
+  await fireEvent.press(screen.getByText("番号を調査"));
+  expect(mockRequest).not.toHaveBeenCalled();
+  expect(mockStored[CALLER_LOOKUP_SETTINGS_FIELD]).toMatchObject({ systemPrompt: prompt });
+  await fireEvent.press(screen.getByText("デフォルトに戻す"));
+  expect(mockStored[CALLER_LOOKUP_SETTINGS_FIELD]).toEqual({
+    model: "gpt-6.1-luna", effort: "medium", systemPrompt: "{TEL}この番号webで検索して名前だけを教えて",
+  });
+});
+
+test("caller ID testing stays local, refreshes after iOS settings, and permits clearing", async () => {
+  mockDirectory.getStatus.mockResolvedValueOnce("disabled");
+  const events = jest.mocked(AppState.addEventListener);
+  const screen = await render(<SettingsScreen />);
+  await fireEvent.press(screen.getByLabelText("着信識別"));
+  await fireEvent.press(screen.getByText("設定を開く ›"));
+  expect(mockDirectory.openSettings).toHaveBeenCalled();
+  await fireEvent.changeText(screen.getByLabelText("電話番号"), "090-0000-0000");
+  await fireEvent.press(screen.getByText("「Bitty テスト」で登録"));
+  expect(mockDirectory.setEntry).not.toHaveBeenCalled();
+  const handleChange = events.mock.calls.findLast(([event]) => event === "change")![1];
+  await act(async () => handleChange("active"));
+  await fireEvent.press(screen.getByText("「Bitty テスト」で登録"));
+  expect(mockDirectory.setEntry).toHaveBeenCalledWith("090-0000-0000", "Bitty テスト");
+  await fireEvent.press(screen.getByText("登録を解除"));
+  expect(mockDirectory.setEntry).toHaveBeenLastCalledWith("", "");
+  expect(mockRequest).not.toHaveBeenCalled();
+  expect(mockStored).toEqual({});
+});
+
+test("manual caller lookup only applies the confirmed name for the queried phone", async () => {
+  const screen = await render(<SettingsScreen />);
+  await fireEvent.press(screen.getByLabelText("着信識別"));
+  await fireEvent.changeText(screen.getByLabelText("電話番号"), "09000000000");
+  expect(mockRequest).not.toHaveBeenCalled();
+  mockRequest.mockRejectedValueOnce(Object.assign(new Error("bad request"), { status: 400 }));
+  await fireEvent.press(screen.getByText("番号を調査"));
+  expect(screen.getByText(/電話番号の形式、モデル/)).toBeTruthy();
+  mockRequest.mockResolvedValueOnce({ name: "不明" }).mockResolvedValue({ name: "例示株式会社" });
+  await fireEvent.press(screen.getByText("番号を調査"));
+  expect(mockRequest).toHaveBeenCalledWith(mockSettings.runnerUrl, mockSettings.runnerToken, "/caller-id/lookup", {
+    method: "POST",
+    body: JSON.stringify({ phone: "09000000000", model: "gpt-5.4-mini", effort: "low", systemPrompt: "{TEL}この番号webで検索して名前だけを教えて" }),
+  });
+  expect(screen.queryByText("着信に反映")).toBeNull();
+  await fireEvent.press(screen.getByText("番号を調査"));
+  expect(screen.getByText("例示株式会社")).toBeTruthy();
+  await fireEvent.changeText(screen.getByLabelText("電話番号"), "0300000000");
+  expect(screen.queryByText("着信に反映")).toBeNull();
+  await fireEvent.press(screen.getByText("番号を調査"));
+  expect(mockDirectory.setEntry).not.toHaveBeenCalled();
+  await fireEvent.press(screen.getByText("着信に反映"));
+  expect(mockDirectory.setEntry).toHaveBeenCalledWith("0300000000", "例示株式会社");
+});
+
+test("without a native caller directory, manual lookup works and directory actions are disabled", async () => {
+  mockNativeAvailable = false;
+  mockRequest.mockResolvedValueOnce({ name: "例示株式会社" });
+  const screen = await render(<SettingsScreen />);
+  await fireEvent.press(screen.getByLabelText("着信識別"));
+  await fireEvent.changeText(screen.getByLabelText("電話番号"), "09000000000");
+  await fireEvent.press(screen.getByText("番号を調査"));
+  expect(screen.getByText("例示株式会社")).toBeTruthy();
+  for (const label of ["設定を開く ›", "着信に反映", "「Bitty テスト」で登録", "登録を解除"]) {
+    expect(screen.getByText(label)).toBeDisabled();
+  }
+  expect(mockDirectory.getStatus).not.toHaveBeenCalled();
 });

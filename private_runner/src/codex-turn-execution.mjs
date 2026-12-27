@@ -7,12 +7,17 @@ export const APP_CONTROL_UNAVAILABLE_INSTRUCTION = "No app control context is av
 
 const SESSION_IDLE_MS = 60 * 60_000;
 const MCP_ELICITATION = "mcpServer/elicitation/request";
-const CODEX_EFFORT_OPTIONS = ["low", "medium", "high", "xhigh", "max", "ultra"];
+export const CODEX_EFFORT_OPTIONS = ["low", "medium", "high", "xhigh", "max", "ultra"];
 const VALID_EFFORTS = new Set(CODEX_EFFORT_OPTIONS);
 const SUCCESSFUL_TURN_STATUSES = new Set(["", "completed", "complete", "succeeded", "success"]);
 const INTERRUPTED_TURN_STATUSES = new Set(["interrupted", "cancelled", "canceled"]);
 const ACTIVE_TURN_STATUSES = new Set(["inprogress", "in_progress", "running", "active", "waiting", "waitingapproval", "waiting_approval"]);
 const STOPPED_TURN_STATUSES = new Set(["completed", "complete", "succeeded", "success", "interrupted", "cancelled", "canceled", "failed"]);
+
+export function isCodexModelId(model) {
+  return typeof model === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,99}$/.test(model);
+}
+
 function firstNonEmptyString(...values) {
   for (const value of values) {
     if (typeof value !== "string") continue;

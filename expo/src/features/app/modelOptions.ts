@@ -9,6 +9,15 @@ export const DEFAULT_REASONING_EFFORT: ReasoningEffort = "high";
 export const DEFAULT_CODEX_APPROVAL_POLICY: CodexApprovalPolicy = "on-request";
 export const THINK_OPTIONS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max", "ultra"];
 
+export const REASONING_LABELS = {
+  low: "低",
+  medium: "中",
+  high: "高",
+  xhigh: "非常に高い",
+  max: "最大",
+  ultra: "Ultra",
+} as const;
+
 function parseEffortOptions(raw: unknown): ReasoningEffort[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const parsed = raw

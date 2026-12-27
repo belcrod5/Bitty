@@ -9,7 +9,7 @@ const plist = require("@expo/plist").default;
 const { IOSConfig } = require("expo/config-plugins");
 const plugin = require("./withBittyWidgets");
 
-test("clean Expo template generates one embedded extension with its own resources and survives repeated prebuild mods", async () => {
+test("clean Expo template generates the widget and call directory extensions and survives repeated prebuild mods", async () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "bitty-notification-plugin-"));
   try {
     execFileSync("tar", ["-xzf", path.join(path.dirname(require.resolve("expo/package.json")), "template.tgz"),
@@ -28,34 +28,45 @@ test("clean Expo template generates one embedded extension with its own resource
     await config.mods.ios.xcodeproj({ ...config, modRequest, modResults: project });
     assert.equal(project.writeSync(), firstProject, "no duplicated target, dependencies, phases or files");
     const targets = IOSConfig.Target.getNativeTargets(project);
-    assert.equal(targets.length, 2);
-    const [extensionId, extension] = targets.find(([, value]) => value.name.replaceAll('"', "") === "BittyWidgets");
+    assert.equal(targets.length, 3);
     const [hostId, host] = targets.find(([, value]) => value.productType.replaceAll('"', "") === "com.apple.product-type.application");
-    assert.ok(host.dependencies.some(({ value }) => project.hash.project.objects.PBXTargetDependency[value].target === extensionId));
-    const embed = Object.values(project.hash.project.objects.PBXCopyFilesBuildPhase).find((value) => value.isa === "PBXCopyFilesBuildPhase");
-    assert.equal(embed.dstSubfolderSpec, 13, "extension is embedded in PlugIns");
-    assert.ok(host.buildPhases.some(({ value }) => project.hash.project.objects.PBXCopyFilesBuildPhase[value] === embed));
-    assert.ok(embed.files.some(({ value }) => project.pbxBuildFileSection()[value].fileRef === extension.productReference));
-    const resourcePhase = project.pbxResourcesBuildPhaseObj(extensionId);
-    const sources = project.pbxSourcesBuildPhaseObj(extensionId);
-    assert.equal(sources.files.length, 1);
-    assert.equal(resourcePhase.files.length, 0);
-    for (const { value } of [...sources.files, ...resourcePhase.files]) {
-      const ref = project.pbxFileReferenceSection()[project.pbxBuildFileSection()[value].fileRef];
-      assert.ok(fs.existsSync(path.join(modRequest.platformProjectRoot, ref.path.replaceAll('"', ""))));
-      assert.ok(!project.pbxResourcesBuildPhaseObj(hostId).files.some((entry) => entry.value === value));
+    for (const { name, moduleName, bundleId, point, minOS, sourceNames } of [
+      { name: "BittyWidgets", moduleName: "BittyWidgetExtension", bundleId: "app.bitty.mobile.widgets",
+        point: "com.apple.widgetkit-extension", minOS: "17.0", sourceNames: ["BittyWidget.swift"] },
+      { name: "BittyCallDirectory", moduleName: "BittyCallDirectory", bundleId: "app.bitty.mobile.callerid",
+        point: "com.apple.callkit.call-directory", minOS: "16.4", sourceNames: ["CallerDirectoryEntry.swift", "CallDirectoryHandler.swift"] },
+    ]) {
+      const [extensionId, extension] = targets.find(([, value]) => value.name.replaceAll('"', "") === name);
+      assert.ok(host.dependencies.some(({ value }) => project.hash.project.objects.PBXTargetDependency[value].target === extensionId));
+      const embedded = host.buildPhases.flatMap(({ value }) => {
+        const phase = project.hash.project.objects.PBXCopyFilesBuildPhase[value];
+        return phase?.dstSubfolderSpec === 13 ? phase.files : [];
+      });
+      assert.equal(embedded.filter(({ value }) => project.pbxBuildFileSection()[value].fileRef === extension.productReference).length, 1);
+      assert.equal(project.pbxResourcesBuildPhaseObj(extensionId).files.length, 0);
+      const sources = project.pbxSourcesBuildPhaseObj(extensionId).files.map(({ value }) => {
+        assert.ok(!project.pbxSourcesBuildPhaseObj(hostId).files.some((entry) => entry.value === value));
+        const ref = project.pbxFileReferenceSection()[project.pbxBuildFileSection()[value].fileRef];
+        const source = ref.path.replaceAll('"', "");
+        assert.ok(fs.existsSync(path.join(modRequest.platformProjectRoot, source)));
+        return source;
+      });
+      assert.deepEqual(sources, sourceNames.map((source) => `${name}/${source}`));
+      const settings = IOSConfig.Target.getXCBuildConfigurationFromPbxproj(project, { targetName: name }).buildSettings;
+      assert.equal(settings.APPLICATION_EXTENSION_API_ONLY, "YES");
+      assert.equal(settings.PRODUCT_MODULE_NAME, moduleName);
+      assert.equal(settings.PRODUCT_BUNDLE_IDENTIFIER, bundleId);
+      const extensionPlist = plist.parse(fs.readFileSync(path.join(modRequest.platformProjectRoot, settings.INFOPLIST_FILE), "utf8"));
+      assert.equal(extensionPlist.NSExtension.NSExtensionPointIdentifier, point);
+      if (name === "BittyCallDirectory") {
+        assert.equal(extensionPlist.NSExtension.NSExtensionPrincipalClass, "$(PRODUCT_MODULE_NAME).CallDirectoryHandler");
+      }
+      assert.equal(extensionPlist.BittyWidgetAppGroup, "group.app.bitty.mobile.widgets");
+      assert.equal(settings.SKIP_INSTALL, "YES");
+      assert.equal(settings.IPHONEOS_DEPLOYMENT_TARGET, minOS);
+      const entitlements = plist.parse(fs.readFileSync(path.join(modRequest.platformProjectRoot, settings.CODE_SIGN_ENTITLEMENTS), "utf8"));
+      assert.deepEqual(entitlements["com.apple.security.application-groups"], ["group.app.bitty.mobile.widgets"]);
     }
-    const settings = IOSConfig.Target.getXCBuildConfigurationFromPbxproj(project, { targetName: "BittyWidgets" }).buildSettings;
-    assert.equal(settings.APPLICATION_EXTENSION_API_ONLY, "YES");
-    assert.equal(settings.PRODUCT_MODULE_NAME, "BittyWidgetExtension", "extension module must not shadow the BittyWidgets bridge Pod");
-    assert.equal(settings.PRODUCT_BUNDLE_IDENTIFIER, "app.bitty.mobile.widgets");
-    const extensionPlist = plist.parse(fs.readFileSync(path.join(modRequest.platformProjectRoot, settings.INFOPLIST_FILE), "utf8"));
-    assert.equal(extensionPlist.NSExtension.NSExtensionPointIdentifier, "com.apple.widgetkit-extension");
-    assert.equal(extensionPlist.BittyWidgetAppGroup, "group.app.bitty.mobile.widgets");
-    assert.equal(settings.SKIP_INSTALL, "YES");
-    assert.equal(settings.IPHONEOS_DEPLOYMENT_TARGET, "17.0");
-    const entitlements = plist.parse(fs.readFileSync(path.join(modRequest.platformProjectRoot, settings.CODE_SIGN_ENTITLEMENTS), "utf8"));
-    assert.deepEqual(entitlements["com.apple.security.application-groups"], ["group.app.bitty.mobile.widgets"]);
   } finally { fs.rmSync(temp, { recursive: true, force: true }); }
 });
 

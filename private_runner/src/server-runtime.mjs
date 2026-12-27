@@ -90,6 +90,7 @@ import { MAX_FRAME_BYTES } from "./streaming-stt-protocol.mjs";
 import { createStreamingSttHandler } from "./streaming-stt-handler.mjs";
 import { createMacosStreamingSttHandler } from "./macos-streaming-stt.mjs";
 import { createSttSettingsService, createSttSettingsHttpHandler } from "./stt-settings.mjs";
+import { createCallerIdHttpHandler } from "./caller-id.mjs";
 import { createSttCorrectionService, createSttCorrectionHttpHandler } from "./stt-correction.mjs";
 
 const SERVER_FILE_PATH = fileURLToPath(import.meta.url);
@@ -5443,6 +5444,12 @@ const googleCloudHttpHandler = createGoogleCloudHttpHandler({
   googleCloudService,
   usageLedger: googleCloudUsageLedger,
 });
+const callerIdHttpHandler = createCallerIdHttpHandler({
+  createClient: createCodexRpcClient,
+  workspaceDirectory: path.join(WORKSPACE_ROOT, "private_runner/logs/caller-id-workspace"),
+  readJsonBody,
+  json,
+});
 const sttCorrectionService = createSttCorrectionService({
     createClient: (options) => createCodexRpcClient(options),
     settings: sttSettings,
@@ -5952,6 +5959,7 @@ const handleRunnerRequest = async (req, res) => {
   if (await googleCloudHttpHandler(req, res, pathname)) return;
   if (await sttSettingsHttpHandler(req, res, pathname)) return;
   if (await sttCorrectionHttpHandler(req, res, pathname)) return;
+  if (await callerIdHttpHandler(req, res, pathname)) return;
   if (await browserControlHttp(req, res, pathname)) return;
 
   if (req.method === "GET" && pathname === "/health") {
