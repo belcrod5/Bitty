@@ -842,26 +842,31 @@ describe("ChatScreen voice input", () => {
     }
   });
 
-  it("updates the image resolver for same-ID Access secret rotation and emits only safe source diagnostics", async () => {
+  it("updates popup image sources when the Runner becomes available and Access credentials rotate", async () => {
+    mockUseActualLegendList = true;
+    mockRunnerUrl = "";
+    mockPanelConversationMessages[0].content = "![screen](/private/tmp/sensitive.jpg)";
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    await fireEvent(screen.getByTestId("actual-legend-list"), "layout", {
+      nativeEvent: { layout: { x: 0, y: 0, width: 350, height: 600 } },
+    });
+    expect(mockImageResolver!("/private/tmp/sensitive.jpg")).toBeNull();
     mockRunnerUrl = "https://runner.test";
     configureCloudflareAccessFetch({ runnerUrl: mockRunnerUrl, cloudflareRunnerUrl: mockRunnerUrl, credentials: { clientId: "access-id", clientSecret: "secret-first" } });
     const events: unknown[] = [];
     const subscription = DeviceEventEmitter.addListener("BittyRunnerImageDiagnostic", (payload) => events.push(payload));
-    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
-    const row = await render(mockLegendListProps.current?.renderItem?.({ item: mockPanelConversationMessages[0], index: 0 }));
+    await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
     const first = mockImageResolver!;
     expect(first("/private/tmp/sensitive.jpg").headers["CF-Access-Client-Secret"]).toBe("secret-first");
     configureCloudflareAccessFetch({ runnerUrl: mockRunnerUrl, cloudflareRunnerUrl: mockRunnerUrl, credentials: { clientId: "access-id", clientSecret: "secret-second" } });
     await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
-    await row.rerender(mockLegendListProps.current?.renderItem?.({ item: mockPanelConversationMessages[0], index: 0 }));
     expect(mockImageResolver).not.toBe(first);
     expect(mockImageResolver!("/private/tmp/sensitive.jpg").headers["CF-Access-Client-Secret"]).toBe("secret-second");
     expect(events).toHaveLength(2);
     expect(events[1]).toEqual({ transportStage: "image-source", pathKind: "runner-image", origin: "https://runner.test",
       resolved: true, authorizationPresent: true, accessIdPresent: true, accessSecretPresent: true });
-    expect(JSON.stringify(events)).not.toMatch(/sensitive|secret-first|secret-second|runner-token|access-id/);
+    expect(JSON.stringify([events, mockLegendListProps.current?.extraData])).not.toMatch(/sensitive|secret-first|secret-second|runner-token|access-id/);
     subscription.remove();
-    await row.unmount();
     await screen.unmount();
   });
 
