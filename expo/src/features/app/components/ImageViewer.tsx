@@ -27,7 +27,7 @@ export function ImageViewer({ source, onRequestClose }: ImageViewerProps) {
             {size.width > 0 && size.height > 0 ? (
               <GestureViewer data={[source]} width={size.width} height={size.height}
                 ListComponent={ScrollView} maxZoomScale={6} enablePinchZoom enableDoubleTapZoom enablePanWhenZoomed
-                dismiss={{ enabled: false }}
+                dismiss={{ enabled: true, direction: "down" }} onDismiss={onRequestClose}
                 renderItem={item => <Image source={item} style={styles.image} resizeMode="contain"
                   accessibilityLabel="拡大画像" onError={() => setError(true)} />} />
             ) : null}
@@ -41,7 +41,7 @@ export function ImageViewer({ source, onRequestClose }: ImageViewerProps) {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: "#000" },
-  content: { flex: 1 },
+  content: { flex: 1, overflow: "hidden" },
   image: { width: "100%", height: "100%" },
   close: { alignSelf: "flex-end", paddingHorizontal: 20, paddingVertical: 14 },
   closeText: { color: "#fff", fontSize: 16 },
