@@ -5,7 +5,7 @@ import { codexMediaItemId, codexMediaItems } from "./codex-media.mjs";
 
 export const APP_CONTROL_UNAVAILABLE_INSTRUCTION = "No app control context is available for this turn. Never reuse references from earlier turns.";
 
-const SESSION_IDLE_MS = 30 * 60_000;
+const SESSION_IDLE_MS = 60 * 60_000;
 const MCP_ELICITATION = "mcpServer/elicitation/request";
 const CODEX_EFFORT_OPTIONS = ["low", "medium", "high", "xhigh", "max", "ultra"];
 const VALID_EFFORTS = new Set(CODEX_EFFORT_OPTIONS);

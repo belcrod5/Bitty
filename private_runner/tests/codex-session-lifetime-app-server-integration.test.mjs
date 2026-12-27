@@ -103,7 +103,7 @@ test("managed sessions keep MCP state until idle release, then resume the conver
   const schedule = setTimeout;
   t.mock.method(globalThis, "setTimeout", (callback, ms, ...args) => {
     const timer = schedule(callback, ms, ...args);
-    if (ms === 30 * 60_000) idleTimers.push({ timer, callback });
+    if (ms === 60 * 60_000) idleTimers.push({ timer, callback });
     return timer;
   });
   const rpcCalls = [];

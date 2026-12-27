@@ -1409,7 +1409,7 @@ for (const threadId of ["", "existing-fast-thread"]) {
   }
 }
 
-const IDLE_MS = 30 * 60_000;
+const IDLE_MS = 60 * 60_000;
 
 function managedSessions(options = {}) {
   const clients = [];
@@ -1468,7 +1468,7 @@ test("managed Codex connections survive turns and compaction with only session l
   await assert.rejects(start("closed", "thread-other"), /backend is closed/);
 });
 
-test("only a full 30 idle minutes after the last turn or compact releases a retained session", async (t) => {
+test("only a full 60 idle minutes after the last turn or compact releases a retained session", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { backend, clients, start } = managedSessions();
   await start("fresh");
