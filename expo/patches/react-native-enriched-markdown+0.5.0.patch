@@ -860,10 +860,17 @@ index 0000000..b331271
 +  }).toString()
 +}
 diff --git a/node_modules/react-native-enriched-markdown/ios/EnrichedMarkdown.mm b/node_modules/react-native-enriched-markdown/ios/EnrichedMarkdown.mm
-index 9227b78..d1314a1 100644
+index 9227b78..ca4ad9e 100644
 --- a/node_modules/react-native-enriched-markdown/ios/EnrichedMarkdown.mm
 +++ b/node_modules/react-native-enriched-markdown/ios/EnrichedMarkdown.mm
-@@ -94,6 +94,8 @@ @interface EnrichedMarkdown () <RCTEnrichedMarkdownViewProtocol, UITextViewDeleg
+@@ -1,6 +1,5 @@
+ #import "EnrichedMarkdown.h"
+ #import "ContextMenuUtils.h"
+-#import "ENRMImageAttachment.h"
+ #import "ENRMMarkdownParser.h"
+ #import "ENRMTextRenderer.h"
+ #import "ENRMUIKit.h"
+@@ -94,6 +93,8 @@ @interface EnrichedMarkdown () <RCTEnrichedMarkdownViewProtocol, UITextViewDeleg
  
  @implementation EnrichedMarkdown {
    ENRMMarkdownParser *_parser;
@@ -872,7 +879,7 @@ index 9227b78..d1314a1 100644
    StyleConfig *_config;
    ENRMMd4cFlags *_md4cFlags;
    NSString *_cachedMarkdown;
-@@ -322,6 +324,8 @@ - (void)renderMarkdownContent:(NSString *)markdownString
+@@ -322,6 +323,8 @@ - (void)renderMarkdownContent:(NSString *)markdownString
    BOOL allowFontScaling = _fontScaleObserver.allowFontScaling;
    CGFloat maxFontSizeMultiplier = _maxFontSizeMultiplier;
    BOOL allowTrailingMargin = _allowTrailingMargin;
@@ -881,7 +888,7 @@ index 9227b78..d1314a1 100644
  
    dispatch_async(_renderQueue, ^{
      MarkdownASTNode *ast = [parser parseMarkdown:markdownString flags:md4cFlags];
-@@ -329,6 +333,8 @@ - (void)renderMarkdownContent:(NSString *)markdownString
+@@ -329,6 +332,8 @@ - (void)renderMarkdownContent:(NSString *)markdownString
        return;
      }
  
@@ -890,7 +897,7 @@ index 9227b78..d1314a1 100644
      NSArray *segments = [self splitASTIntoSegments:ast];
  
      NSMutableArray *renderedSegments = [NSMutableArray array];
-@@ -357,10 +363,33 @@ - (void)renderMarkdownContent:(NSString *)markdownString
+@@ -357,10 +362,33 @@ - (void)renderMarkdownContent:(NSString *)markdownString
        }
  
        [self applyRenderedSegments:renderedSegments];
@@ -924,7 +931,7 @@ index 9227b78..d1314a1 100644
  - (NSArray *)parseAndRenderSegments:(NSString *)markdownString
  {
    MarkdownASTNode *ast = [_parser parseMarkdown:markdownString flags:_md4cFlags];
-@@ -368,6 +397,7 @@ - (NSArray *)parseAndRenderSegments:(NSString *)markdownString
+@@ -368,6 +396,7 @@ - (NSArray *)parseAndRenderSegments:(NSString *)markdownString
      return nil;
    }
  
@@ -932,7 +939,36 @@ index 9227b78..d1314a1 100644
    NSArray *segments = [self splitASTIntoSegments:ast];
    NSMutableArray *renderedSegments = [NSMutableArray array];
  
-@@ -637,6 +667,18 @@ - (void)updateProps:(Props::Shared const &)props oldProps:(Props::Shared const &
+@@ -537,15 +566,8 @@ - (TableContainerView *)createTableViewForSegment:(EMTableSegment *)tableSegment
+ 
+   __weak EnrichedMarkdown *weakSelf = self;
+ 
+-  tableView.onLinkPress = ^(NSString *url) {
+-    EnrichedMarkdown *strongSelf = weakSelf;
+-    if (!strongSelf || !url)
+-      return;
+-
+-    auto eventEmitter = std::static_pointer_cast<EnrichedMarkdownEventEmitter const>(strongSelf->_eventEmitter);
+-    if (eventEmitter) {
+-      eventEmitter->onLinkPress({.url = std::string([url UTF8String])});
+-    }
++  tableView.onCellTap = ^(ENRMTapRecognizer *recognizer) {
++    [weakSelf handleImageOrLinkTap:recognizer];
+   };
+ 
+   tableView.onLinkLongPress = ^(NSString *url) {
+@@ -593,10 +615,6 @@ - (void)updateProps:(Props::Shared const &)props oldProps:(Props::Shared const &
+ 
+   stylePropChanged = applyMarkdownStyleToConfig(_config, newViewProps.markdownStyle, oldViewProps.markdownStyle);
+ 
+-  if (stylePropChanged) {
+-    [ENRMImageAttachment clearAttachmentRegistry];
+-  }
+-
+   _selectable = newViewProps.selectable;
+ 
+   for (RCTUIView *segment in _segmentViews) {
+@@ -637,6 +655,18 @@ - (void)updateProps:(Props::Shared const &)props oldProps:(Props::Shared const &
      _md4cFlags.latexMath = newViewProps.md4cFlags.latexMath;
      md4cFlagsChanged = YES;
    }
@@ -951,7 +987,7 @@ index 9227b78..d1314a1 100644
    BOOL markdownChanged = oldViewProps.markdown != newViewProps.markdown;
    BOOL allowTrailingMarginChanged = newViewProps.allowTrailingMargin != oldViewProps.allowTrailingMargin;
  
-@@ -657,7 +699,7 @@ - (void)updateProps:(Props::Shared const &)props oldProps:(Props::Shared const &
+@@ -657,7 +687,7 @@ - (void)updateProps:(Props::Shared const &)props oldProps:(Props::Shared const &
      }
    }
  
@@ -960,7 +996,7 @@ index 9227b78..d1314a1 100644
      NSString *markdownString = [[NSString alloc] initWithUTF8String:newViewProps.markdown.c_str()];
      [self renderMarkdownContent:markdownString];
    }
-@@ -740,7 +782,7 @@ - (void)textTapped:(ENRMTapRecognizer *)recognizer
+@@ -740,7 +770,7 @@ - (void)textTapped:(ENRMTapRecognizer *)recognizer
              if (eventEmitter) {
                eventEmitter->onTaskListItemPress({
                    .index = (int)index,
@@ -969,10 +1005,16 @@ index 9227b78..d1314a1 100644
                    .text = std::string([itemText UTF8String] ?: ""),
                });
              }
-@@ -760,6 +802,16 @@ - (void)textTapped:(ENRMTapRecognizer *)recognizer
+@@ -760,6 +790,22 @@ - (void)textTapped:(ENRMTapRecognizer *)recognizer
      }
    }
  
++  [self handleImageOrLinkTap:recognizer];
++}
++
++- (void)handleImageOrLinkTap:(ENRMTapRecognizer *)recognizer
++{
++  ENRMPlatformTextView *textView = (ENRMPlatformTextView *)recognizer.view;
 +  NSString *imageURL = imageURLAtPoint(textView, [recognizer locationInView:textView]);
 +  if (imageURL) {
 +    auto eventEmitter = std::static_pointer_cast<EnrichedMarkdownEventEmitter const>(_eventEmitter);
@@ -987,10 +1029,29 @@ index 9227b78..d1314a1 100644
    if (url) {
      auto eventEmitter = std::static_pointer_cast<EnrichedMarkdownEventEmitter const>(_eventEmitter);
 diff --git a/node_modules/react-native-enriched-markdown/ios/EnrichedMarkdownText.mm b/node_modules/react-native-enriched-markdown/ios/EnrichedMarkdownText.mm
-index 239e435..442fff5 100644
+index 239e435..ee9e944 100644
 --- a/node_modules/react-native-enriched-markdown/ios/EnrichedMarkdownText.mm
 +++ b/node_modules/react-native-enriched-markdown/ios/EnrichedMarkdownText.mm
-@@ -524,7 +524,7 @@ - (void)textTapped:(ENRMTapRecognizer *)recognizer
+@@ -2,7 +2,6 @@
+ #import "CodeBlockBackground.h"
+ #import "ContextMenuUtils.h"
+ #import "ENRMContextMenuTextView+macOS.h"
+-#import "ENRMImageAttachment.h"
+ #import "ENRMMarkdownParser.h"
+ #import "ENRMSpoilerOverlayManager.h"
+ #import "ENRMSpoilerTapUtils.h"
+@@ -395,10 +394,6 @@ - (void)updateProps:(Props::Shared const &)props oldProps:(Props::Shared const &
+ 
+   stylePropChanged = applyMarkdownStyleToConfig(_config, newViewProps.markdownStyle, oldViewProps.markdownStyle);
+ 
+-  if (stylePropChanged) {
+-    [ENRMImageAttachment clearAttachmentRegistry];
+-  }
+-
+   NSLayoutManager *layoutManager = _textView.layoutManager;
+   if ([layoutManager isKindOfClass:[TextViewLayoutManager class]]) {
+     StyleConfig *currentConfig = [layoutManager valueForKey:@"config"];
+@@ -524,7 +519,7 @@ - (void)textTapped:(ENRMTapRecognizer *)recognizer
              if (eventEmitter) {
                eventEmitter->onTaskListItemPress({
                    .index = (int)index,
@@ -1000,23 +1061,30 @@ index 239e435..442fff5 100644
                });
              }
 diff --git a/node_modules/react-native-enriched-markdown/ios/attachments/ENRMImageAttachment.h b/node_modules/react-native-enriched-markdown/ios/attachments/ENRMImageAttachment.h
-index 140bb92..53b8187 100644
+index 140bb92..e21d6b0 100644
 --- a/node_modules/react-native-enriched-markdown/ios/attachments/ENRMImageAttachment.h
 +++ b/node_modules/react-native-enriched-markdown/ios/attachments/ENRMImageAttachment.h
-@@ -15,7 +15,7 @@ NS_ASSUME_NONNULL_BEGIN
+@@ -15,9 +15,7 @@ NS_ASSUME_NONNULL_BEGIN
  @property (nonatomic, readonly) NSString *imageURL;
  @property (nonatomic, readonly) BOOL isInline;
  
 -+ (instancetype)attachmentForURL:(NSString *)imageURL config:(StyleConfig *)config isInline:(BOOL)isInline;
+-
+-+ (void)clearAttachmentRegistry;
 ++ (instancetype)attachmentForURL:(NSString *)imageURL source:(NSDictionary *_Nullable)source config:(StyleConfig *)config isInline:(BOOL)isInline;
  
- + (void)clearAttachmentRegistry;
- 
+ + (NSCache<NSString *, RCTUIImage *> *)originalImageCache;
+ + (NSCache<NSString *, RCTUIImage *> *)processedImageCache;
 diff --git a/node_modules/react-native-enriched-markdown/ios/attachments/ENRMImageAttachment.m b/node_modules/react-native-enriched-markdown/ios/attachments/ENRMImageAttachment.m
-index 68aecf1..7168341 100644
+index 68aecf1..9e7119b 100644
 --- a/node_modules/react-native-enriched-markdown/ios/attachments/ENRMImageAttachment.m
 +++ b/node_modules/react-native-enriched-markdown/ios/attachments/ENRMImageAttachment.m
-@@ -22,6 +22,8 @@ static inline NSUInteger ENRMImageByteCost(RCTUIImage *image)
+@@ -17,11 +17,12 @@ static inline NSUInteger ENRMImageByteCost(RCTUIImage *image)
+ 
+ static NSCache<NSString *, RCTUIImage *> *_originalImageCache;
+ static NSCache<NSString *, RCTUIImage *> *_processedImageCache;
+-static NSMapTable<NSString *, ENRMImageAttachment *> *_attachmentRegistry;
+ 
  @interface ENRMImageAttachment ()
  
  @property (nonatomic, copy) NSString *imageURL;
@@ -1025,31 +1093,40 @@ index 68aecf1..7168341 100644
  @property (nonatomic, assign) BOOL isInline;
  @property (nonatomic, assign) CGFloat cachedHeight;
  @property (nonatomic, assign) CGFloat cachedBorderRadius;
-@@ -64,14 +66,17 @@ @implementation ENRMImageAttachment
-   return _attachmentRegistry;
+@@ -57,35 +58,22 @@ @implementation ENRMImageAttachment
+   return _processedImageCache;
  }
  
--+ (instancetype)attachmentForURL:(NSString *)imageURL config:(StyleConfig *)config isInline:(BOOL)isInline
+-+ (NSMapTable<NSString *, ENRMImageAttachment *> *)attachmentRegistry
 ++ (instancetype)attachmentForURL:(NSString *)imageURL source:(NSDictionary *)source config:(StyleConfig *)config isInline:(BOOL)isInline
  {
--  NSString *key = [NSString stringWithFormat:@"%@_%d", imageURL, isInline];
+-  static dispatch_once_t onceToken;
+-  dispatch_once(&onceToken, ^{ _attachmentRegistry = [NSMapTable strongToWeakObjectsMapTable]; });
+-  return _attachmentRegistry;
 +  NSDictionary *requestSource = source ?: @{@"uri": imageURL, @"headers": @{}};
 +  NSString *resourceKey = [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:requestSource
 +      options:NSJSONWritingSortedKeys error:nil] encoding:NSUTF8StringEncoding];
-+  NSString *key = [NSString stringWithFormat:@"%@_%@_%d", imageURL, resourceKey, isInline];
-   ENRMImageAttachment *existing = [[self attachmentRegistry] objectForKey:key];
-   if (existing && existing.loadedImage) {
-     return existing;
-   }
--  ENRMImageAttachment *attachment = [[self alloc] initWithImageURL:imageURL config:config isInline:isInline];
-+  ENRMImageAttachment *attachment = [[self alloc] initWithImageURL:imageURL source:requestSource resourceKey:resourceKey config:config isInline:isInline];
-   [[self attachmentRegistry] setObject:attachment forKey:key];
-   return attachment;
- }
-@@ -81,11 +86,13 @@ + (void)clearAttachmentRegistry
-   [[self attachmentRegistry] removeAllObjects];
++  // Each occurrence has its own layout and redraw target. Only share the cached bitmaps.
++  return [[self alloc] initWithImageURL:imageURL source:requestSource resourceKey:resourceKey config:config isInline:isInline];
  }
  
+-+ (instancetype)attachmentForURL:(NSString *)imageURL config:(StyleConfig *)config isInline:(BOOL)isInline
+-{
+-  NSString *key = [NSString stringWithFormat:@"%@_%d", imageURL, isInline];
+-  ENRMImageAttachment *existing = [[self attachmentRegistry] objectForKey:key];
+-  if (existing && existing.loadedImage) {
+-    return existing;
+-  }
+-  ENRMImageAttachment *attachment = [[self alloc] initWithImageURL:imageURL config:config isInline:isInline];
+-  [[self attachmentRegistry] setObject:attachment forKey:key];
+-  return attachment;
+-}
+-
+-+ (void)clearAttachmentRegistry
+-{
+-  [[self attachmentRegistry] removeAllObjects];
+-}
+-
 -- (instancetype)initWithImageURL:(NSString *)imageURL config:(StyleConfig *)config isInline:(BOOL)isInline
 +- (instancetype)initWithImageURL:(NSString *)imageURL source:(NSDictionary *)source resourceKey:(NSString *)resourceKey config:(StyleConfig *)config isInline:(BOOL)isInline
  {
@@ -1061,7 +1138,35 @@ index 68aecf1..7168341 100644
      _isInline = isInline;
  
      _cachedHeight = isInline ? [config inlineImageSize] : [config imageHeight];
-@@ -162,7 +169,7 @@ - (void)processAndApplyImage:(RCTUIImage *)image withTargetWidth:(CGFloat)target
+@@ -133,8 +121,8 @@ - (RCTUIImage *)imageForBounds:(CGRect)imageBounds
+ {
+   self.textContainer = textContainer;
+ 
+-  if (self.originalImage && imageBounds.size.width > 0) {
+-    self.bounds = imageBounds;
++  self.bounds = imageBounds;
++  if (self.originalImage) {
+     [self processAndApplyImage:self.originalImage withTargetWidth:imageBounds.size.width];
+   }
+ 
+@@ -147,14 +135,9 @@ - (void)handleLoadedImage:(RCTUIImage *)image
+     return;
+ 
+   self.originalImage = image;
+-  CGFloat targetWidth = self.isInline ? self.cachedHeight : self.bounds.size.width;
+-
+-  // Defer processing if we don't have valid bounds yet (common for non-inline block images)
+-  if (!self.isInline && targetWidth <= 0) {
+-    return;
++  if (self.isInline || self.textContainer) {
++    [self processAndApplyImage:image withTargetWidth:self.isInline ? self.cachedHeight : self.bounds.size.width];
+   }
+-
+-  [self processAndApplyImage:image withTargetWidth:targetWidth];
+ }
+ 
+ - (void)processAndApplyImage:(RCTUIImage *)image withTargetWidth:(CGFloat)targetWidth
+@@ -162,11 +145,12 @@ - (void)processAndApplyImage:(RCTUIImage *)image withTargetWidth:(CGFloat)target
    if (targetWidth <= 0)
      return;
  
@@ -1070,7 +1175,47 @@ index 68aecf1..7168341 100644
  
    if ([processedKey isEqualToString:self.lastProcessedKey])
      return;
-@@ -250,7 +257,7 @@ - (void)startDownloadingImage
+   self.lastProcessedKey = processedKey;
++  self.loadedImage = nil;
+ 
+   RCTUIImage *cachedProcessed = [[ENRMImageAttachment processedImageCache] objectForKey:processedKey];
+ 
+@@ -196,12 +180,12 @@ - (void)processAndApplyImage:(RCTUIImage *)image withTargetWidth:(CGFloat)target
+     }
+ 
+     dispatch_async(dispatch_get_main_queue(), ^{
++      if (![strongSelf.lastProcessedKey isEqualToString:processedKey])
++        return;
+       strongSelf.loadedImage = processedImage;
+       if (strongSelf.isInline) {
+         strongSelf.image = processedImage;
+         strongSelf.bounds = CGRectMake(0, 0, strongSelf.cachedHeight, strongSelf.cachedHeight);
+-      } else {
+-        strongSelf.image = image; // Keep original for layout references
+       }
+       [strongSelf refreshDisplay];
+     });
+@@ -218,16 +202,9 @@ - (RCTUIImage *)createScaledImage:(RCTUIImage *)image
+   if (sourceWidth <= 0 || sourceHeight <= 0)
+     return nil;
+ 
+-  CGFloat drawingWidth, drawingHeight;
+-
+-  if (!self.isInline) {
+-    CGFloat aspectRatioScale = targetWidth / sourceWidth;
+-    drawingWidth = targetWidth;
+-    drawingHeight = sourceHeight * aspectRatioScale;
+-  } else {
+-    drawingWidth = targetWidth;
+-    drawingHeight = targetHeight;
+-  }
++  CGFloat scale = MIN(targetWidth / sourceWidth, targetHeight / sourceHeight);
++  CGFloat drawingWidth = sourceWidth * scale;
++  CGFloat drawingHeight = sourceHeight * scale;
+ 
+   CGRect drawingRect =
+       CGRectMake((targetWidth - drawingWidth) / 2.0, (targetHeight - drawingHeight) / 2.0, drawingWidth, drawingHeight);
+@@ -250,7 +227,7 @@ - (void)startDownloadingImage
      return;
  
    __weak typeof(self) weakSelf = self;
@@ -1535,7 +1680,7 @@ index f7b6c18..831b72a 100644
  NSString *_Nullable linkURLAtRange(ENRMPlatformTextView *textView, NSRange characterRange);
  
 diff --git a/node_modules/react-native-enriched-markdown/ios/utils/LinkTapUtils.m b/node_modules/react-native-enriched-markdown/ios/utils/LinkTapUtils.m
-index 26ea2d4..a0d2228 100644
+index 26ea2d4..e26a3b4 100644
 --- a/node_modules/react-native-enriched-markdown/ios/utils/LinkTapUtils.m
 +++ b/node_modules/react-native-enriched-markdown/ios/utils/LinkTapUtils.m
 @@ -1,6 +1,7 @@
@@ -1546,29 +1691,30 @@ index 26ea2d4..a0d2228 100644
  
  NSString *_Nullable linkURLAtTapLocation(ENRMPlatformTextView *textView, ENRMTapRecognizer *recognizer)
  {
-@@ -21,6 +22,21 @@
+@@ -21,6 +22,22 @@
    return [attrText attribute:@"linkURL" atIndex:characterRange.location effectiveRange:NULL];
  }
  
 +NSString *_Nullable imageURLAtPoint(ENRMPlatformTextView *textView, CGPoint point)
 +{
-+  NSUInteger index = ENRMCharacterIndexAtPoint(textView, point);
-+  if (index == NSNotFound)
++  CGPoint adjusted = CGPointMake(point.x - textView.textContainerInset.left, point.y - textView.textContainerInset.top);
++  NSLayoutManager *layoutManager = textView.layoutManager;
++  NSUInteger glyph = [layoutManager glyphIndexForPoint:adjusted inTextContainer:textView.textContainer];
++  if (glyph >= layoutManager.numberOfGlyphs)
 +    return nil;
++  NSUInteger index = [layoutManager characterIndexForGlyphAtIndex:glyph];
 +  ENRMImageAttachment *attachment = [ENRMGetAttributedText(textView) attribute:NSAttachmentAttributeName
 +                                                                   atIndex:index effectiveRange:NULL];
 +  if (![attachment isKindOfClass:[ENRMImageAttachment class]])
 +    return nil;
-+  NSRange glyphRange = [textView.layoutManager glyphRangeForCharacterRange:NSMakeRange(index, 1) actualCharacterRange:NULL];
-+  CGRect bounds = [textView.layoutManager boundingRectForGlyphRange:glyphRange inTextContainer:textView.textContainer];
-+  CGPoint adjusted = CGPointMake(point.x - textView.textContainerInset.left, point.y - textView.textContainerInset.top);
++  CGRect bounds = [layoutManager boundingRectForGlyphRange:NSMakeRange(glyph, 1) inTextContainer:textView.textContainer];
 +  return CGRectContainsPoint(bounds, adjusted) ? attachment.imageURL : nil;
 +}
 +
  BOOL isPointOnInteractiveElement(ENRMPlatformTextView *textView, CGPoint point)
  {
    NSUInteger charIndex = ENRMCharacterIndexAtPoint(textView, point);
-@@ -28,5 +44,6 @@ BOOL isPointOnInteractiveElement(ENRMPlatformTextView *textView, CGPoint point)
+@@ -28,5 +45,6 @@ BOOL isPointOnInteractiveElement(ENRMPlatformTextView *textView, CGPoint point)
      return NO;
  
    NSDictionary *attrs = [ENRMGetAttributedText(textView) attributesAtIndex:charIndex effectiveRange:NULL];
@@ -1712,6 +1858,59 @@ index 3da7fe6..a1360be 100644
  @end
  
  #endif
+diff --git a/node_modules/react-native-enriched-markdown/ios/views/TableContainerView.h b/node_modules/react-native-enriched-markdown/ios/views/TableContainerView.h
+index b444236..87363fa 100644
+--- a/node_modules/react-native-enriched-markdown/ios/views/TableContainerView.h
++++ b/node_modules/react-native-enriched-markdown/ios/views/TableContainerView.h
+@@ -21,7 +21,7 @@ typedef void (^TableLinkPressBlock)(NSString *url);
+ @property (nonatomic, assign) BOOL allowFontScaling;
+ @property (nonatomic, assign) CGFloat maxFontSizeMultiplier;
+ 
+-@property (nonatomic, copy, nullable) TableLinkPressBlock onLinkPress;
++@property (nonatomic, copy, nullable) void (^onCellTap)(ENRMTapRecognizer *recognizer);
+ @property (nonatomic, copy, nullable) TableLinkPressBlock onLinkLongPress;
+ 
+ @property (nonatomic, assign) BOOL enableLinkPreview;
+diff --git a/node_modules/react-native-enriched-markdown/ios/views/TableContainerView.m b/node_modules/react-native-enriched-markdown/ios/views/TableContainerView.m
+index d538e5e..9ec82c5 100644
+--- a/node_modules/react-native-enriched-markdown/ios/views/TableContainerView.m
++++ b/node_modules/react-native-enriched-markdown/ios/views/TableContainerView.m
+@@ -7,6 +7,7 @@
+ #import "ParagraphStyleUtils.h"
+ #import "PasteboardUtils.h"
+ #import "RenderContext.h"
++#import "RuntimeKeys.h"
+ #import "StyleConfig.h"
+ #include <TargetConditionals.h>
+ #if TARGET_OS_OSX
+@@ -387,7 +388,13 @@ - (void)addTextToCell:(RCTUIView *)container data:(TableCellData *)data width:(C
+ 
+ - (UITextView *)createCellTextView
+ {
+-  UITextView *textView = [[UITextView alloc] init];
++  UITextView *textView;
++  if (@available(iOS 16.0, *)) {
++    textView = [UITextView textViewUsingTextLayoutManager:NO];
++  } else {
++    textView = [[UITextView alloc] init];
++  }
++  objc_setAssociatedObject(textView.textContainer, kTextViewKey, textView, OBJC_ASSOCIATION_ASSIGN);
+   textView.editable = NO;
+   textView.scrollEnabled = NO;
+   textView.selectable = NO;
+@@ -408,10 +415,8 @@ - (UITextView *)createCellTextView
+ #if !TARGET_OS_OSX
+ - (void)cellTextTapped:(UITapGestureRecognizer *)recognizer
+ {
+-  UITextView *textView = (UITextView *)recognizer.view;
+-  NSString *url = linkURLAtTapLocation(textView, recognizer);
+-  if (url && self.onLinkPress)
+-    self.onLinkPress(url);
++  if (self.onCellTap)
++    self.onCellTap(recognizer);
+ }
+ 
+ - (BOOL)textView:(UITextView *)textView
 diff --git a/node_modules/react-native-enriched-markdown/lib/module/EnrichedMarkdownNativeComponent.ts b/node_modules/react-native-enriched-markdown/lib/module/EnrichedMarkdownNativeComponent.ts
 index 06024b4..f9b4074 100644
 --- a/node_modules/react-native-enriched-markdown/lib/module/EnrichedMarkdownNativeComponent.ts
