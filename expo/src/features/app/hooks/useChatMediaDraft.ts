@@ -572,7 +572,9 @@ export function useChatMediaDraft(options: MediaConnection & {
   const identity = binding?.alive && binding.generation === generation && binding.connection.runnerUrl === options.runnerUrl
     && binding.connection.runnerToken === options.runnerToken && binding.backendId === options.backendId && binding.scopeId === options.scopeId
     ? { storeId: binding.server.storeId, subjectId: binding.server.subjectId } : undefined;
-  return { ...state, identity, conflict: Boolean(binding?.local.conflict), retryReady: Boolean(binding?.local.operationRetryAllowed),
+  const selectionLimit = binding && state.supported && !state.busy && !binding.local.operationId
+    ? Math.max(0, binding.server.maxImages - state.images.length) : 0;
+  return { ...state, identity, selectionLimit, conflict: Boolean(binding?.local.conflict), retryReady: Boolean(binding?.local.operationRetryAllowed),
     pending: Boolean(binding?.local.operationId && binding.local.admitted),
     paste, remove, prepare, commandAccepted, admitted, accepted, sendFinished, retry, resolveConflict, changeText };
 }

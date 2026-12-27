@@ -13,6 +13,7 @@ import type { BrowserControlRequest } from "../hooks/useBrowserControl";
 jest.mock("expo-image-picker", () => ({
   requestCameraPermissionsAsync: jest.fn(async () => ({ granted: true })),
   launchCameraAsync: jest.fn(async () => ({ canceled: false, assets: [{ uri: "file:///camera.jpg" }] })),
+  launchImageLibraryAsync: jest.fn(async () => ({ canceled: false, assets: [{ uri: "file:///a.jpg" }, { uri: "file:///b.jpg" }] })),
 }));
 jest.mock("../components/ChatMediaImages", () => ({ ChatMediaImages: () => null }));
 let mockChatInput: ReturnType<typeof import("../hooks/useChatUserInput").useChatUserInput> | undefined;
@@ -580,14 +581,14 @@ describe("ChatScreen voice input", () => {
     if (platformOSDescriptor) Object.defineProperty(Platform, "OS", platformOSDescriptor);
   });
 
-  it.each(["inline", "fullscreen"])("%s camera sends the normalized image into the existing media draft", async (editor) => {
+  it.each(["inline", "fullscreen"])("%s camera and multiple photos enter the existing media draft", async (editor) => {
     Object.defineProperty(Platform, "OS", { configurable: true, value: "ios" });
     const image = { uri: "file:///staging/camera", mimeType: "image/jpeg", width: 3024, height: 4032 };
     const previousModule = NativeModules.BittyComposerPaste;
     NativeModules.BittyComposerPaste = { stageImage: jest.fn(async () => image), addListener: jest.fn(), removeListeners: jest.fn() };
     const paste = jest.fn(async () => {});
     mockMediaDraft = { images: [], busy: false, managed: true, supported: true, conflict: false,
-      pending: false, unknown: false, retryReady: false, error: "", paste } as unknown as typeof mockMediaDraft;
+      pending: false, unknown: false, retryReady: false, error: "", selectionLimit: 8, paste } as unknown as typeof mockMediaDraft;
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
     if (editor === "fullscreen") {
       await fireEvent(screen.getByTestId("chat-composer-input"), "focus");
@@ -598,6 +599,18 @@ describe("ChatScreen voice input", () => {
     if (editor === "fullscreen") expect(screen.getByTestId("composer-fullscreen-input")).toBeTruthy();
     await act(async () => { fireEvent.press(cameras.at(-1)!); });
     expect(paste).toHaveBeenCalledWith(image);
+    mockMediaDraft!.images = [{ ...image, uploadId: "camera" }];
+    let finishUpload!: () => void;
+    paste.mockImplementationOnce(() => new Promise<void>((resolve) => { finishUpload = resolve; }));
+    const photos = screen.getAllByLabelText("写真を選択して添付");
+    expect(photos).toHaveLength(cameras.length);
+    await act(async () => { fireEvent.press(photos.at(-1)!); });
+    expect(paste).toHaveBeenCalledTimes(2);
+    if (editor === "fullscreen") await fireEvent.press(screen.getByLabelText("全画面入力を閉じる"));
+    expect(screen.getByTestId("chat-composer-action")).toBeDisabled();
+    await act(async () => { finishUpload(); });
+    expect(paste).toHaveBeenCalledTimes(3);
+    expect(screen.getByTestId("chat-composer-action")).toBeEnabled();
     expect(mockSendReplyTranscript).not.toHaveBeenCalled();
     expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
     await screen.unmount();

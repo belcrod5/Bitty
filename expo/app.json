@@ -86,7 +86,7 @@
         "NSLocalNetworkUsageDescription": "WebSocket接続のためにローカルネットワークを使用します。",
         "NSCameraUsageDescription": "チャットに添付する写真の撮影と、Cloudflare TunnelのPairing QRの読み取りにカメラを使用します。",
         "NSMicrophoneUsageDescription": "録音して文字起こしを行うためにマイクを使用します。",
-        "NSPhotoLibraryUsageDescription": "ワークスペースへ写真をアップロードするために写真ライブラリを使用します。",
+        "NSPhotoLibraryUsageDescription": "チャットに添付する写真やワークスペースにアップロードする写真を選ぶために写真ライブラリを使用します。",
         "NSCalendarsUsageDescription": "Codexとの会話で予定を読み取り、確認後に予定を作成・更新・削除するためにカレンダーへアクセスします。",
         "NSCalendarsFullAccessUsageDescription": "Codexとの会話で予定を読み取り、確認後に予定を作成・更新・削除するためにカレンダーへアクセスします。",
         "NSRemindersUsageDescription": "カレンダー機能の初期化時にリマインダーのアクセス状態を確認するために使用します。リマインダーの読み書きは行いません。",
