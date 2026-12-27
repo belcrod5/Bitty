@@ -85,14 +85,14 @@ describe("CodexStatusSummaryMenu", () => {
     }
   );
 
-  it("updates the closed footer to red when the live reset crosses below 24 hours", async () => {
+  it.each([false, true])("updates the closed footer to red when the live reset crosses below 24 hours (compact: %s)", async (compact) => {
     jest.useFakeTimers();
     jest.setSystemTime(Date.UTC(2026, 0, 1));
     mockHasAuthProfiles = false;
     mockStatusRateLimits = [{ windowDurationMins: 10080, usedPercent: 50, resetsAt: String(Date.now() + 86_400_000) }];
     const screen = await render(
       <VisualThemeProvider themeId="standard" onSelectTheme={() => undefined}>
-        <CodexStatusSummaryMenu />
+        <CodexStatusSummaryMenu compact={compact} />
       </VisualThemeProvider>
     );
     try {
@@ -194,12 +194,22 @@ describe("CodexStatusSummaryMenu", () => {
     expect(screen.getByText("1日")).not.toHaveStyle({ color: VISUAL_THEMES[themeId].tones.danger.foreground });
   });
 
+  it("keeps the missing 5h placeholder and appends reset days to the weekly row on the board", async () => {
+    mockStatusText = "Weekly limit: 50% left";
+    mockStatusRateLimits = [{ windowDurationMins: 10080, usedPercent: 50, resetsAt: String(Date.now() + mockWeeklyResetRemainingMs) }];
+    const screen = await render(<CodexStatusSummaryMenu compact />);
+
+    expect(screen.getByText("--%")).toBeTruthy();
+    expect(screen.getByText("50% 2日").props.numberOfLines).toBe(1);
+  });
+
   it("shows compact limits on the board and keeps account switching available", async () => {
     mockSwitchAuthProfile.mockResolvedValue(true);
     const screen = await render(<CodexStatusSummaryMenu compact />);
 
     expect(screen.getByText("75%")).toBeTruthy();
     expect(screen.getByText("50%")).toBeTruthy();
+    expect(screen.queryByText(/日/)).toBeNull();
     expect(screen.queryByText(/75% \| 50%/)).toBeNull();
     await fireEvent.press(screen.getByLabelText("利用状況を更新して表示"));
     await fireEvent.press(screen.getByLabelText("認証アカウントを切り替える"));

@@ -46,12 +46,11 @@ export function CodexStatusSummaryMenu({
   const [nowMs, setNowMs] = useState(Date.now);
 
   useEffect(() => {
-    if (compact) return;
     const timer = setInterval(() => {
       setNowMs(Date.now());
     }, 30 * 1000);
     return () => clearInterval(timer);
-  }, [compact]);
+  }, []);
   useEffect(() => {
     if (!dismissed) return;
     setAuthSelectOpen(false);
@@ -129,11 +128,16 @@ export function CodexStatusSummaryMenu({
   );
   const weeklySummary = (
     <Text
-      style={[styles.chatStatusSummaryText, compact && { lineHeight: 16 }, { color: theme.tones[weeklyLimit.tone].foreground }]}
-      numberOfLines={1}
+      style={{ color: theme.tones[weeklyLimit.tone].foreground }}
       accessibilityLabel={`週間の残り ${weeklyPct}%`}
     >{weeklyPct}%</Text>
   );
+  const weeklyResetSummary = weeklyReset ? (
+    <>
+      {compact ? " " : " | "}
+      <Text style={{ color: theme.tones[weeklyReset.tone].foreground }}>{weeklyReset.text}</Text>
+    </>
+  ) : null;
   const usageLimitSummary = usageLimitReached && fiveHourLimit.remainingPercent !== 0 && weeklyLimit.remainingPercent !== 0 ? (
     <Text style={[styles.chatStatusSummaryText, { color: theme.tones.danger.foreground }]} accessibilityLabel="Codex 利用上限">利用上限</Text>
   ) : null;
@@ -151,14 +155,14 @@ export function CodexStatusSummaryMenu({
           {compact ? (
             usageLimitSummary || <>
               {fiveHourSummary}
-              {weeklySummary}
+              <Text style={[styles.chatStatusSummaryText, { lineHeight: 16 }]} numberOfLines={1}>
+                {weeklySummary}{weeklyResetSummary}
+              </Text>
             </>
           ) : (
             <Text style={styles.chatStatusSummaryText} numberOfLines={1}>
               {usageLimitSummary || <>5h {fiveHourSummary} | 週 {weeklySummary}</>}
-              {weeklyReset ? (
-                <> | <Text style={weeklyReset.tone === "danger" && { color: theme.tones.danger.foreground }}>{weeklyReset.text}</Text></>
-              ) : null}
+              {weeklyResetSummary}
               {statusLoading ? " 更新中..." : ""}
             </Text>
           )}
