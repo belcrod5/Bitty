@@ -12,10 +12,11 @@ export function useComposerImageInput({ scope, paste, onError, selectionLimit }:
   onError: (message: string) => void;
   selectionLimit: number;
 }) {
-  const [busy, setBusy] = useState(false);
-  const disabled = busy || selectionLimit <= 0;
-  const pending = useRef(false);
   const requestScope = useMemo(() => ({}), [scope]);
+  const [busyScope, setBusyScope] = useState<object | null>(null);
+  const pending = useRef<object | null>(null);
+  const busy = busyScope === requestScope;
+  const disabled = busy || selectionLimit <= 0;
   const currentScope = useRef<object | null>(requestScope);
   currentScope.current = requestScope;
   useEffect(() => {
@@ -38,9 +39,9 @@ export function useComposerImageInput({ scope, paste, onError, selectionLimit }:
   };
 
   const pick = async (source: "camera" | "photos") => {
-    if (pending.current || disabled) return;
-    pending.current = true;
-    setBusy(true);
+    if (!current() || pending.current === requestScope || disabled) return;
+    pending.current = requestScope;
+    setBusyScope(requestScope);
     const native = NativeModules.BittyComposerPaste;
     const mac = Platform.OS === "macos";
     let uris: string[] = [];
@@ -88,8 +89,10 @@ export function useComposerImageInput({ scope, paste, onError, selectionLimit }:
           }
         }
       }
-      pending.current = false;
-      if (currentScope.current) setBusy(false);
+      if (current()) {
+        pending.current = null;
+        setBusyScope(null);
+      }
     }
   };
 

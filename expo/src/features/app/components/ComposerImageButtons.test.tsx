@@ -165,3 +165,26 @@ test("macOS file selection keeps original files and continues after a bad image"
   expect(props.onError).toHaveBeenCalledWith("invalid image");
   expect(FileSystem.deleteAsync).not.toHaveBeenCalled();
 });
+
+test("an old upload neither blocks another chat nor clears its active selection", async () => {
+  const label = "写真を選択して添付";
+  let finishA!: () => void;
+  let finishB!: () => void;
+  const paste = jest.fn()
+    .mockImplementationOnce(() => new Promise<void>((resolve) => { finishA = resolve; }))
+    .mockImplementationOnce(() => new Promise<void>((resolve) => { finishB = resolve; }));
+  library.mockResolvedValueOnce(asset).mockResolvedValueOnce(asset);
+  const props = { ...input, paste, onError: jest.fn() };
+  const view = await render(<TestComposer input={props} />);
+  await press(view, label);
+  expect(view.getByLabelText(label)).toBeDisabled();
+
+  await view.rerender(<TestComposer input={{ ...props, scope: "chat-b" }} />);
+  expect(view.getByLabelText(label)).toBeEnabled();
+  await press(view, label);
+  expect(paste).toHaveBeenCalledTimes(2);
+  await act(async () => { finishA(); });
+  expect(view.getByLabelText(label)).toBeDisabled();
+  await act(async () => { finishB(); });
+  expect(view.getByLabelText(label)).toBeEnabled();
+});
