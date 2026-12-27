@@ -5,6 +5,7 @@ import { codexMediaItemId, codexMediaItems } from "./codex-media.mjs";
 
 export const APP_CONTROL_UNAVAILABLE_INSTRUCTION = "No app control context is available for this turn. Never reuse references from earlier turns.";
 
+const SESSION_IDLE_MS = 60 * 60_000;
 const MCP_ELICITATION = "mcpServer/elicitation/request";
 const CODEX_EFFORT_OPTIONS = ["low", "medium", "high", "xhigh", "max", "ultra"];
 const VALID_EFFORTS = new Set(CODEX_EFFORT_OPTIONS);
@@ -148,6 +149,20 @@ export function extractCodexAgentMessageText(itemRaw) {
   return chunks.join("").trim();
 }
 
+// A new subscriber can arrive while App Server is unloading the old thread.
+// Only this explicit refusal is retryable. Never replay turn/start.
+async function resumeCodexThread(client, params) {
+  const closing = `thread ${params.threadId} is closing; retry thread/resume after the thread is closed`;
+  for (let delay = 100; ; delay *= 2) {
+    try {
+      return await client.request("thread/resume", params, 30000);
+    } catch (error) {
+      if (error?.message !== closing || delay > 1600) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+
 export async function startCodexTurn({
   client,
   clientName,
@@ -184,13 +199,13 @@ export async function startCodexTurn({
   if (initialize) await initializeCodexClient(client, clientName);
 
   if (activeThreadId) {
-    const resumed = await client.request("thread/resume", {
+    const resumed = await resumeCodexThread(client, {
       threadId: activeThreadId,
       cwd: directory || undefined,
       excludeTurns: true,
       config: threadConfig,
       ...(normalizedDeveloperInstructions ? { developerInstructions: normalizedDeveloperInstructions } : {}),
-    }, 30000);
+    });
     if (resumed?.thread?.id !== activeThreadId) throw new Error("Codex resumed thread identity did not match the request");
   } else {
     const started = await client.request("thread/start", {
@@ -298,7 +313,7 @@ function codexThreadLiveStatus(params) {
     params?.thread?.status, params?.thread?.state,
   ).toLowerCase().replace(/[-\s]/g, "");
   if (["idle", "ready", "completed", "complete", "done", "succeeded", "success"].includes(raw)) return "idle";
-  if (["active", "running", "busy", "processing", "working", "compacting", "inprogress", "in_progress", "starting", "queued"].includes(raw)) return "active";
+  if (ACTIVE_TURN_STATUSES.has(raw) || ["busy", "processing", "working", "compacting", "starting", "queued", "waitingonapproval", "waitingonuserinput"].includes(raw)) return "active";
   return "";
 }
 
@@ -335,31 +350,115 @@ export function createCodexBackend({
   // 「native activeなthread」を追跡する。runner自身が起動したturn以外(spawnされた
   // subagent thread等)のactive/idleはここでしか観測できず、session一覧の
   // isActive(サブエージェント実行中数の表示源)に使う。
-  const observeChildren = createCodexSessionChildrenObserver({
-    resolveSession: resolveNativeActiveSession, onChanged: onSessionChildrenChanged,
-  });
   const nativeActiveThreads = new Map();
+  const children = new Map();
+  const pendingLookups = new Map();
+  const observeChildren = createCodexSessionChildrenObserver({
+    children, pending: pendingLookups,
+    resolveSession(threadId) {
+      const active = nativeActiveThreads.get(threadId);
+      // An idle or turn/completed event can arrive before thread/read returns.
+      return active?.lookup || active?.identity || pendingLookups.get(threadId) || resolveNativeActiveSession(threadId);
+    },
+    onChanged(parent) {
+      // A short child run may already be idle by the time its parent is known.
+      for (const id of includeAncestors(new Set([parent.nativeSessionId]))) {
+        const entry = sessionClients.get(id);
+        if (entry) cancelIdleRelease(entry);
+      }
+      refreshIdleTimers();
+      onSessionChildrenChanged?.(parent);
+    },
+  });
   // Codex unloads idle threads after their last subscriber disconnects, taking
-  // stateful MCP servers with them. Keep the subscription for the managed session.
+  // stateful MCP servers with them. Keep the subscription between nearby operations.
   const sessionClients = new Map();
   let closed = false;
-  const observeNativeThreadStatus = (method, params) => {
-    if (method !== "thread/status/changed") return;
+  let browserThreadId = "";
+
+  function cancelIdleRelease(entry) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = null;
+  }
+
+  function includeAncestors(ids) {
+    // Set iteration visits newly added parents once, including nested ancestors.
+    for (const id of ids) {
+      const parent = children.get(id)?.parentId || nativeActiveThreads.get(id)?.identity?.parentSessionRef?.nativeSessionId;
+      if (parent) ids.add(parent);
+    }
+    return ids;
+  }
+
+  function refreshIdleTimers() {
+    // Child activity can outlive the managed turn, even through an idle intermediary.
+    const active = new Set(nativeActiveThreads.keys());
+    for (const [id, child] of children) {
+      if (!child.status || child.status === "pendingInit" || codexThreadLiveStatus(child) === "active") active.add(id);
+    }
+    if (browserThreadId) active.add(browserThreadId);
+    includeAncestors(active);
+    // A failed parent lookup leaves every retained subscription a possible owner.
+    const unknownParent = [...nativeActiveThreads].some(([id, { identity }]) =>
+      identity?.unknownParent && !identity.parentSessionRef && !children.has(id));
+    for (const entry of sessionClients.values()) {
+      if (closed || entry.busy || unknownParent || active.has(entry.key)) {
+        cancelIdleRelease(entry);
+        continue;
+      }
+      if (entry.idleTimer) continue;
+      const timer = setTimeout(async () => {
+        // A child may have become active just as this deadline elapsed.
+        while (pendingLookups.size && entry.idleTimer === timer) await Promise.allSettled(pendingLookups.values());
+        if (entry.idleTimer !== timer || sessionClients.get(entry.key) !== entry || entry.busy) return;
+        entry.client.close(1000, "session idle");
+        forgetSessionClient(entry);
+      }, SESSION_IDLE_MS);
+      timer.unref?.();
+      entry.idleTimer = timer;
+    }
+  }
+
+  async function resolveActiveThread(threadId, client) {
+    let identity;
+    try { identity = await resolveNativeActiveSession(threadId); } catch {}
+    if (sessionClients.has(threadId) || children.has(threadId) || identity?.parentSessionRef ||
+      identity?.isSubagent === false || !sessionClients.size) return identity;
+    // A freshly spawned child may be absent from the session index. thread/read
+    // recovers its parent without subscribing or resuming the thread.
+    try {
+      const { thread } = await client.request("thread/read", { threadId, includeTurns: false }, 5000);
+      if (thread?.id === threadId) {
+        if (!thread.parentThreadId) return identity;
+        return { ...identity, parentSessionRef: { backendId: "codex", nativeSessionId: thread.parentThreadId } };
+      }
+    } catch {}
+    return { ...identity, unknownParent: true };
+  }
+
+  const observeNativeThreadStatus = (method, params, client) => {
+    const ended = method === "thread/closed" || method === "thread/archived";
+    if (!ended && method !== "thread/status/changed") return;
     const threadId = getCodexTurnEventIdentity(params).threadId;
     if (!threadId) return;
-    const status = codexThreadLiveStatus(params);
+    const status = ended ? "idle" : codexThreadLiveStatus(params);
     if (status === "active") {
       if (nativeActiveThreads.has(threadId)) return;
-      const pending = Promise.resolve().then(() => resolveNativeActiveSession(threadId));
-      nativeActiveThreads.set(threadId, pending);
-      void pending.then((identity) => {
-        if (nativeActiveThreads.get(threadId) !== pending) return;
-        nativeActiveThreads.set(threadId, identity);
+      // Lists may supply a display identity while native ancestry is still resolving.
+      const activity = { lookup: resolveActiveThread(threadId, client) };
+      nativeActiveThreads.set(threadId, activity);
+      refreshIdleTimers();
+      void activity.lookup.then((identity) => {
+        if (nativeActiveThreads.get(threadId) !== activity) return;
+        activity.lookup = null;
+        if (identity) activity.identity = { ...activity.identity, ...identity };
+        if (identity?.unknownParent) refreshIdleTimers();
         onActiveSessionsChanged?.();
-      }).catch(() => {
-        if (nativeActiveThreads.get(threadId) === pending) nativeActiveThreads.set(threadId, null);
-      });
-    } else if (status === "idle" && nativeActiveThreads.delete(threadId)) onActiveSessionsChanged?.();
+      }).catch(() => {});
+    } else if (status === "idle" && nativeActiveThreads.delete(threadId)) {
+      refreshIdleTimers();
+      onActiveSessionsChanged?.();
+    }
   };
   function acquireSessionClient(threadId = "", cwd = "") {
     if (closed) throw new Error("Codex backend is closed");
@@ -374,9 +473,10 @@ export function createCodexBackend({
         forgetSessionClient(entry);
       } });
       entry.removeStatusListener = entry.client.addNotificationListener((method, params) => {
-        observeNativeThreadStatus(method, params);
+        observeNativeThreadStatus(method, params, entry.client);
         void observeChildren(method, params).catch(() => {});
-        if (["thread/closed", "thread/archived"].includes(method) &&
+        // Before the first resume succeeds, thread/closed belongs to the old subscription.
+        if ((method === "thread/archived" || (method === "thread/closed" && entry.initialized)) &&
           getCodexTurnEventIdentity(params).threadId === entry.key) {
           entry.client.close();
           forgetSessionClient(entry);
@@ -387,6 +487,7 @@ export function createCodexBackend({
     if (cwd) entry.cwd = cwd;
     try {
       entry.operation = entry.client.acquireOperation?.();
+      cancelIdleRelease(entry);
       entry.busy = true;
       return entry;
     } catch (error) {
@@ -400,11 +501,16 @@ export function createCodexBackend({
 
   function forgetSessionClient(entry) {
     if (sessionClients.get(entry.key) !== entry) return;
+    cancelIdleRelease(entry);
     sessionClients.delete(entry.key);
     entry.removeStatusListener?.();
-    if (sessionClients.size === 0 && nativeActiveThreads.size > 0) {
-      nativeActiveThreads.clear();
-      onActiveSessionsChanged?.();
+    if (sessionClients.size === 0) {
+      pendingLookups.clear();
+      children.clear();
+      if (nativeActiveThreads.size > 0) {
+        nativeActiveThreads.clear();
+        onActiveSessionsChanged?.();
+      }
     }
   }
 
@@ -415,17 +521,21 @@ export function createCodexBackend({
     if (discard || entry.releaseWhenIdle || typeof entry.key !== "string") {
       entry.client.close();
       forgetSessionClient(entry);
-    }
+    } else refreshIdleTimers();
   }
 
   const withNativeThreadActivity = (sessions) => (Array.isArray(sessions) ? sessions : []).map((session) => {
     const threadId = String(session?.sessionRef?.nativeSessionId || "");
-    if (!nativeActiveThreads.has(threadId)) return session;
-    const identity = nativeActiveThreads.get(threadId);
-    if ((!identity || typeof identity.then === "function") && session.canonicalCwd) {
-      nativeActiveThreads.set(threadId, { sessionRef: session.sessionRef,
-        canonicalCwd: session.canonicalCwd,
-        isSubagent: session.isSubagent === true || Boolean(session.parentSessionRef) });
+    const activity = nativeActiveThreads.get(threadId);
+    if (!activity) return session;
+    const identity = activity.identity;
+    if ((!identity?.canonicalCwd && session.canonicalCwd) || (!identity?.parentSessionRef && session.parentSessionRef)) {
+      const parentSessionRef = identity?.parentSessionRef || session.parentSessionRef;
+      activity.identity = { ...identity, sessionRef: session.sessionRef,
+        canonicalCwd: identity?.canonicalCwd || session.canonicalCwd,
+        isSubagent: identity?.isSubagent || session.isSubagent === true || Boolean(parentSessionRef),
+        ...(parentSessionRef ? { parentSessionRef } : {}) };
+      if (parentSessionRef) refreshIdleTimers();
       onActiveSessionsChanged?.();
     }
     return { ...session, isActive: true };
@@ -834,13 +944,10 @@ export function createCodexBackend({
     });
     let compactStarted = false;
     try {
-      if (!entry.initialized) {
-        await initializeCodexClient(client, `${clientName}-compact`);
-        entry.initialized = true;
-      }
-      await client.request("thread/read", { threadId, includeTurns: false }, 30000)
-        .catch(() => client.request("thread/resume", { threadId }, 30000));
-      await client.request("thread/resume", { threadId }, 30000);
+      if (!entry.initialized) await initializeCodexClient(client, `${clientName}-compact`);
+      await client.request("thread/read", { threadId, includeTurns: false }, 30000).catch(() => {});
+      await resumeCodexThread(client, { threadId });
+      entry.initialized = true;
       try {
         compactStarted = true;
         await client.request(method, { threadId }, 30000);
@@ -875,7 +982,7 @@ export function createCodexBackend({
 
   return {
     backendId: "codex",
-    listActiveSessions: () => [...nativeActiveThreads.values()].filter((value) => value?.sessionRef),
+    listActiveSessions: () => [...nativeActiveThreads.values()].map(({ identity }) => identity).filter((value) => value?.sessionRef),
     defaultDiscoveredSessionMode: "raw",
     getStatus: getStatus || (async () => {
       let catalog;
@@ -1011,6 +1118,10 @@ export function createCodexBackend({
       } finally {
         client.close();
       }
+    },
+    setBrowserControlSession(sessionRef) {
+      browserThreadId = sessionRef?.backendId === "codex" ? sessionRef.nativeSessionId : "";
+      refreshIdleTimers();
     },
     releaseSession({ sessionRef }) {
       const entry = sessionClients.get(sessionRef?.nativeSessionId);

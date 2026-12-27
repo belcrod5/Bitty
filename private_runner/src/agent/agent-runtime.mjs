@@ -346,6 +346,7 @@ export function createPrivateRunnerAgentRuntime({
   });
   return {
     service,
+    setBrowserControlSession: codexBackend.setBrowserControlSession,
     ownerSubjectId: subjectId,
     media: codexMedia,
     workspaceAdmission,

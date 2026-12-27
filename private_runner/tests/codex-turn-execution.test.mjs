@@ -98,7 +98,7 @@ function startCodexActionRun({
   client.waitForTurnCompletion = () => ({ promise: completion, expect() {},
     pauseTimeout() { client.calls.push({ kind: "completion-timeout-paused" }); },
     resumeTimeout() { client.calls.push({ kind: "completion-timeout-resumed" }); } });
-  client.close = () => {};
+  client.close = () => { client.closed = true; };
   const backend = createCodexBackend({
     createClient: () => client,
     resolveSessionCwd: async () => "/work/project",
@@ -281,6 +281,7 @@ for (const isBlocking of [true, false]) {
     const run = startCodexActionRun({ method: "item/tool/requestUserInput", decision: "result", requestParams: { ...questionParams, isBlocking } });
     await run.requested;
     t.mock.timers.tick(7 * 24 * 60 * 60 * 1000);
+    assert.equal(run.client.closed, undefined);
     assert.equal(run.client.calls.filter((call) => call.kind === "completion-timeout-paused").length, 1);
     assert.equal(run.events.some((event) => event.type === "action.resolved"), false);
     await run.respond({ result: { answers: { q1: { answers: ["A free-form reply"] } } } });
@@ -1273,6 +1274,38 @@ test("per-invocation control instruction replaces prior reference on Codex fresh
   }
 });
 
+test("resume retries only a native unload conflict and never replays turn/start", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const client = fakeClient();
+  const request = client.request.bind(client);
+  const closing = new Error("thread existing is closing; retry thread/resume after the thread is closed");
+  let attempts = 0;
+  client.request = async (method, params) => {
+    if (method === "thread/resume" && ++attempts === 1) throw closing;
+    return request(method, params);
+  };
+  const backend = createCodexBackend({ createClient: () => client, resolveSessionCwd: async () => "/work" });
+  const turn = backend.startTurn({ runId: "resume", sessionRef: { nativeSessionId: "existing" },
+    input: { blocks: [{ type: "text", text: "continue" }] }, emit() {} });
+  await new Promise((resolve) => setImmediate(resolve));
+  for (const listener of client.listeners) listener("thread/closed", { threadId: "existing" });
+  t.mock.timers.tick(100);
+  assert.equal((await turn).outcome, "completed");
+  assert.equal(attempts, 2);
+  assert.equal(client.calls.filter((call) => call.method === "turn/start").length, 1);
+  assert.equal(client.listeners.size, 1);
+  await backend.close();
+
+  const stuck = fakeClient();
+  stuck.request = async (method) => { if (method === "thread/resume") throw closing; };
+  const failed = assert.rejects(startCodexTurn({ client: stuck, threadId: "existing", inputText: "test" }), closing);
+  for (const delay of [100, 200, 400, 800, 1600]) {
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(delay);
+  }
+  await failed;
+});
+
 test("resume failure prevents turn start instead of silently using previous thread configuration", async () => {
   const client = fakeClient();
   const original = client.request.bind(client);
@@ -1376,7 +1409,9 @@ for (const threadId of ["", "existing-fast-thread"]) {
   }
 }
 
-test("managed Codex connections survive turns and compaction with only session listeners retained", async () => {
+const IDLE_MS = 60 * 60_000;
+
+function managedSessions(options = {}) {
   const clients = [];
   const backend = createCodexBackend({
     resolveSessionCwd: async () => "/work/project",
@@ -1394,12 +1429,21 @@ test("managed Codex connections survive turns and compaction with only session l
       clients.push(client);
       return client;
     },
+    ...options,
   });
   const start = (runId, threadId, trustedInstructions = "") => backend.startTurn({
     runId, sessionRef: threadId ? { backendId: "codex", nativeSessionId: threadId } : undefined,
     cwd: "/work/project", input: { blocks: [{ type: "text", text: "continue" }] },
     trustedInstructions, resolveSession: async () => {}, emit() {},
   });
+  const notify = (method, params) => {
+    for (const client of clients) for (const listener of client.listeners) listener(method, params);
+  };
+  return { backend, clients, start, notify };
+}
+
+test("managed Codex connections survive turns and compaction with only session listeners retained", async () => {
+  const { backend, clients, start } = managedSessions();
   await start("fresh", "", "first reference");
   await start("second", "thread-new", "second reference");
   await backend.compactSession({ sessionRef: { nativeSessionId: "thread-new" } });
@@ -1422,6 +1466,194 @@ test("managed Codex connections survive turns and compaction with only session l
   await backend.close();
   assert.equal(clients[1].closeCount, 1);
   await assert.rejects(start("closed", "thread-other"), /backend is closed/);
+});
+
+test("only a full 60 idle minutes after the last turn or compact releases a retained session", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { backend, clients, start } = managedSessions();
+  await start("fresh");
+  await start("other", "other");
+  t.mock.timers.tick(IDLE_MS - 1);
+  await start("reuse", "thread-new");
+  assert.equal(clients.length, 2);
+  t.mock.timers.tick(1);
+  assert.deepEqual(clients.map((client) => client.closeCount), [0, 1]);
+  t.mock.timers.tick(IDLE_MS - 2);
+  await backend.compactSession({ sessionRef: { nativeSessionId: "thread-new" } });
+  t.mock.timers.tick(IDLE_MS - 1);
+  assert.equal(clients[0].closeCount, 0);
+  t.mock.timers.tick(1);
+  assert.equal(clients[0].closeCount, 1);
+  assert.equal(clients[0].listeners.size, 0);
+  await start("resume", "thread-new");
+  assert.equal(clients.length, 3);
+  assert.deepEqual(clients[2].calls.filter((call) => call.kind === "request").map((call) => call.method),
+    ["initialize", "thread/resume", "turn/start"]);
+  assert.equal(clients[2].calls.find((call) => call.method === "thread/resume").params.threadId, "thread-new");
+  await backend.close();
+  t.mock.timers.tick(IDLE_MS);
+  assert.deepEqual(clients.map((client) => client.closeCount), [1, 1, 1]);
+});
+
+test("a busy operation cancels expiry and starts its own deadline only when finished", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { backend, clients, start } = managedSessions();
+  await start("fresh");
+  t.mock.timers.tick(IDLE_MS - 1);
+  const completion = Promise.withResolvers();
+  clients[0].waitForTurnCompletion = () => completion.promise;
+  const running = start("busy", "thread-new");
+  t.mock.timers.tick(2 * IDLE_MS);
+  assert.equal(clients[0].closeCount, 0);
+  completion.resolve();
+  await running;
+  t.mock.timers.tick(IDLE_MS - 1);
+  assert.equal(clients[0].closeCount, 0);
+  backend.releaseWorkspaceSessions({ canonicalRoot: "/work" });
+  await start("new client", "thread-new");
+  t.mock.timers.tick(1);
+  assert.deepEqual(clients.map((client) => client.closeCount), [1, 0]);
+  await backend.close();
+});
+
+test("approval and dynamic tool requests cannot expire while waiting for a client", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const method of ["item/commandExecution/requestApproval", "item/tool/call"]) {
+    const tool = method === "item/tool/call";
+    const run = startCodexActionRun({ method, dynamicTools: tool ? [{}] : null, decision: tool ? "result" : "allow" });
+    await run.requested;
+    t.mock.timers.tick(2 * IDLE_MS);
+    assert.equal(run.client.closed, undefined);
+    await run.respond({ result: { success: true, contentItems: [] } });
+    t.mock.timers.tick(IDLE_MS);
+    assert.equal(run.client.closed, true);
+  }
+});
+
+test("native activity, nested agents and browser control each hold only their conversation", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { backend, clients, start, notify } = managedSessions();
+  for (const id of ["parent", "browser", "native", "idle"]) await start(id, id);
+  t.mock.timers.tick(IDLE_MS - 1);
+  notify("thread/started", { thread: { id: "child", parentThreadId: "parent", status: { type: "idle" } } });
+  notify("item/completed", { threadId: "child", item: { type: "collabAgentToolCall", tool: "spawnAgent",
+    agentsStates: { grandchild: { status: "pendingInit" } } } });
+  backend.setBrowserControlSession({ backendId: "codex", nativeSessionId: "browser" });
+  notify("thread/status/changed", { threadId: "native", status: { type: "active", activeFlags: ["waitingOnApproval"] } });
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(2 * IDLE_MS);
+  assert.deepEqual(clients.map((client) => client.closeCount), [0, 0, 0, 1]);
+  notify("turn/completed", { threadId: "grandchild" });
+  backend.setBrowserControlSession(null);
+  notify("thread/status/changed", { threadId: "native", status: "idle" });
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(IDLE_MS - 1);
+  assert.deepEqual(clients.map((client) => client.closeCount), [0, 0, 0, 1]);
+  t.mock.timers.tick(1);
+  assert.deepEqual(clients.map((client) => client.closeCount), [1, 1, 1, 1]);
+});
+
+test("expiry waits for a new child's parent lookup and never closes a concurrently resumed thread", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { clients, start, notify } = managedSessions();
+  for (const id of ["parent", "resumed", "other"]) await start(id, id);
+  const read = Promise.withResolvers();
+  const lookup = t.mock.method(clients[0], "request", () => read.promise);
+  notify("thread/status/changed", { threadId: "child", status: "active" });
+  t.mock.timers.tick(IDLE_MS);
+  await start("concurrent", "resumed");
+  assert.deepEqual(clients.map((client) => client.closeCount), [0, 0, 0]);
+  assert.deepEqual(lookup.mock.calls[0].arguments.slice(0, 2), ["thread/read", { threadId: "child", includeTurns: false }]);
+  read.resolve({ thread: { id: "child", parentThreadId: "parent" } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(clients.map((client) => client.closeCount), [0, 0, 1]);
+  notify("thread/status/changed", { threadId: "child", status: "idle" });
+  t.mock.timers.tick(IDLE_MS - 1);
+  assert.deepEqual(clients.map((client) => client.closeCount), [0, 0, 1]);
+  t.mock.timers.tick(1);
+  assert.deepEqual(clients.map((client) => client.closeCount), [1, 1, 1]);
+});
+
+for (const listedParent of [true, false]) {
+  test(`session listing cannot replace an active child's pending lookup (parent listed: ${listedParent})`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const lookup = Promise.withResolvers();
+    const parentSessionRef = { backendId: "codex", nativeSessionId: "parent" };
+    const child = { sessionRef: { backendId: "codex", nativeSessionId: "child" }, canonicalCwd: "/work", isSubagent: true };
+    const { backend, clients, start, notify } = managedSessions({
+      resolveNativeActiveSession: (id) => id === "child" ? lookup.promise : null,
+      listSessions: async () => ({ sessions: [listedParent ? { ...child, parentSessionRef } : child] }),
+    });
+    await start("run", "parent");
+    await start("other", "other");
+    t.mock.timers.tick(IDLE_MS - 1);
+    notify("thread/status/changed", { threadId: "child", status: "active" });
+    await backend.listSessions({});
+    assert.equal(backend.listActiveSessions()[0].isSubagent, true);
+    notify("thread/status/changed", { threadId: "child", status: { type: "active", activeFlags: ["waitingOnApproval"] } });
+    lookup.resolve({ ...child, parentSessionRef });
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(1);
+    assert.deepEqual(clients.map((client) => client.closeCount), [0, 1]);
+    assert.deepEqual(backend.listActiveSessions()[0].parentSessionRef, parentSessionRef);
+    await backend.close();
+  });
+}
+
+test("a child that finishes before its parent is resolved restarts only its ancestors' idle deadlines", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const lookup = Promise.withResolvers();
+  const { clients, start, notify } = managedSessions({
+    resolveNativeActiveSession: (id) => id === "child" ? lookup.promise : null,
+  });
+  for (const id of ["ancestor", "parent", "other"]) await start(id, id);
+  notify("thread/started", { thread: { id: "parent", parentThreadId: "ancestor", status: { type: "idle" } } });
+  t.mock.timers.tick(IDLE_MS - 1);
+  notify("thread/status/changed", { threadId: "child", status: "active" });
+  notify("thread/status/changed", { threadId: "child", status: "idle" });
+  lookup.resolve({ parentSessionRef: { backendId: "codex", nativeSessionId: "parent" } });
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(1);
+  assert.deepEqual(clients.map((client) => client.closeCount), [0, 0, 1]);
+  t.mock.timers.tick(IDLE_MS - 1);
+  assert.deepEqual(clients.map((client) => client.closeCount), [1, 1, 1]);
+});
+
+for (const readStarted of [true, false]) {
+  test(`short child activity retains its thread/read lookup across idle and completion (read started: ${readStarted})`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { clients, start, notify } = managedSessions();
+    await start("run", "parent");
+    const read = Promise.withResolvers();
+    const requests = t.mock.method(clients[0], "request", () => read.promise);
+    t.mock.timers.tick(IDLE_MS - 1);
+    notify("thread/status/changed", { threadId: "child", status: "active" });
+    if (readStarted) await new Promise((resolve) => setImmediate(resolve));
+    notify("thread/status/changed", { threadId: "child", status: "idle" });
+    notify("turn/completed", { threadId: "child" });
+    read.resolve({ thread: { id: "child", parentThreadId: "parent" } });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(requests.mock.calls.map((call) => call.arguments[0]), ["thread/read"]);
+    t.mock.timers.tick(IDLE_MS - 1);
+    assert.equal(clients[0].closeCount, 0);
+    t.mock.timers.tick(1);
+    assert.equal(clients[0].closeCount, 1);
+  });
+}
+
+test("an unresolved active child protects possible parents until idle or disconnect", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { clients, start, notify } = managedSessions();
+  await start("run", "parent");
+  notify("thread/status/changed", { threadId: "unknown", status: "active" });
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(IDLE_MS);
+  assert.equal(clients[0].closeCount, 0);
+  notify("thread/started", { thread: { id: "unknown", parentThreadId: "parent" } });
+  clients[0].close();
+  await start("after disconnect", "parent");
+  t.mock.timers.tick(IDLE_MS);
+  assert.equal(clients[1].closeCount, 1);
 });
 
 for (const status of ["interrupted", "failed"]) {
