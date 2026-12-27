@@ -3764,6 +3764,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     resyncRateLimiter: resumeSyncRateLimiter,
     codexRelayObserverRef,
     panelRuntimeEntriesByIdRef,
+    getConversationRuntimePreview,
     selectedLlmSessionIdRef, selectedBackendId: llmBackend,
     llmConversationSessionIdRef,
     replyLoadingRef,
@@ -5495,7 +5496,8 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     try {
       const fetched = await fetchRunnerSessionMessagesCached(sessionId, directory, {
         backendId,
-        isCurrentHydration: panelId === DRAWER_SESSION_POPUP_PANEL_ID ? isCurrentHydration : undefined,
+        isCurrentHydration: panelId === DRAWER_SESSION_POPUP_PANEL_ID || runtimeAtHydrationStart?.isResponding
+          ? isCurrentHydration : undefined,
         onCached: (messages) => {
           if (!isCurrentHydration()) return;
           const preview = buildRestoredPanelConversation({ messages, panelId, sessionId });
