@@ -49,6 +49,7 @@ type UseReadyDrivenResumeSyncControllerArgs = {
   resyncRateLimiter: ResyncRateLimiter;
   codexRelayObserverRef: MutableRefObject<{ threadId: string; panelId?: string; close: () => void } | null>;
   panelRuntimeEntriesByIdRef: MutableRefObject<Record<string, PanelRuntimeEntry>>;
+  getConversationRuntimePreview: (sessionId: string) => { isResponding: boolean } | null;
   selectedLlmSessionIdRef: MutableRefObject<string>;
   selectedBackendId?: string;
   llmConversationSessionIdRef: MutableRefObject<string>;
@@ -115,6 +116,7 @@ export function useReadyDrivenResumeSyncController({
   resyncRateLimiter,
   codexRelayObserverRef,
   panelRuntimeEntriesByIdRef,
+  getConversationRuntimePreview,
   selectedLlmSessionIdRef,
   selectedBackendId = "codex",
   llmConversationSessionIdRef,
@@ -148,15 +150,20 @@ export function useReadyDrivenResumeSyncController({
   const sessionResyncRetryTimerBySessionIdRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
   const collectPanelEntries = useCallback((): ResumeSyncPanelEntry[] => (
-    Object.entries(panelRuntimeEntriesByIdRef.current || {}).map(([panelId, entry]) => ({
-      panelId,
-      backendId: String(entry?.snapshot?.backendId || "codex").trim() || "codex",
-      sessionId: parseOptionalSessionId(entry?.snapshot?.selectedSessionId || entry?.sessionId),
-      directory: String(entry?.snapshot?.selectedDirectoryPath || "").trim(),
-      isResponding: entry?.snapshot?.isResponding === true,
-      sessionMaterialized: entry?.snapshot?.sessionMaterialized,
-    }))
-  ), [panelRuntimeEntriesByIdRef]);
+    Object.entries(panelRuntimeEntriesByIdRef.current).map(([panelId, entry]) => {
+      const { snapshot } = entry;
+      const sessionId = parseOptionalSessionId(snapshot.selectedSessionId || entry.sessionId);
+      return {
+        panelId,
+        backendId: String(snapshot.backendId || "codex").trim() || "codex",
+        sessionId,
+        directory: String(snapshot.selectedDirectoryPath || "").trim(),
+        // relay の開始・完了はパネルの保存値より先に共有 runtime に反映される。
+        isResponding: getConversationRuntimePreview(sessionId)?.isResponding ?? snapshot.isResponding,
+        sessionMaterialized: snapshot.sessionMaterialized,
+      };
+    })
+  ), [getConversationRuntimePreview, panelRuntimeEntriesByIdRef]);
 
   const pruneRespondingAtBackground = useCallback((nowMs: number) => {
     for (const [sessionId, atMs] of Object.entries(respondingAtBackgroundAtMsBySessionIdRef.current)) {

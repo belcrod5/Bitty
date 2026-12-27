@@ -52,6 +52,7 @@ function baseArgs(overrides: Partial<Parameters<typeof useReadyDrivenResumeSyncC
     }),
     codexRelayObserverRef: { current: null },
     panelRuntimeEntriesByIdRef: { current: {} },
+    getConversationRuntimePreview: () => null,
     selectedLlmSessionIdRef: { current: "session-1" },
     llmConversationSessionIdRef: { current: "" },
     replyLoadingRef: { current: false },
@@ -442,6 +443,24 @@ describe("useReadyDrivenResumeSyncController", () => {
       directory: "/repo",
       readTrigger: "visible_resume",
     }));
+  });
+
+  it("uses the board's shared execution state on ready when panel snapshots lag", async () => {
+    const args = baseArgs({
+      panelRuntimeEntriesByIdRef: { current: {
+        running: panelEntry("session-2"),
+        completed: panelEntry("session-3", "/repo", true),
+      } },
+      getConversationRuntimePreview: (sessionId) => ({ isResponding: sessionId === "session-2" }),
+    });
+    const manager = args.runnerWebSocketManager as unknown as FakeRunnerWebSocketManager;
+    await renderHook(() => useReadyDrivenResumeSyncController(args));
+    await act(async () => manager.setState("ready", 1));
+    await advance(READY_DEBOUNCE_MS);
+
+    const hydrate = args.hydratePanelFromSessionHistoryRef.current;
+    expect(hydrate).toHaveBeenCalledTimes(1);
+    expect(hydrate).toHaveBeenCalledWith(expect.objectContaining({ panelId: "running", sessionId: "session-2" }));
   });
 
   it("includes sessions that were responding at background transition", async () => {
