@@ -527,19 +527,40 @@ test("only explicit restarts can stop a verified shared supervisor, never arbitr
   const check = (extra = {}) => spawnSync("bash", ["-c", `
     set -eu
     ${stop}
-    find_listening_pids() { if [ "$1" = 8788 ]; then echo "$runner_pid"; else echo "$codex_pid"; fi; }
+    ticks=0
+    sleep() { ticks=$((ticks + 1)); }
+    find_listening_pids() {
+      if [ "$1" = 8788 ]; then echo "$runner_pid"; else echo "$codex_pid"; fi
+    }
     ps() {
-      if [ "$1" = -ww ]; then echo "bash $HOME/private_runner/$parent_script restart --mode full"
-      elif [ "$2" = 222 ]; then echo "$codex_parent"
+      if [ "$1" = -ww ] && [ "$5" = comm= ]; then echo /bin/codex
+      elif [ "$1" = -ww ] && [ "$3" = 222 ]; then echo "$codex_command"
+      elif [ "$1" = -ww ]; then echo "bash $HOME/private_runner/$parent_script restart --mode full"
+      elif [ "$2" = 222 ]; then echo "  $codex_parent $started"
       else echo 333; fi
     }
     lsof() { echo "n$HOME"; }
-    kill() { [ "$1" != -0 ] || return 1; echo "$*"; }
+    kill() {
+      case "$1" in
+        -0) [ "$draining" = 1 ]; return ;;
+        333)
+          runner_pid="$later_runner"
+          codex_pid="$later_codex"
+          codex_parent="$later_parent"
+          started="$later_started" ;;
+        -TERM) echo "tick=$ticks"; draining=0 ;;
+      esac
+      echo "$*"
+    }
     stop_managed_predecessor
   `], { encoding: "utf8", env: {
     HOME: root, BITTY_MAIN_REPO_ROOT: root, PATH: "/usr/bin:/bin",
     CODEX_ENABLE: "1", RUNNER_PORT: "8788", LISTEN_PORT: "4500", runner_pid: "111", codex_pid: "222",
-    previous_supervisor: "", parent_script: "run-local.sh", codex_parent: "333", automatic_login: "0", ...extra,
+    previous_supervisor: "", parent_script: "run-local.sh", codex_parent: "333", automatic_login: "0",
+    CODEX_APP_SERVER_LISTEN: "ws://127.0.0.1:4500",
+    codex_command: "/bin/codex app-server --listen ws://127.0.0.1:4500 -c some.flag=true",
+    draining: "0", started: "start", later_runner: "", later_codex: "222", later_parent: "333", later_started: "start",
+    ...extra,
   } });
   for (const extra of [{}, { previous_supervisor: "333" }]) {
     const result = check(extra);
@@ -553,5 +574,18 @@ test("only explicit restarts can stop a verified shared supervisor, never arbitr
     const result = check(extra);
     assert.notEqual(result.status, 0);
     assert.equal(result.stdout, "");
+  }
+  const stuck = check({ draining: "1" });
+  assert.equal(stuck.status, 0, stuck.stderr);
+  assert.equal(stuck.stdout, "333\ntick=50\n-TERM 222\n");
+  for (const extra of [
+    { later_runner: "111" }, { later_codex: "444" }, { later_parent: "999" }, { later_started: "new" },
+    { codex_command: "/bin/other app-server --listen ws://127.0.0.1:4500" },
+    { codex_command: "/bin/other /bin/codex app-server --listen ws://127.0.0.1:4500" },
+    { codex_command: "/bin/codex app-server --listen ws://127.0.0.1:45001" },
+  ]) {
+    const result = check({ draining: "1", ...extra });
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.stdout, "333\n");
   }
 });

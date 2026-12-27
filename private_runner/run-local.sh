@@ -407,9 +407,9 @@ preflight_restart_targets() {
 }
 
 # A GUI restart may take over our own foreground or legacy CLI supervisor.
-# Never target listener PIDs, including a different process that races to bind.
+# A listener that races to bind must never inherit a shutdown signal.
 stop_managed_predecessor() {
-  local runner codex supervisor root script command
+  local runner codex supervisor root script command codex_identity executable attempt
   runner="$(find_listening_pids "$RUNNER_PORT")"
   codex=""
   if [ "$CODEX_ENABLE" = 1 ] && [ -n "$LISTEN_PORT" ]; then
@@ -425,7 +425,8 @@ stop_managed_predecessor() {
   [ -z "$previous_supervisor" ] || [ "$supervisor" = "$previous_supervisor" ] || return 1
   if [ -n "$codex" ]; then
     [[ "$codex" =~ ^[1-9][0-9]*$ ]] || return 1
-    [ "$(ps -p "$codex" -o ppid= | tr -d ' ')" = "$supervisor" ] || return 1
+    codex_identity="$(ps -p "$codex" -o ppid=,lstart=)" || return 1
+    [[ "$codex_identity" =~ ^[[:space:]]*"$supervisor"[[:space:]] ]] || return 1
   fi
   root="$(lsof -p "$supervisor" -a -d cwd -Fn | sed -n 's/^n//p')" || return 1
   [[ "$root" == /* && "$root/private_runner/logs" -ef "$BITTY_MAIN_REPO_ROOT/private_runner/logs" ]] || return 1
@@ -434,8 +435,20 @@ stop_managed_predecessor() {
   [[ "$command" == "bash $script "* || "$command" == "/bin/bash $script "* ]] || return 1
   kill "$supervisor" || return 1
   # Wait for the old cleanup trap to finish before rewriting the shared token.
-  for _ in {1..100}; do
+  for attempt in {1..100}; do
     kill -0 "$supervisor" 2>/dev/null || return 0
+    # Codex can keep draining after Runner exits, leaving the supervisor in
+    # wait. After five seconds, repeat TERM only for the original app-server.
+    if [[ "$attempt" == 51 && -n "$codex" ]] &&
+       [[ -z "$(find_listening_pids "$RUNNER_PORT")" && "$(find_listening_pids "$LISTEN_PORT")" == "$codex" ]]; then
+      executable="$(ps -ww -p "$codex" -o comm=)" || continue
+      command="$(ps -ww -p "$codex" -o command=)" || continue
+      if [[ "${executable##*/}" == codex && "$command " == "$executable app-server --listen $CODEX_APP_SERVER_LISTEN "* &&
+            "$(ps -p "$codex" -o ppid=,lstart=)" == "$codex_identity" ]]; then
+        echo "[run-local] repeating TERM for draining codex app-server pid=$codex" >&2
+        kill -TERM "$codex" 2>/dev/null || true
+      fi
+    fi
     sleep 0.1
   done
   return 1
