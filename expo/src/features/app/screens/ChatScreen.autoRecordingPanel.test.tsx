@@ -657,6 +657,24 @@ describe("ChatScreen voice input", () => {
     NativeModules.BittyComposerPaste = previousModule;
   });
 
+  it("accepts an image-only send during upload, shows progress and can cancel without sending text", async () => {
+    let cancel!: () => void;
+    const prepare = jest.fn(() => new Promise<null>((resolve) => { cancel = () => resolve(null); }));
+    mockMediaDraft = { images: [{ uploadId: "image", mimeType: "image/png" }], busy: true, managed: true,
+      preparing: false, prepare, cancelSend: () => cancel() } as unknown as typeof mockMediaDraft;
+    const screen = await render(<ChatScreen />);
+    await fireEvent.press(screen.getByTestId("chat-composer-action"));
+    expect(prepare).toHaveBeenCalledWith("");
+    mockMediaDraft!.preparing = true;
+    await screen.rerender(<ChatScreen />);
+    expect(screen.getByTestId("chat-composer-action")).toBeDisabled();
+    expect(screen.getByText("画像のアップロード後に送信します（0/1）")).toBeTruthy();
+    await fireEvent.press(screen.getByText("送信を取り消す"));
+    expect(mockSendReplyTranscript).not.toHaveBeenCalled();
+    expect(mockShowChatBottomToast).not.toHaveBeenCalled();
+    await screen.unmount();
+  });
+
   it.each(["pending", "unknown"] as const)("keeps ordinary %s image submission silent", async (phase) => {
     mockMediaDraft = { images: [], busy: false, managed: true, supported: true, conflict: false,
       pending: phase === "pending", unknown: phase === "unknown", retryReady: false, error: "" } as unknown as typeof mockMediaDraft;
