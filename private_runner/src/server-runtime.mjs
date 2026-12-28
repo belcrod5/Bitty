@@ -5447,7 +5447,7 @@ const googleCloudHttpHandler = createGoogleCloudHttpHandler({
 const callerIdHttpHandler = createCallerIdHttpHandler({
   history: {
     apnsClient, pushDeviceStore, isSessionActive: runnerLoginService.isSessionActive,
-    checkpointFile: path.join(WORKSPACE_ROOT, "private_runner/logs/caller-subscriptions.json"),
+    checkpointFile: RUNNER_SKIP_SERVER_START ? null : path.join(WORKSPACE_ROOT, "private_runner/logs/caller-subscriptions.json"),
   },
   createClient: createCodexRpcClient,
   workspaceDirectory: path.join(WORKSPACE_ROOT, "private_runner/logs/caller-id-workspace"),

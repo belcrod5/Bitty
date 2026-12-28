@@ -68,6 +68,11 @@ export function createCallerHistory({
     ? path.join(os.homedir(), "Library/Application Support/CallHistoryDB/CallHistory.storedata") : null,
   checkpointFile, isSessionActive, apnsClient, pushDeviceStore, lookup,
 }) {
+  // Offline devices cannot send a stop request while the Mac integration is off.
+  if (!enabled && checkpointFile) {
+    try { rmSync(checkpointFile, { force: true }); }
+    catch { console.warn("[caller-id] could not clear disabled subscriptions; will retry on device polls"); }
+  }
   const subscriptions = new Map();
   let checkpoints;
   let timer;
@@ -75,6 +80,7 @@ export function createCallerHistory({
   let approvals = [];
 
   function saveCheckpoint(key, sub) {
+    if (!checkpointFile) return;
     const next = new Map(checkpoints);
     if (sub) {
       const { since, watermark, expires } = sub;
@@ -150,7 +156,7 @@ export function createCallerHistory({
 
   function subscribe(sessionId, on) {
     const key = createHash("sha256").update(sessionId).digest("hex");
-    checkpoints ??= loadCheckpoints(checkpointFile);
+    checkpoints ??= checkpointFile ? loadCheckpoints(checkpointFile) : new Map();
     let sub = subscriptions.get(sessionId);
     if (!on || !enabled || (sub && !active(sub))) {
       stop(sessionId);

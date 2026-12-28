@@ -279,15 +279,28 @@ test("off before reconnect, an expired checkpoint and malformed data never backf
   assert.deepEqual(await calls(), []);
 });
 
-test("a poll with the Mac integration disabled discards the prior opt-in boundary", async t => {
-  const { incoming, calls, post, tick, restart } = await fixture(t);
-  await calls();
+test("starting with Mac integration disabled discards every opt-in even without device polls", async t => {
+  const { incoming, calls, tick, restart } = await fixture(t);
+  await calls("one");
+  await calls("two");
   restart(false);
-  assert.deepEqual(await post(on), { status: 503, payload: { error: "call_history_disabled" } });
   incoming("09000000001");
   await tick();
   restart();
-  assert.deepEqual(await calls(), []);
+  assert.deepEqual(await calls("one"), []);
+  assert.deepEqual(await calls("two"), []);
+  incoming("09000000002", -10); // synced late but called while disabled
+  await tick();
+  assert.deepEqual(await calls("one"), []);
+  assert.deepEqual(await calls("two"), []);
+});
+
+test("an inaccessible checkpoint cannot prevent startup with Mac integration disabled", async t => {
+  const { restart, checkpointFile } = await fixture(t);
+  await mkdir(checkpointFile);
+  const warn = t.mock.method(console, "warn", () => {});
+  assert.doesNotThrow(() => restart(false));
+  assert.equal(warn.mock.callCount(), 1);
 });
 
 test("a failed off write stops polling and remains retryable before re-enabling", async t => {
