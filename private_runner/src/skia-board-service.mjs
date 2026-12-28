@@ -14,7 +14,6 @@ import {
   addSkiaBoardCard,
   connectSkiaBoardSessions,
   disconnectSkiaBoardSessions,
-  emptySkiaBoardState,
   ingestSkiaBoardSessions,
   moveSkiaBoardCard,
   normalizeSkiaBoardState,
@@ -364,7 +363,7 @@ export function createSkiaBoardService({
 
   // 新しいセッションの自動カード追加。書き手をランナー1箇所に集約する。
   // userEdited は変更しない(自動生成のみのボードは引き継ぎ(import)で上書き可能なまま)。
-  function ingestSessions(candidatesRaw) {
+  function ingestSessions(candidatesRaw, completedSession) {
     return serialize(async () => {
       const candidates = (Array.isArray(candidatesRaw) ? candidatesRaw : [])
         .map((candidate) => ({
@@ -374,10 +373,8 @@ export function createSkiaBoardService({
           updatedAt: String(candidate?.updatedAt || ""),
         }))
         .filter((candidate) => !!candidate.sessionId);
-      if (candidates.length <= 0) return buildSnapshot();
-      const baseBoard = store.origin ? store.board : null;
-      const nextBoard = ingestSkiaBoardSessions(baseBoard, candidates);
-      if (!nextBoard || nextBoard === baseBoard) return buildSnapshot();
+      const nextBoard = ingestSkiaBoardSessions(store.board, candidates, completedSession);
+      if (!nextBoard || nextBoard === store.board) return buildSnapshot();
       await commit({
         ...store,
         revision: store.revision + 1,

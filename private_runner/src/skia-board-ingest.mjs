@@ -54,6 +54,15 @@ export function createSkiaBoardIngest({
 
   async function collectCandidates(directories) {
     const snapshot = await listAgentSessionsForDirectories(directories, { includeSubagents: false });
+    // 一部Backend失敗時は一覧の取り込みを見送る。基準時刻を進めると、復旧した
+    // Backendの未取り込みセッションが恒久的にスキップされるため。
+    if (snapshot?.partial === true) {
+      const failedBackendIds = Array.isArray(snapshot.failedBackendIds) ? snapshot.failedBackendIds : [];
+      warnOnce(
+        `ingest skipped: session snapshot is partial (failed backends: ${failedBackendIds.join(", ") || "unknown"})`,
+      );
+      return [];
+    }
     const groups = Array.isArray(snapshot?.groups) ? snapshot.groups : [];
     const candidates = [];
     for (const group of groups) {
@@ -69,29 +78,17 @@ export function createSkiaBoardIngest({
     // 新しい順に並べる(空ボード初期化時に先頭6件を採用する既存ロジックに合わせる)。
     // updatedAtはISO文字列前提だが、欠損・不正値でも順序が壊れないよう数値比較する。
     candidates.sort((a, b) => updatedAtMs(b.updatedAt) - updatedAtMs(a.updatedAt));
-    return {
-      candidates,
-      partial: snapshot?.partial === true,
-      failedBackendIds: Array.isArray(snapshot?.failedBackendIds) ? snapshot.failedBackendIds : [],
-    };
+    return candidates;
   }
 
-  async function ingestDirectoriesNow(directories) {
+  async function ingestDirectoriesNow(directories, completedSession) {
     if (directories.length === 0) return null;
-    const { candidates, partial, failedBackendIds } = await collectCandidates(directories);
-    // 一部Backendだけ失敗した不完全スナップショットで取り込むと、生き残った
-    // Backendの最大updatedAtまでウォーターマークが前進し、失敗中Backendの
-    // 未取込セッションが復旧後も「updatedAt > ウォーターマーク」を満たせず
-    // 恒久スキップされる。partial時はingest自体を見送り、次回(sweep /
-    // ターン完了)の完全なスナップショットで取り込む。
-    if (partial) {
-      warnOnce(
-        `ingest skipped: session snapshot is partial (failed backends: ${failedBackendIds.join(", ") || "unknown"})`,
-      );
-      return null;
-    }
-    if (candidates.length <= 0) return null;
-    return boardService.ingestSessions(candidates);
+    const candidates = await collectCandidates(directories).catch((error) => {
+      warnOnce("session listing failed", error);
+      return [];
+    });
+    if (!candidates.length && !completedSession) return null;
+    return boardService.ingestSessions(candidates, completedSession);
   }
 
   // 補完スイープ。セッション一覧のフルスキャンを伴うため最小間隔でスロットルし、
@@ -115,21 +112,16 @@ export function createSkiaBoardIngest({
     return sweepInFlight;
   }
 
-  // ターン完了。該当ディレクトリがingest対象なら取り込み直す。単発candidateではなく
-  // 一覧の引き直しにすることで、updatedAtの正確さと取りこぼし補完(自己修復)を両立する。
-  // 常に登録ディレクトリ全件を対象にするのは、単一ディレクトリの候補だけで
-  // ウォーターマークが前進すると、他ディレクトリの未取り込みセッションが
-  // 「updatedAt > ウォーターマーク」条件から恒久的に外れてしまうため
-  // (空ストアの初期化が単一ディレクトリの6件に偏る問題も同時に防ぐ)。
-  // 一覧取得コストはCLIインデックスのフルスキャンが支配的で、ディレクトリ数に
-  // ほぼ依存しないため、全件渡しでも追加コストは実質無い。
+  // 一覧は全登録先から取り込み、完了したセッションだけは一覧の反映を待たずに補う。
   async function onTurnCompleted(payload) {
     try {
       const directory = await canonicalDirectory(payload?.directory);
       if (!directory) return null;
       const registered = await getIngestDirectories();
       if (!registered.includes(directory)) return null;
-      return await ingestDirectoriesNow(registered);
+      const sessionId = String(payload.sessionId || "").trim();
+      const completedSession = sessionId ? { sessionId, directory, backendId: payload.backendId } : null;
+      return await ingestDirectoriesNow(registered, completedSession);
     } catch (error) {
       warnOnce("turn-completed ingest failed", error);
       return null;

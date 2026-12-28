@@ -177,7 +177,7 @@ test("onTurnCompleted ingests only registered directories", async () => {
   await withHarness(async ({ register, ingest, listCalls }) => {
     await register("/work");
 
-    assert.equal(await ingest.onTurnCompleted({ directory: "/elsewhere" }), null);
+    assert.equal(await ingest.onTurnCompleted({ ...candidate(3), directory: "/elsewhere" }), null);
     assert.equal(await ingest.onTurnCompleted({ directory: "" }), null);
     assert.deepEqual(listCalls, []);
 
@@ -191,6 +191,103 @@ test("onTurnCompleted ingests only registered directories", async () => {
     assert.equal(snapshot.origin, "ingest");
     assert.deepEqual(snapshot.board.cards.map((card) => card.sessionId), ["session-2"]);
   }, { sessionsByDirectory });
+});
+
+test("only a completed turn restores its removed card, without moving or duplicating other cards", async () => {
+  const sessions = [candidate(1), candidate(2), candidate(3)];
+  await withHarness(async ({ register, ingest, service, events }) => {
+    await register("/work");
+    const initial = await ingest.sweep();
+    const removed = await service.applyOps({
+      baseRevision: initial.revision,
+      ops: [
+        { type: "removeCard", cardId: "session:session-1" },
+        { type: "removeCard", cardId: "session:session-2" },
+        { type: "moveCard", cardId: "session:session-3", col: 0.5, row: 0 },
+      ],
+    });
+    sessions[0].updatedAt = candidate(9).updatedAt;
+    const complete = (index) => ingest.onTurnCompleted({ ...candidate(index), directory: "/work" });
+    assert.deepEqual(await ingest.sweep({ force: true }), removed);
+    assert.deepEqual(await complete(3), removed);
+
+    const restored = await complete(2);
+    assert.deepEqual(restored.board.cards, [
+      removed.board.cards[0],
+      { kind: "session", sessionId: "session-2", backendId: "codex", directory: "/work", col: 0, row: 1 },
+    ]);
+    assert.deepEqual(restored.board.excludedSessionIds, ["session-1"]);
+    assert.equal(restored.board.ingestedUpdatedAtMs, removed.board.ingestedUpdatedAtMs);
+    assert.deepEqual(await complete(2), restored);
+    assert.deepEqual(events, [{ revision: 1 }, { revision: 2 }, { revision: 3 }]);
+  }, { sessionsByDirectory: { "/work": sessions } });
+});
+
+test("completion places sessions older than the watermark or missing from the index", async () => {
+  const sessions = Array.from({ length: 8 }, (_, index) => candidate(index + 1));
+  await withHarness(async ({ register, ingest }) => {
+    await register("/work");
+    const initial = await ingest.sweep();
+    await ingest.onTurnCompleted({ ...candidate(1), directory: "/work" });
+    const added = await ingest.onTurnCompleted({ ...candidate(9, "claude"), directory: "/work" });
+
+    assert.deepEqual(added.board.cards.map((card) => card.sessionId), [
+      "session-8", "session-7", "session-6", "session-5", "session-4", "session-3", "session-1", "session-9",
+    ]);
+    assert.equal(added.board.cards.at(-1).backendId, "claude");
+    assert.equal(added.board.ingestedUpdatedAtMs, initial.board.ingestedUpdatedAtMs);
+  }, { sessionsByDirectory: { "/work": sessions } });
+});
+
+test("a completion before the first listing preserves the initial six-session limit on recovery", async () => {
+  const sessions = [];
+  await withHarness(async ({ register, ingest, service }) => {
+    await register("/work");
+    const added = await ingest.onTurnCompleted({ ...candidate(8), directory: "/work" });
+    assert.deepEqual(added.board.cards.map((card) => card.sessionId), ["session-8"]);
+    assert.equal(added.board.ingestedUpdatedAtMs, 0);
+
+    const second = await ingest.onTurnCompleted({ ...candidate(7), directory: "/work" });
+    await service.applyOps({
+      baseRevision: second.revision,
+      ops: [{ type: "removeCard", cardId: "session:session-7" }],
+    });
+
+    sessions.push(...Array.from({ length: 8 }, (_, index) => candidate(index + 1)));
+    const recovered = await ingest.sweep();
+    assert.deepEqual(recovered.board.cards.map((card) => card.sessionId),
+      ["session-8", "session-6", "session-5", "session-4", "session-3"]);
+    assert.equal(recovered.board.ingestedUpdatedAtMs, Date.parse(candidate(8).updatedAt));
+  }, { sessionsByDirectory: { "/work": sessions } });
+});
+
+test("an imported directory board limits its first listing after a completion during an outage", async () => {
+  const sessions = Array.from({ length: 8 }, (_, index) => candidate(index + 1));
+  await withHarness(async ({ register, ingest, service, snapshotMeta }) => {
+    await register("/work");
+    const directory = { kind: "directory", directory: "/work", col: 4, row: 2 };
+    await service.importBoard({ board: {
+      cards: [directory],
+      excludedSessionIds: ["session-5"],
+      ingestedUpdatedAtMs: 0,
+    } });
+
+    snapshotMeta.partial = true;
+    const added = await ingest.onTurnCompleted({ ...candidate(1), directory: "/work" });
+    assert.deepEqual(added.board.cards, [
+      directory,
+      { kind: "session", sessionId: "session-1", backendId: "codex", directory: "/work", col: 0, row: 0 },
+    ]);
+    assert.equal(added.board.ingestedUpdatedAtMs, 0);
+
+    snapshotMeta.partial = false;
+    const recovered = await ingest.sweep();
+    assert.deepEqual(recovered.board.cards.slice(0, 2), added.board.cards);
+    assert.deepEqual(recovered.board.cards.slice(2).map((card) => card.sessionId),
+      ["session-8", "session-7", "session-6", "session-4", "session-3"]);
+    assert.deepEqual(recovered.board.excludedSessionIds, ["session-5"]);
+    assert.equal(recovered.board.ingestedUpdatedAtMs, Date.parse(candidate(8).updatedAt));
+  }, { sessionsByDirectory: { "/work": sessions } });
 });
 
 test("turn completion and sweeps follow the drawer even with 100 legacy board directories", async () => {
@@ -306,6 +403,8 @@ test("ingest failures are contained and do not reject", async () => {
       });
       assert.equal(await failing.sweep({ force: true }), null);
       assert.equal(await failing.onTurnCompleted({ directory: "/work" }), null);
+      const completed = await failing.onTurnCompleted({ ...candidate(4), directory: "/work" });
+      assert.deepEqual(completed.board.cards.map((card) => card.sessionId), ["session-4"]);
     });
   } finally {
     console.warn = originalWarn;
@@ -353,6 +452,10 @@ test("partial session snapshot skips ingest so the watermark never advances past
         /ingest skipped: session snapshot is partial \(failed backends: claude\)/
       );
 
+      const completed = await ingest.onTurnCompleted({ ...candidate(4), directory: "/work" });
+      assert.deepEqual(completed.board.cards.map((card) => card.sessionId), ["session-1", "session-4"]);
+      assert.equal(completed.board.ingestedUpdatedAtMs, skipped.board.ingestedUpdatedAtMs);
+
       // 復旧後の完全なスナップショットでは、claude側の古いセッションも
       // ウォーターマーク(据え置き)より新しいため取り込まれる。
       snapshotMeta.partial = false;
@@ -360,7 +463,7 @@ test("partial session snapshot skips ingest so the watermark never advances past
       const recovered = await ingest.sweep({ force: true });
       assert.deepEqual(
         recovered.board.cards.map((card) => card.sessionId).sort(),
-        ["claude-session", "session-1", "session-9"]
+        ["claude-session", "session-1", "session-4", "session-9"]
       );
       assert.equal(
         recovered.board.ingestedUpdatedAtMs,
