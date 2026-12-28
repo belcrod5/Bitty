@@ -575,6 +575,7 @@ export function useChatMediaDraft(options: MediaConnection & {
   const selectionLimit = binding && state.supported && !state.busy && !binding.local.operationId
     ? Math.max(0, binding.server.maxImages - state.images.length) : 0;
   return { ...state, identity, selectionLimit, conflict: Boolean(binding?.local.conflict), retryReady: Boolean(binding?.local.operationRetryAllowed),
+    pendingItemId: binding?.local.operationId && !binding.local.operationRetryAllowed ? `media-operation:${binding.local.operationId}` : undefined,
     pending: Boolean(binding?.local.operationId && binding.local.admitted),
     paste, remove, prepare, commandAccepted, admitted, accepted, sendFinished, retry, resolveConflict, changeText };
 }

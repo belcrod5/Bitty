@@ -8,18 +8,24 @@ import type { ConversationMessage } from "../types/appTypes";
 type Item = { images: MediaImage[]; revision: number };
 
 export function useChatMediaSnapshot(options: MediaConnection & {
-  backendId: string; sessionId: string; messages: ConversationMessage[]; identity?: MediaIdentity;
+  backendId: string; sessionId: string; messages: ConversationMessage[]; identity?: MediaIdentity; pendingItemId?: string;
 }) {
   const scope = JSON.stringify([options.identity?.storeId, options.identity?.subjectId, options.backendId, options.sessionId]);
   const session = JSON.stringify([options.backendId, options.sessionId]);
-  const [viewport, setViewport] = useState<{ session: string; ids: string[] } | null>(null);
+  const [viewport, setViewport] = useState<{ session: string; ids: string[]; count: number } | null>(null);
   const [state, setState] = useState<{ scope: string; items: Record<string, Item> }>({ scope, items: {} });
   const activeScope = useRef("");
   const connectionScope = JSON.stringify([scope, options.runnerUrl, options.runnerToken]);
   activeScope.current = connectionScope;
-  const visibleIds = viewport?.session === session ? viewport.ids
-    : options.messages.slice(-20).flatMap((message) => message.itemId ? [message.itemId] : []);
-  const itemIdsKey = JSON.stringify(visibleIds);
+  const measured = viewport?.session === session ? viewport : null;
+  const count = options.messages.length;
+  // Until the next layout, include outgoing photos appended since the last measurement.
+  const recentIds = options.messages.slice(Math.max(measured?.count ?? 0, count - 20)).flatMap((message) =>
+    message.itemId && (!measured || (message.role === "user" && message.images?.length && message.mediaSnapshotRevision === undefined))
+      ? [message.itemId] : []);
+  const visibleIds = [...new Set([...(measured?.ids || []), ...recentIds])].slice(-64);
+  // The Runner may not have recorded the operation yet. Query it when the send settles.
+  const itemIdsKey = JSON.stringify(visibleIds.filter((id) => id !== options.pendingItemId));
   useEffect(() => {
     if (!options.identity || !options.sessionId) return;
     let disposed = false;
@@ -58,21 +64,21 @@ export function useChatMediaSnapshot(options: MediaConnection & {
   }, [scope, itemIdsKey, options.runnerUrl, options.runnerToken]);
   const items = state.scope === scope ? state.items : {};
   const imagesForMessage = (message: ConversationMessage) => {
-    const current = message.itemId ? items[message.itemId] : undefined;
+    const current = message.itemId && message.itemId !== options.pendingItemId ? items[message.itemId] : undefined;
     if (current && current.revision >= (message.mediaSnapshotRevision || 0)) return mergeMediaImages(message.images || [], current.images);
     return message.images || [];
   };
   const onVisible = useCallback((ids: string[]) => setViewport((current) => {
     const bounded = [...new Set(ids)].slice(0, 64);
-    return current?.session === session && JSON.stringify(current.ids) === JSON.stringify(bounded)
-      ? current : { session, ids: bounded };
-  }), [session]);
+    return current?.session === session && current.count === count && JSON.stringify(current.ids) === JSON.stringify(bounded)
+      ? current : { session, ids: bounded, count };
+  }), [session, count]);
   // Text-only rows entering the viewport don't need to invalidate the list.
   const imageIds = useMemo(() => new Set(options.messages.filter((message) => message.images?.length)
     .map((message) => message.itemId)), [options.messages]);
   const imageItems = useMemo(() => JSON.stringify(Object.entries(items)
     .filter(([id, item]) => imageIds.has(id) || item.images.length)), [items, imageIds]);
   const visibleImages = visibleIds.filter((id) => imageIds.has(id) || items[id]?.images.length);
-  const revisionKey = `${scope}|${imageItems}|${JSON.stringify(visibleImages)}`;
+  const revisionKey = `${scope}|${options.pendingItemId || ""}|${imageItems}|${JSON.stringify(visibleImages)}`;
   return { imagesForMessage, onVisible, isVisible: (message: ConversationMessage) => visibleIds.includes(message.itemId || ""), revisionKey };
 }
