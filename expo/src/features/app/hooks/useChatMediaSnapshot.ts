@@ -5,7 +5,7 @@ import { mergeMediaImages, parseMediaImages } from "../../agent/media";
 import { requestChatMedia, type MediaConnection, type MediaPageSnapshot } from "../utils/chatMedia";
 import type { ConversationMessage } from "../types/appTypes";
 
-type Item = { images: MediaImage[]; revision: number };
+type Item = { images: MediaImage[]; revision: number; hadImages: boolean };
 
 export function useChatMediaSnapshot(options: MediaConnection & {
   backendId: string; sessionId: string; messages: ConversationMessage[]; identity?: MediaIdentity;
@@ -40,7 +40,8 @@ export function useChatMediaSnapshot(options: MediaConnection & {
             if (!itemIds.includes(item.itemId) || !Number.isSafeInteger(item.snapshotRevision)) continue;
             const previous = items[item.itemId];
             if (previous && previous.revision > item.snapshotRevision) continue;
-            items[item.itemId] = { images: mergeMediaImages(previous?.images || [], parseMediaImages(item.images)), revision: item.snapshotRevision };
+            const images = mergeMediaImages(previous?.images || [], parseMediaImages(item.images));
+            items[item.itemId] = { images, revision: item.snapshotRevision, hadImages: previous?.hadImages || images.length > 0 };
           }
           // Only the viewport and nearby pages need a metadata working set.
           const keys = Object.keys(items);
@@ -57,10 +58,14 @@ export function useChatMediaSnapshot(options: MediaConnection & {
     return () => { disposed = true; clearTimeout(timer); foreground.remove(); };
   }, [scope, itemIdsKey, options.runnerUrl, options.runnerToken]);
   const items = state.scope === scope ? state.items : {};
+  // A mounted outgoing row can precede both the viewport update and the Runner's
+  // operation record. Once confirmed, an empty snapshot means removal.
+  const awaitingSend = (message: ConversationMessage) => message.role === "user" && message.mediaSnapshotRevision === undefined
+    && Boolean(message.images?.length) && !items[message.itemId || ""]?.hadImages;
   const imagesForMessage = (message: ConversationMessage) => {
     const current = message.itemId ? items[message.itemId] : undefined;
-    if (current && current.revision >= (message.mediaSnapshotRevision || 0)) return mergeMediaImages(message.images || [], current.images);
-    return message.images || [];
+    if (!current || awaitingSend(message) || current.revision < (message.mediaSnapshotRevision || 0)) return message.images || [];
+    return mergeMediaImages(message.images || [], current.images);
   };
   const onVisible = useCallback((ids: string[]) => setViewport((current) => {
     const bounded = [...new Set(ids)].slice(0, 64);
@@ -74,5 +79,6 @@ export function useChatMediaSnapshot(options: MediaConnection & {
     .filter(([id, item]) => imageIds.has(id) || item.images.length)), [items, imageIds]);
   const visibleImages = visibleIds.filter((id) => imageIds.has(id) || items[id]?.images.length);
   const revisionKey = `${scope}|${imageItems}|${JSON.stringify(visibleImages)}`;
-  return { imagesForMessage, onVisible, isVisible: (message: ConversationMessage) => visibleIds.includes(message.itemId || ""), revisionKey };
+  const isVisible = (message: ConversationMessage) => visibleIds.includes(message.itemId || "") || awaitingSend(message);
+  return { imagesForMessage, onVisible, isVisible, revisionKey };
 }

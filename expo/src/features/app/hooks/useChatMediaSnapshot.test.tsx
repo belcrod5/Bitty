@@ -7,8 +7,36 @@ jest.mock("../utils/chatMedia", () => ({ requestChatMedia: (...args: unknown[]) 
 const identity = { storeId: "store", subjectId: "owner" };
 const image = { type: "image" as const, mediaId: "image1", mimeType: "image/png", byteSize: 100, width: 10, height: 10, status: "ready" as const, revision: 2 };
 const message: ConversationMessage = { id: "ui", itemId: "native1", role: "assistant", content: "", images: [image], mediaSnapshotRevision: 2 };
+const sent = { id: "local", itemId: "media-operation:upload", role: "user" as const, content: "", mediaIdentity: identity, images: [image] };
 const options = { runnerUrl: "https://runner", runnerToken: "secret", backendId: "codex", sessionId: "session", identity, messages: [message] };
 beforeEach(() => { AppState.currentState = "active"; mockRequest.mockReset(); });
+
+test("a newly sent photo can load before the list reports its new visible rows", async () => {
+  mockRequest.mockResolvedValue({ ...identity, mediaRevision: 0, items: [] });
+  const { result, rerender } = await renderHook((messages: ConversationMessage[]) =>
+    useChatMediaSnapshot({ ...options, messages }), { initialProps: [message] });
+  await act(() => result.current.onVisible(["native1"]));
+  await rerender([message, sent]);
+  expect(result.current.isVisible(sent)).toBe(true);
+  expect(result.current.isVisible({ ...sent, mediaSnapshotRevision: 0 })).toBe(false);
+});
+
+test("an empty snapshot before the send is recorded cannot erase the photo, but a later removal can", async () => {
+  const unavailable = { ...image, status: "unavailable" as const, revision: 3 };
+  const snapshot = (revision: number, images: ConversationMessage["images"]) => ({ ...identity, mediaRevision: revision,
+    items: [{ itemId: sent.itemId, images, snapshotRevision: revision }] });
+  mockRequest.mockResolvedValueOnce(snapshot(0, [])).mockResolvedValueOnce(snapshot(0, [unavailable])).mockResolvedValueOnce(snapshot(1, []));
+  const { result } = await renderHook(() => useChatMediaSnapshot({ ...options, messages: [sent] }));
+  expect(result.current.imagesForMessage(sent)).toEqual([image]);
+  expect(result.current.imagesForMessage({ ...sent, mediaSnapshotRevision: 0 })).toEqual([]);
+  await act(() => result.current.onVisible([]));
+  await act(() => result.current.onVisible([sent.itemId]));
+  expect(result.current.imagesForMessage(sent)).toEqual([unavailable]);
+  await act(() => result.current.onVisible([]));
+  expect(result.current.isVisible(sent)).toBe(false);
+  await act(() => result.current.onVisible([sent.itemId]));
+  expect(result.current.imagesForMessage(sent)).toEqual([]);
+});
 
 test("a stale empty snapshot cannot erase a newer live image", async () => {
   mockRequest.mockResolvedValue({ ...identity, mediaRevision: 1, items: [{ itemId: "native1", images: [], snapshotRevision: 1 }] });
