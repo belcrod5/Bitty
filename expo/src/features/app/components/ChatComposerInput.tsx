@@ -106,7 +106,7 @@ export function ChatComposerInput({
   return (
     <>
       <TouchableOpacity
-        style={styles.chatIconButton}
+        style={[styles.chatIconButton, styles.chatToolsButton]}
         accessibilityRole="button"
         accessibilityLabel={expanded ? "スラッシュコマンドを開く" : "入力ツールを表示"}
         onPress={expanded ? onOpenSlashCommands : () => setToolsRevealed(true)}
