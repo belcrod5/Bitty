@@ -51,7 +51,7 @@ export function ChatComposerInput({
   onOpenFullscreen,
   editable = true,
 }: ChatComposerInputProps) {
-  const pasteProps = useComposerImagePaste(imageInput.onImage, imageInput.onError, imageInput.scope);
+  const pasteProps = useComposerImagePaste(imageInput);
   const styles = useAppStyles();
   const { theme } = useVisualTheme();
   const latestValueRef = useRef(value);

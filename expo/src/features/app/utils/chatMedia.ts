@@ -53,9 +53,9 @@ function transferMedia(connection: MediaConnection, path: string, options: {
         request.abort(); reject(new Error("画像応答が上限を超えています。"));
       }
     };
-    request.onerror = () => reject(new Error("画像の通信に失敗しました。"));
+    request.onerror = () => reject(Object.assign(new Error("画像の通信に失敗しました。"), { status: 0 }));
     request.onabort = () => reject(new Error("画像の通信が中断されました。"));
-    request.ontimeout = () => reject(new Error("画像の通信がタイムアウトしました。"));
+    request.ontimeout = () => reject(Object.assign(new Error("画像の通信がタイムアウトしました。"), { status: 0 }));
     request.onload = () => resolve({ status: request.status, response: request.response });
     // convertRequestBody in RN supports a file URI body without reading it into JS.
     request.send(options.uri ? { uri: options.uri } as unknown as XMLHttpRequestBodyInit : undefined);
@@ -63,13 +63,31 @@ function transferMedia(connection: MediaConnection, path: string, options: {
 }
 
 export async function uploadChatImage(connection: MediaConnection, uploadId: string, uri: string, mimeType: string) {
-  const response = await transferMedia(connection, `/uploads/${encodeURIComponent(uploadId)}`,
-    { uri, mimeType, maxResponseBytes: 64 * 1024 });
-  const data = JSON.parse(String(response.response || "{}"));
-  if (response.status < 200 || response.status >= 300) throw new Error(String(data.message || data.error || `HTTP ${response.status}`));
-  const image = parseMediaImages([data.image])[0];
-  if (!image || image.status !== "ready") throw new Error("画像の保存を確認できませんでした。");
-  return { storeId: String(data.storeId), subjectId: String(data.subjectId), image };
+  const path = `/uploads/${encodeURIComponent(uploadId)}`;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const { status, response } = await transferMedia(connection, path, { uri, mimeType, maxResponseBytes: 64 * 1024 });
+      let data;
+      try { data = JSON.parse(String(response)); } catch {} // Gateways may return HTML.
+      if (status < 200 || status >= 300) {
+        throw Object.assign(new Error(String(data?.message || data?.error || `HTTP ${status}`)), { status });
+      }
+      const image = parseMediaImages([data?.image])[0];
+      if (!image || image.status !== "ready") throw new Error("画像の保存を確認できませんでした。");
+      return { storeId: String(data.storeId), subjectId: String(data.subjectId), image };
+    } catch (error) {
+      const { status } = error as { status?: number };
+      if (status === undefined || ![0, 408, 429, 500, 502, 503, 504, 520, 522, 524].includes(status)) throw error;
+      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 500 * 3 ** attempt));
+      // A lost response can mean the bytes are already safe on the Runner.
+      if (status !== 429) {
+        const receipt = await requestChatMedia<MediaIdentity & { image: unknown }>(connection, path).catch(() => null);
+        const image = parseMediaImages([receipt?.image])[0];
+        if (receipt && image?.status === "ready") return { storeId: receipt.storeId, subjectId: receipt.subjectId, image };
+      }
+      if (attempt >= 2) throw error;
+    }
+  }
 }
 
 export async function downloadChatThumbnail(connection: MediaConnection, mediaId: string, path: string, maxBytes: number) {

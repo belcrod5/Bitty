@@ -99,7 +99,7 @@ function ComposerFullscreenContent({
   onFocus,
   onBlur,
 }: ComposerFullscreenContentProps) {
-  const pasteProps = useComposerImagePaste(imageInput?.onImage, imageInput?.onError, imageInput?.scope);
+  const pasteProps = useComposerImagePaste(imageInput);
   const { theme, themeId } = useVisualTheme();
   const componentStyles = componentStylesByTheme[themeId];
   const [historyOpen, setHistoryOpen] = useState(false);

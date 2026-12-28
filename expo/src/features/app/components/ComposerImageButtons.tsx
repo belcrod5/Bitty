@@ -38,16 +38,23 @@ export function useComposerImageInput({ scope, paste, onError, selectionLimit }:
     }
   };
 
-  const pick = async (source: "camera" | "photos") => {
-    if (!current() || pending.current === requestScope || disabled) return;
+  const pick = async (source: "camera" | "photos" | string[]) => {
+    const pasted = Array.isArray(source);
+    if (!current() || (!pasted && disabled)) return;
+    if (pending.current === requestScope) {
+      if (pasted) onError("画像の準備中です。完了後にもう一度貼り付けてください。");
+      return;
+    }
     pending.current = requestScope;
     setBusyScope(requestScope);
     const native = NativeModules.BittyComposerPaste;
     const mac = Platform.OS === "macos";
     let uris: string[] = [];
     try {
-      if (!native?.stageImage || (mac && !native.pickImages)) throw new Error("画像の添付にはアプリの再ビルドが必要です。");
-      if (mac) {
+      if (!native?.stageImage || (mac && !pasted && !native.pickImages)) throw new Error("画像の添付にはアプリの再ビルドが必要です。");
+      if (pasted) {
+        uris = source;
+      } else if (mac) {
         uris = await native.pickImages(selectionLimit);
       } else {
         const ImagePicker: typeof import("expo-image-picker") = require("expo-image-picker");
@@ -68,6 +75,7 @@ export function useComposerImageInput({ scope, paste, onError, selectionLimit }:
       for (const uri of uris) {
         if (!current()) return;
         try {
+          if (uri.startsWith("data:")) throw new Error("画像の貼り付けにはアプリの再ビルドが必要です。");
           const staged: PastedImage = await native.stageImage(uri);
           if (!current()) {
             native.releaseStagedImage?.(staged.uri);
