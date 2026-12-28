@@ -21,6 +21,8 @@ afterEach(() => {
 });
 
 it.each([
+  "この人は私の先生です", "この人は私のお母さんでした", "この人はお父さんです",
+  "この人はお父さんでした", "この人は田中さんです", "この人田中さんでした", "この人は田中先生でした",
   "さっきの電話は田中さんでしたか？", "さっきの電話、田中さんではなく鈴木さんでした",
   "さっきの電話はたぶん田中さんです", "「この人は田中さんでした」", "> さっきの電話、田中さんでした",
   "さっきの電話、田中さんでした。\nよろしく", "田中さんでした",
@@ -48,10 +50,10 @@ it("offers only recent automatic unknowns with their times and uses the selected
   expect(mockRename).toHaveBeenCalledWith(other.phone, "不明", "田中さん");
 });
 
-it("resolves この人 to the sole latest unknown without another tap", async () => {
+it.each(["田中", "はるか", "しのぶ"])("resolves この人は%sさんでした to the sole latest unknown", async name => {
   mockStatus.mockResolvedValue({ enabled: true, entries: [unknown] });
-  await renameCallerFromChat("この人は田中さんでした", current);
-  expect(mockRename).toHaveBeenCalledWith(unknown.phone, "不明", "田中さん");
+  await renameCallerFromChat(`この人は${name}さんでした`, current);
+  expect(mockRename).toHaveBeenCalledWith(unknown.phone, "不明", `${name}さん`);
 });
 
 it.each(["chat", "cancel"])("allows %s when この人 could mean multiple callers", async action => {

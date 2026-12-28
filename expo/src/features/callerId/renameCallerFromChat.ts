@@ -30,13 +30,17 @@ function recentUnknown(entry: Entry): entry is Candidate {
 export function renameCallerFromChat(text: string, current: () => boolean) {
   const directory = callerDirectory;
   if (!directory?.renameEntry) return;
-  const match = /^((?:さっき|先ほど|今)の(?:電話|着信)(?:の(?:相手|人))?|この人|この番号)は?[、,， 　]*([一-鿿々ぁ-んァ-ヶーa-zA-Z]{1,16})(さん|様|先生|くん)(?:でした|です|だった)[。！!]?$/.exec(text.trim());
-  if (!match || /さん|様|先生|くん|たぶん|多分|おそらく|かも|だった|じゃなく|ではなく/.test(match[2])) return;
-  const name = match[2] + match[3];
+  const statement = text.trim();
+  // Without an explicit phone reference, accept only the exact shorthand
+  // and a simple name, not a description such as 私のお母さん.
+  const shorthand = /^この人は([一-鿿々ノヶ]{1,6}|[ぁ-んァ-ヶー]{1,8}|[a-zA-Z]{1,16})(さん)でした[。！!]?$/.exec(statement);
+  const match = shorthand ?? /^(?:(?:さっき|先ほど|今)の(?:電話|着信)(?:の(?:相手|人))?|この番号)は?[、,， 　]*([一-鿿々ぁ-んァ-ヶーa-zA-Z]{1,16})(さん|様|先生|くん)(?:でした|です|だった)[。！!]?$/.exec(statement);
+  if (!match || /さん|様|先生|くん|たぶん|多分|おそらく|かも|だった|じゃなく|ではなく/.test(match[1])) return;
+  const name = match[1] + match[2];
   return directory.getAutomaticStatus().then(async (status): Promise<Choice | { message: string }> => {
     if (!current()) return "cancel";
     const entries = status.enabled && !status.error ? status.entries.filter(recentUnknown) : [];
-    if (!entries.length && match[1] === "この人") return "chat";
+    if (!entries.length && shorthand) return "chat";
     const definite = !status.pending && entries.length === 1 && entries[0] === status.entries[0];
     const selected = definite ? entries[0] : await chooseNumber(entries, name);
     if (!current()) return "cancel";
