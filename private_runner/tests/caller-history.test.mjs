@@ -144,6 +144,66 @@ test("filters stale, outgoing, third-party and foreign calls, isolates sessions 
   assert.deepEqual(pushes.map(([token]) => token), ["one", "one"]);
 });
 
+test("only a later call gives a skipped or completed number a fresh id for device approval", async t => {
+  const { incoming, calls, tick, clients, pushes, approve } = await fixture(t);
+  const phone = "09000000001";
+  await calls();
+  incoming(phone, 3);
+  await tick();
+  const [skipped] = await calls();
+  incoming("+81 90 0000 0001", -14); // older call synced late
+  incoming(phone, -12); // duplicate of the first call
+  await tick();
+  assert.deepEqual(await calls(), [skipped]);
+  assert.equal(pushes.length, 1);
+
+  incoming("+81 90 0000 0001");
+  await tick();
+  const [next] = await calls();
+  assert.notEqual(next.id, skipped.id);
+  assert.equal((await approve(skipped.id)).status, 404);
+  await approve(next.id);
+  await t.waitFor(() => assert.equal(pushes.length, 3));
+  await tick();
+  assert.deepEqual(await calls(), [{ id: next.id, phone, state: "done", name: "架空店舗" }]);
+
+  incoming(phone);
+  await tick();
+  const [repeat] = await calls();
+  assert.notEqual(repeat.id, next.id);
+  assert.deepEqual(await calls(), [{ id: repeat.id, phone, state: "new" }]);
+  assert.equal(pushes.length, 4);
+  assert.equal(clients.length, 1);
+  await approve(repeat.id);
+  await t.waitFor(() => assert.equal(pushes.length, 5));
+  assert.equal(clients.length, 2);
+});
+
+test("repeat calls share a pending lookup and only a subsequent call can retry a failure", async t => {
+  const { incoming, calls, tick, clients, pushes, approve } = await fixture(t, { hold: true });
+  const phone = "09000000001";
+  await calls();
+  incoming(phone);
+  await tick();
+  const [{ id }] = await calls();
+  await approve(id);
+  incoming(phone);
+  await tick();
+  assert.deepEqual(await calls(), [{ id, phone, state: "pending" }]);
+  assert.equal(pushes.length, 1);
+  await t.waitFor(() => assert.ok(clients[0]?.calls.some(c => c.method === "turn/start")));
+  clients[0].close();
+  await t.waitFor(() => assert.equal(pushes.length, 2));
+  await tick();
+  assert.deepEqual(await calls(), [{ id, phone, state: "failed" }]);
+  incoming(phone);
+  await tick();
+  const [retry] = await calls();
+  assert.notEqual(retry.id, id);
+  assert.equal(retry.state, "new");
+  assert.equal(clients.length, 1);
+});
+
 test("disable aborts active work, drops queued jobs and restarts with a fresh watermark", async t => {
   const { incoming, calls, tick, clients, pushes, approve, post } = await fixture(t, { hold: true });
   await calls();

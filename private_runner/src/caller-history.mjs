@@ -14,20 +14,20 @@ function readIncoming(file, subscription, now) {
   try {
     db = new DatabaseSync(file, { readOnly: true });
     const query = db.prepare(`
-      SELECT CAST(ZADDRESS AS TEXT) AS phone FROM ZCALLRECORD
+      SELECT CAST(ZADDRESS AS TEXT) AS phone, ZDATE AS calledAt FROM ZCALLRECORD
       WHERE Z_PK > ? AND ZDATE > ? AND ZDATE <= ? AND ZORIGINATED = 0
         AND ZSERVICE_PROVIDER = 'com.apple.Telephony' COLLATE NOCASE
       ORDER BY ZDATE DESC, Z_PK DESC LIMIT 128`);
     if (!subscription) return db.prepare("SELECT COALESCE(MAX(Z_PK), 0) AS id FROM ZCALLRECORD").get().id;
     const since = Math.max(subscription.since, now - DAY);
     const rows = query.all(subscription.watermark, (since - APPLE_EPOCH) / 1000, (now - APPLE_EPOCH) / 1000);
-    const numbers = new Set();
+    const latest = new Map();
     for (const row of rows) {
       const phone = row.phone?.replace(/[\s()-]/g, "").replace(/^\+81/, "0");
-      if (/^0[1-9]\d{8,9}$/.test(phone)) numbers.add(phone);
-      if (numbers.size === 32) break;
+      if (/^0[1-9]\d{8,9}$/.test(phone) && !latest.has(phone)) latest.set(phone, row.calledAt);
+      if (latest.size === 32) break;
     }
-    return Array.from(numbers).reverse();
+    return Array.from(latest).reverse();
   } catch (error) {
     // SQLite masks the OS error on open. Only request permission for a confirmed denial.
     if (!db) {
@@ -85,10 +85,20 @@ export function createCallerHistory({
         continue;
       }
       try {
-        const numbers = readIncoming(historyFile, sub, Date.now());
-        const added = numbers.some(phone => !sub.calls.has(phone));
-        sub.calls = new Map(numbers.map(phone => [phone, sub.calls.get(phone) ??
-          { id: randomUUID(), phone, state: "new" }]));
+        const calls = new Map();
+        let added = false;
+        for (const [phone, calledAt] of readIncoming(historyFile, sub, Date.now())) {
+          const previous = sub.calls.get(phone);
+          // iOS remembers handled ids. A later call needs a fresh check unless a lookup is in flight.
+          if (!previous || (calledAt > previous.calledAt && previous.state !== "pending")) {
+            calls.set(phone, { id: randomUUID(), phone, calledAt, state: "new" });
+            added = true;
+          } else {
+            previous.calledAt = Math.max(previous.calledAt, calledAt);
+            calls.set(phone, previous);
+          }
+        }
+        sub.calls = calls;
         sub.error = null;
         if (added) void notify(sub);
       } catch (error) {
@@ -115,7 +125,7 @@ export function createCallerHistory({
     }
     if (sub.error) throw new Error(sub.error);
     sub.expires = Date.now() + DAY;
-    return [...sub.calls.values()];
+    return Array.from(sub.calls.values(), ({ calledAt, ...call }) => call);
   }
 
   // The device approves a specific id only after checking Contacts locally.
