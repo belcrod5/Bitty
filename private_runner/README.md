@@ -173,7 +173,11 @@ LAN HTTPSも使う場合は `RUNNER_LOCAL_HOSTNAME` または `RUNNER_LOCAL_URL=
 
 インストーラの `--check` はビルドとテストのみ、`--sign-only` は署名検証まで行います。署名には一意の Developer ID Application、なければ一意の Apple Development 証明書を使います。複数ある場合は `--identity` で指定します。更新時はメニューバーからアプリを終了し、同じチームの署名を使います。配置先、Bundle ID、署名の要件が変わると macOS が再許可を求める場合があります。
 
-Runner は有効化後の国内着信（国内形式または +81）を約15秒ごとに読み、直近24時間の最大128件から重複を除いた最新32番号をセッションごとにメモリに保持します。自動調査は Runner 全体で1時間に12件までです。端末から24時間確認がない場合、停止時、ログアウト時、Runner 再起動時には監視を終了し、次回の開始前の履歴は取り込みません。APNs の通知には番号を含めません。同期や通知が遅れると初回の着信には間に合いません。
+Runner は有効化後の国内着信（国内形式または +81）を約15秒ごとに読み、直近24時間の最大128件から重複を除いた最新32番号をセッションごとにメモリに保持します。自動調査は Runner 全体で1時間に12件までです。APNs の通知には番号を含めません。同期や通知が遅れると初回の着信には間に合いません。
+
+Runner 再起動後、同じログインセッションから自動調査オンの要求を受けると、有効化後の着信を再確認します。再接続までの着信や、遅れて Mac に同期された着信も対象です。Mac に届いていない着信は調査できません。自動調査をオフにした場合、ログアウトした場合、再開期限が切れた場合は、次回の開始前の履歴を取り込みません。
+
+再開用の `private_runner/logs/caller-subscriptions.json` には、セッション ID のハッシュ、有効化時刻、開始時点の DB の最大行番号、再開期限だけを保存します。電話番号や調査結果は保存しません。期限は端末からの確認後24時間で、ファイルへの更新は5分間隔のため再起動時は最大5分早く切れる場合があります。
 
 Mac の非公開データベース `~/Library/Application Support/CallHistoryDB/CallHistory.storedata` を読み取り専用で使います。`ZCALLRECORD` の `Z_PK`、`ZDATE`、`ZADDRESS`、`ZORIGINATED`、`ZSERVICE_PROVIDER` が必要で、電話回線の着信（`com.apple.Telephony`）が対象です。`call_history_unsupported` は非対応の OS や形式、`call_history_permission_denied` は読み取り権限の不足、`call_history_unavailable` は未同期などによる読み取り失敗を示します。権限を広げたくない場合は手動調査を利用できます。
 

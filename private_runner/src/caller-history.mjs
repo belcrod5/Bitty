@@ -1,11 +1,30 @@
-import { randomUUID } from "node:crypto";
-import { closeSync, openSync } from "node:fs";
+import { createHash, createHmac, randomUUID } from "node:crypto";
+import { closeSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 const DAY = 86_400_000;
 const APPLE_EPOCH = Date.UTC(2001, 0, 1);
+
+// iOS remembers handled IDs. Reproduce them without persisting calls or results.
+function callId(sub, phone, calledAt) {
+  return createHmac("sha256", sub.sessionId).update(`${sub.since}:${calledAt}:${phone}`).digest("hex");
+}
+
+function loadCheckpoints(file) {
+  const now = Date.now();
+  try {
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    return new Map(Object.entries(saved ?? {}).filter(([key, item]) =>
+      /^[a-f0-9]{64}$/.test(key) && Number.isSafeInteger(item?.watermark) && item.watermark >= 0
+      && Number.isSafeInteger(item.since) && item.since > 0 && item.since <= now
+      && Number.isSafeInteger(item.expires) && item.expires > now && item.expires <= now + DAY));
+  } catch (error) {
+    if (error.code === "ENOENT" || error instanceof SyntaxError) return new Map();
+    throw error;
+  }
+}
 
 // ZDATE is the call time, not the sync time. Check both the insertion watermark
 // and the date so neither old synced calls nor clock-skewed existing rows leak in.
@@ -47,12 +66,32 @@ export function createCallerHistory({
   enabled = process.env.BITTY_CALL_HISTORY_ENABLED === "1",
   historyFile = process.platform === "darwin"
     ? path.join(os.homedir(), "Library/Application Support/CallHistoryDB/CallHistory.storedata") : null,
-  isSessionActive, apnsClient, pushDeviceStore, lookup,
+  checkpointFile, isSessionActive, apnsClient, pushDeviceStore, lookup,
 }) {
   const subscriptions = new Map();
+  let checkpoints;
   let timer;
   let queue = Promise.resolve();
   let approvals = [];
+
+  function saveCheckpoint(key, sub) {
+    const next = new Map(checkpoints);
+    if (sub) {
+      const { since, watermark, expires } = sub;
+      // Persist at most once per five minutes per session, never extending consent beyond 24h.
+      if (expires - (next.get(key)?.expires ?? 0) < 300_000) return;
+      next.set(key, { since, watermark, expires });
+    } else if (!next.delete(key)) return;
+    for (const [id, item] of next) if (item.expires <= Date.now()) next.delete(id);
+    const temp = `${checkpointFile}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(temp, JSON.stringify(Object.fromEntries(next)), { flag: "wx", mode: 0o600 });
+      renameSync(temp, checkpointFile);
+      checkpoints = next;
+    } finally {
+      rmSync(temp, { force: true });
+    }
+  }
 
   function stop(id) {
     subscriptions.get(id)?.controller.abort();
@@ -78,29 +117,31 @@ export function createCallerHistory({
     } catch { /* The app also polls when active. */ }
   }
 
+  function refresh(sub) {
+    const calls = new Map();
+    let added = false;
+    for (const [phone, calledAt] of readIncoming(historyFile, sub, Date.now())) {
+      const previous = sub.calls.get(phone);
+      if (!previous || (calledAt > previous.calledAt && previous.state !== "pending")) {
+        calls.set(phone, { id: callId(sub, phone, calledAt), phone, calledAt, state: "new" });
+        added = true;
+      } else {
+        previous.calledAt = Math.max(previous.calledAt, calledAt);
+        calls.set(phone, previous);
+      }
+    }
+    sub.calls = calls;
+    sub.error = null;
+    return added;
+  }
+
   function poll() {
     for (const sub of subscriptions.values()) {
-      if (!active(sub)) {
-        stop(sub.sessionId);
-        continue;
-      }
       try {
-        const calls = new Map();
-        let added = false;
-        for (const [phone, calledAt] of readIncoming(historyFile, sub, Date.now())) {
-          const previous = sub.calls.get(phone);
-          // iOS remembers handled ids. A later call needs a fresh check unless a lookup is in flight.
-          if (!previous || (calledAt > previous.calledAt && previous.state !== "pending")) {
-            calls.set(phone, { id: randomUUID(), phone, calledAt, state: "new" });
-            added = true;
-          } else {
-            previous.calledAt = Math.max(previous.calledAt, calledAt);
-            calls.set(phone, previous);
-          }
-        }
-        sub.calls = calls;
-        sub.error = null;
-        if (added) void notify(sub);
+        if (!active(sub)) {
+          stop(sub.sessionId);
+          saveCheckpoint(sub.key, null);
+        } else if (refresh(sub)) void notify(sub);
       } catch (error) {
         sub.error = error.message;
       }
@@ -108,24 +149,34 @@ export function createCallerHistory({
   }
 
   function subscribe(sessionId, on) {
+    const key = createHash("sha256").update(sessionId).digest("hex");
+    checkpoints ??= loadCheckpoints(checkpointFile);
     let sub = subscriptions.get(sessionId);
-    if (!on || (sub && !active(sub))) {
+    if (!on || !enabled || (sub && !active(sub))) {
       stop(sessionId);
+      saveCheckpoint(key, null);
       if (!on) return [];
       sub = null;
     }
     if (!enabled) throw new Error("call_history_disabled");
     if (!historyFile) throw new Error("call_history_unsupported");
     if (!sub) {
-      const watermark = readIncoming(historyFile);
-      sub = { sessionId, since: Date.now(), watermark, controller: new AbortController(), calls: new Map() };
+      const saved = checkpoints.get(key);
+      const resume = saved?.expires > Date.now();
+      const { watermark, since } = resume ? saved : { watermark: readIncoming(historyFile), since: Date.now() };
+      sub = { sessionId, key, since, watermark, controller: new AbortController(), calls: new Map() };
+      // An empty first response would clear iOS's previously handled IDs.
+      if (resume) refresh(sub);
+    }
+    if (sub.error) throw new Error(sub.error);
+    sub.expires = Date.now() + DAY;
+    saveCheckpoint(key, sub);
+    if (!subscriptions.has(sessionId)) {
       subscriptions.set(sessionId, sub);
       timer ??= setInterval(poll, 15_000);
       timer.unref();
     }
-    if (sub.error) throw new Error(sub.error);
-    sub.expires = Date.now() + DAY;
-    return Array.from(sub.calls.values(), ({ calledAt, ...call }) => call);
+    return Array.from(sub.calls.values(), ({ requestId, calledAt, ...call }) => call);
   }
 
   // The device approves a specific id only after checking Contacts locally.
@@ -133,7 +184,7 @@ export function createCallerHistory({
   function approve(sessionId, { id, model, effort, systemPrompt }) {
     const sub = subscriptions.get(sessionId);
     if (!sub || !active(sub) || sub.error) return false;
-    const call = [...sub.calls.values()].find(entry => entry.id === id);
+    const call = [...sub.calls.values()].find(entry => entry.id === id || (id && entry.requestId === id));
     if (!call) return false;
     if (call.state !== "new") return true;
     approvals = approvals.filter(time => time > Date.now() - 3_600_000);
@@ -152,6 +203,10 @@ export function createCallerHistory({
       } catch {
         call.state = "failed";
       }
+      // A repeat while pending shares this result. Report the latest ID but still accept
+      // a duplicate approval for the original in-flight request.
+      call.requestId = call.id;
+      call.id = callId(sub, call.phone, call.calledAt);
       if (active(sub)) void notify(sub);
     });
     return true;

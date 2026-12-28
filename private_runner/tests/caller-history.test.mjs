@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, chmod, mkdtemp, rm } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -24,8 +24,10 @@ async function fixture(t, { hold, enabled = true, missing = false } = {}) {
   const pushes = [];
   const clients = [];
   const sessions = new Set(["one", "two"]);
-  const handler = createCallerIdHttpHandler({
+  const checkpointFile = path.join(dir, "caller-subscriptions.json");
+  const options = {
     history: {
+      checkpointFile,
       historyFile: missing ? path.join(dir, "missing.sqlite") : historyFile,
       enabled,
       isSessionActive: id => sessions.has(id),
@@ -40,7 +42,8 @@ async function fixture(t, { hold, enabled = true, missing = false } = {}) {
     },
     readJsonBody: async req => req.body,
     json: (res, status, payload) => Object.assign(res, { status, payload }),
-  });
+  };
+  let handler = createCallerIdHttpHandler(options);
   t.after(async () => {
     handler.close();
     db.close();
@@ -53,7 +56,11 @@ async function fixture(t, { hold, enabled = true, missing = false } = {}) {
     return response;
   }
   return {
-    db, pushes, clients, sessions, post, dir,
+    db, pushes, clients, sessions, post, dir, checkpointFile,
+    restart(macEnabled = enabled) {
+      handler.close();
+      handler = createCallerIdHttpHandler({ ...options, history: { ...options.history, enabled: macEnabled } });
+    },
     approve: (id, overrides, sessionId) => post({ ...settings, id, ...overrides }, sessionId, "/caller-id/auto/lookup"),
     calls: async sessionId => (await post(on, sessionId)).payload.calls,
     incoming(phone, offset = 1, from = 0, provider = "com.apple.Telephony") {
@@ -86,7 +93,7 @@ test("missing call database is not created by the reader", async t => {
 test("read denial reports only a permission code and recovers after access returns", {
   skip: process.platform === "win32" || process.getuid?.() === 0,
 }, async t => {
-  const { dir, post, calls, incoming, tick, clients, pushes } = await fixture(t);
+  const { dir, post, calls, incoming, tick, clients, pushes, restart } = await fixture(t);
   const file = path.join(dir, "calls.sqlite");
   const denied = { status: 503, payload: { error: "call_history_permission_denied" } };
   await chmod(file, 0o000);
@@ -103,6 +110,11 @@ test("read denial reports only a permission code and recovers after access retur
   assert.equal(pushes.length, 1);
   await chmod(file, 0o600);
   await tick();
+  assert.equal((await calls()).length, 1);
+  restart();
+  await chmod(file, 0o000);
+  assert.deepEqual(await post(on), denied);
+  await chmod(file, 0o600);
   assert.equal((await calls()).length, 1);
 });
 
@@ -180,7 +192,7 @@ test("only a later call gives a skipped or completed number a fresh id for devic
 });
 
 test("repeat calls share a pending lookup and only a subsequent call can retry a failure", async t => {
-  const { incoming, calls, tick, clients, pushes, approve } = await fixture(t, { hold: true });
+  const { incoming, calls, tick, clients, pushes, approve, restart } = await fixture(t, { hold: true });
   const phone = "09000000001";
   await calls();
   incoming(phone);
@@ -195,13 +207,103 @@ test("repeat calls share a pending lookup and only a subsequent call can retry a
   clients[0].close();
   await t.waitFor(() => assert.equal(pushes.length, 2));
   await tick();
-  assert.deepEqual(await calls(), [{ id, phone, state: "failed" }]);
+  // The result covers the repeat too, so the phone must remember the latest ID after restart.
+  const [failed] = await calls();
+  assert.notEqual(failed.id, id);
+  assert.deepEqual(failed, { id: failed.id, phone, state: "failed" });
+  assert.equal((await approve(id)).status, 200);
+  assert.equal((await approve(failed.id)).status, 200);
+  assert.equal((await approve(undefined)).status, 404);
+  restart();
+  assert.equal((await calls())[0].id, failed.id);
   incoming(phone);
   await tick();
   const [retry] = await calls();
-  assert.notEqual(retry.id, id);
+  assert.notEqual(retry.id, failed.id);
   assert.equal(retry.state, "new");
   assert.equal(clients.length, 1);
+});
+
+test("restart catches late sync and calls before reconnect only for the same opted-in device", async t => {
+  const { incoming, calls, tick, clients, pushes, approve, restart, checkpointFile } = await fixture(t);
+  incoming("09000000001", 2); // already stored with a future timestamp
+  await calls();
+  incoming("09000000002");
+  await tick();
+  const [original] = await calls();
+  await approve(original.id);
+  await t.waitFor(() => assert.equal(pushes.length, 2));
+  assert.equal((await calls())[0].state, "done");
+  restart();
+  incoming("09000000003");
+  await tick();
+  assert.equal(pushes.length, 2);
+  assert.deepEqual(await calls("two"), []);
+  const resumed = await calls();
+  assert.deepEqual(resumed.map(c => c.phone), ["09000000002", "09000000003"]);
+  assert.equal(resumed[0].id, original.id); // iOS drops handled IDs absent from the first reply
+  incoming("09000000004", -31); // before consent
+  incoming("09000000005", -25); // arrived after reconnect, called before restart
+  await tick();
+  assert.deepEqual((await calls()).map(c => c.phone), ["09000000002", "09000000005", "09000000003"]);
+  assert.deepEqual(await calls("two"), []);
+  assert.equal(clients.length, 1);
+  const saved = await readFile(checkpointFile, "utf8");
+  assert.doesNotMatch(saved, /09000000|架空店舗|"one"|"two"/);
+  incoming(original.phone);
+  await tick();
+  assert.notEqual((await calls()).find(c => c.phone === original.phone).id, original.id);
+});
+
+test("off before reconnect, an expired checkpoint and malformed data never backfill calls", async t => {
+  const { incoming, calls, post, tick, restart, checkpointFile } = await fixture(t);
+  await calls();
+  restart();
+  await post(off);
+  incoming("09000000001");
+  await tick();
+  restart();
+  assert.deepEqual(await calls(), []);
+  restart();
+  await tick(86_400_000);
+  incoming("09000000002");
+  await tick();
+  assert.deepEqual(await calls(), []);
+  restart();
+  await writeFile(checkpointFile, "{");
+  incoming("09000000003");
+  await tick();
+  restart();
+  assert.deepEqual(await calls(), []);
+  await tick();
+  assert.deepEqual(await calls(), []);
+});
+
+test("a poll with the Mac integration disabled discards the prior opt-in boundary", async t => {
+  const { incoming, calls, post, tick, restart } = await fixture(t);
+  await calls();
+  restart(false);
+  assert.deepEqual(await post(on), { status: 503, payload: { error: "call_history_disabled" } });
+  incoming("09000000001");
+  await tick();
+  restart();
+  assert.deepEqual(await calls(), []);
+});
+
+test("a failed off write stops polling and remains retryable before re-enabling", async t => {
+  const { incoming, calls, post, tick, restart, checkpointFile, pushes } = await fixture(t);
+  await calls();
+  await rm(checkpointFile);
+  await mkdir(checkpointFile); // prevent atomic replacement
+  assert.deepEqual(await post(off), { status: 503, payload: { error: "call_history_unavailable" } });
+  incoming("09000000001");
+  await tick();
+  assert.equal(pushes.length, 0);
+  await rm(checkpointFile, { recursive: true });
+  assert.equal((await post(off)).status, 200);
+  assert.deepEqual(JSON.parse(await readFile(checkpointFile, "utf8")), {});
+  restart();
+  assert.deepEqual(await calls(), []);
 });
 
 test("disable aborts active work, drops queued jobs and restarts with a fresh watermark", async t => {
