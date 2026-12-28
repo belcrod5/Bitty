@@ -76,6 +76,8 @@ test("sinceCursor with no appended rows returns an empty delta and a reusable la
     sinceCursor: snapshot.latestCursor,
   });
   assert.deepEqual(delta.messages, []);
+  assert.equal(delta.diagnostics.scannedLineCount, 0);
+  assert.equal(delta.diagnostics.bytesRead, 0);
   assert.equal(delta.moreAfter, false);
   assert.equal(delta.olderCursor, null);
   assert.equal(typeof delta.latestCursor, "string");

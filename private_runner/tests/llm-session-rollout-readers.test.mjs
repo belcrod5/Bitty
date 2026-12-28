@@ -189,6 +189,23 @@ function tokenRecord(index, totalOutput, lastOutput) {
   };
 }
 
+test("finds the latest context usage across a long tool result without exceeding the search limit", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "bitty-context-usage-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "rollout.jsonl");
+  const usage = (tokens) => JSON.stringify({
+    type: "event_msg",
+    payload: { type: "token_count", info: { model_context_window: 1000, last_token_usage: { total_tokens: tokens } } },
+  });
+  const output = JSON.stringify({ type: "response_item", payload: { output: "x".repeat(80 * 1024) } });
+  await fs.writeFile(file, [usage(10), usage(20), output, ""].join("\n"));
+  const readers = createReaders();
+  assert.equal(await readers.readSessionContextUsageFromRolloutFile(file, { maxBytes: 32 * 1024 }), null);
+  assert.equal((await readers.readSessionContextUsageFromRolloutFile(file)).totalTokens, 20);
+  await fs.appendFile(file, usage(30));
+  assert.equal((await readers.readSessionContextUsageFromRolloutFile(file)).totalTokens, 30);
+});
+
 test("restores measured turn output only on each final assistant message", async (t) => {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "bitty-history-output-usage-"));
   t.after(() => fs.rm(tempDir, { recursive: true, force: true }));

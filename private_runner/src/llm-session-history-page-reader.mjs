@@ -477,6 +477,7 @@ export function createLlmSessionHistoryPageReader(deps) {
       let lookbehindLineCount = 0;
       let nextNewerLineStart = endOffset;
       const hasConfirmedPage = () => {
+        if (candidates.length <= limit) return false;
         const resolved = resolveMessageCandidates(candidates, scannedLineCount, false);
         return resolved.length > limit && resolved.slice(0, limit + 1).every((item) => item.confirmed);
       };
@@ -498,7 +499,8 @@ export function createLlmSessionHistoryPageReader(deps) {
           && (!pendingUsageBoundary || lookbehindLineCount >= DELTA_OUTCOME_LOOKBEHIND_MAX_RECORDS)
         )
         : hasConfirmedPage() && (!pendingUsageBoundary || usageLookbehindLineCount >= DELTA_OUTCOME_LOOKBEHIND_MAX_RECORDS));
-      const scan = await scanLinesBackward(handle, endOffset, (line, start) => {
+      // A validated cursor at EOF has no appended records to pair with earlier rows.
+      const scan = await scanLinesBackward(handle, sinceOffset === fileSize ? 0 : endOffset, (line, start) => {
         scannedLineCount += 1;
         if (pendingUsageBoundary) usageLookbehindLineCount += 1;
         const lineEnd = nextNewerLineStart;

@@ -259,26 +259,17 @@ export function createLlmSessionRolloutReaders(deps) {
     }
   }
 
-  async function readRolloutTextWithByteLimit(filePath, maxBytes) {
+  async function readRolloutTail(filePath, maxBytes) {
     const handle = await openLlmSessionRollout(filePath);
     try {
       const size = Number((await handle.stat()).size || 0);
       const start = Math.max(0, size - maxBytes);
-      const readLength = size - start;
-      if (readLength <= 0) return "";
-      const buffer = Buffer.alloc(readLength);
-      const { bytesRead } = await handle.read(buffer, 0, readLength, start);
-      if (!bytesRead) return "";
-      let text = buffer.toString("utf8", 0, bytesRead);
-      if (start > 0) {
-        const firstLineBreak = text.indexOf("\n");
-        if (firstLineBreak >= 0) {
-          text = text.slice(firstLineBreak + 1);
-        } else {
-          text = "";
-        }
-      }
-      return text;
+      const buffer = Buffer.alloc(size - start);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
+      // Skip a partial record at the start of the window.
+      const newline = start > 0 ? buffer.indexOf(0x0a) : -1;
+      if (start > 0 && newline < 0) return { text: "", truncated: true };
+      return { text: buffer.toString("utf8", newline + 1, bytesRead), truncated: start > 0 };
     } finally {
       await handle.close().catch(() => {});
     }
@@ -570,7 +561,7 @@ export function createLlmSessionRolloutReaders(deps) {
     const parseTailMeta = async (readBytes) => {
       let tailText = "";
       try {
-        tailText = await readRolloutTextWithByteLimit(filePath, readBytes);
+        tailText = (await readRolloutTail(filePath, readBytes)).text;
       } catch {
         return parseSessionMetaFromRolloutText("", { preferLastTurnContext: true });
       }
@@ -700,30 +691,33 @@ export function createLlmSessionRolloutReaders(deps) {
       16 * 1024,
       Number(opts?.maxBytes || sessionRolloutMaxReadBytes)
     );
-    let text = "";
-    try {
-      text = await readRolloutTextWithByteLimit(filePath, maxBytes);
-    } catch (err) {
-      if (String(err?.code || "").toUpperCase() === "ENOENT") {
-        return null;
-      }
-      throw err;
-    }
-    if (!text) return null;
-    const lines = text.split(/\r?\n/).filter((line) => line.trim().length > 0);
-    for (let i = lines.length - 1; i >= 0; i -= 1) {
-      let parsed = null;
+    // Recent token_count records normally fit in one chunk. Keep the original
+    // search bound for long tool output and records crossing the chunk boundary.
+    let readBytes = Math.min(64 * 1024, maxBytes);
+    while (true) {
+      let tail;
       try {
-        parsed = JSON.parse(lines[i]);
-      } catch {
-        continue;
+        tail = await readRolloutTail(filePath, readBytes);
+      } catch (err) {
+        if (String(err?.code || "").toUpperCase() === "ENOENT") return null;
+        throw err;
       }
-      if (String(parsed?.type || "").trim() !== "event_msg") continue;
-      const payload = parsed?.payload && typeof parsed.payload === "object" ? parsed.payload : null;
-      const contextUsage = parseSessionContextUsageFromTokenCountPayload(payload);
-      if (contextUsage) return contextUsage;
+      const lines = tail.text.split("\n");
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        if (!lines[i].trim()) continue;
+        let parsed;
+        try {
+          parsed = JSON.parse(lines[i]);
+        } catch {
+          continue;
+        }
+        if (String(parsed?.type || "").trim() !== "event_msg") continue;
+        const contextUsage = parseSessionContextUsageFromTokenCountPayload(parsed?.payload);
+        if (contextUsage) return contextUsage;
+      }
+      if (!tail.truncated || readBytes >= maxBytes) return null;
+      readBytes = maxBytes;
     }
-    return null;
   }
 
   async function readCliSessionSummaryFromRolloutFile(filePath) {

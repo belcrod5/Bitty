@@ -2248,7 +2248,10 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       });
       if (!isLatestRestoreRequest()) return false;
       markSessionRestoreThreadReadStarted(perf);
-      const fetched = await fetchRunnerSessionMessagesCached(nextSessionId, directory, { backendId });
+      const fetched = await fetchRunnerSessionMessagesCached(nextSessionId, directory, {
+        backendId,
+        isCurrentHydration: isLatestRestoreRequest,
+      });
       const restored = reconcileRestoredTurn(fetched, getConversationRuntimeSnapshot(nextSessionId)?.request);
       const restoredDirectory = parseLlmDirectory(restored.cwd || directory);
       logSessionRestoreThreadReadDone({
@@ -5457,8 +5460,8 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     const panelAtHydrationStart = panelRuntimeEntriesByIdRef.current[panelId]?.snapshot;
     const expectedSettingsRevision = panelAtHydrationStart?.selectedSessionId === sessionId
       ? panelAtHydrationStart.settingsRevision : undefined;
-    const runtimeAtHydrationStart = getConversationRuntimeSnapshot(sessionId);
-    const requestStartedAtMsAtHydrationStart = Number(runtimeAtHydrationStart?.request?.startedAtMs) || null;
+    const runtimeAtHydrationStart = getConversationRuntimePreview(sessionId);
+    const requestStartedAtMsAtHydrationStart = runtimeAtHydrationStart?.requestStartedAtMs ?? null;
     logSessionDiag("panel_runtime_hydrate_start", {
       diagnosticCycleId,
       panelId,
@@ -5483,7 +5486,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       modelRefHint,
       reasoningEffortHint,
       contextUsedPctHint,
-      runtimeConversationMessageCount: runtimeAtHydrationStart?.conversationMessages.length ?? 0,
+      runtimeConversationMessageCount: runtimeAtHydrationStart?.messageCount ?? 0,
     }));
     logSessionDiag("mini_board_hydrate_request_received", {
       diagnosticCycleId,
@@ -5496,19 +5499,29 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     }, { throttleMs: 0, detailed: true });
     const { isCurrent: isCurrentHydration, finish } = beginPanelHydration(panelId, params.signal);
     try {
+      const restoreMessages = (rows: RunnerSessionMessagesResult["messages"]) => {
+        const messages = buildRestoredPanelConversation({ messages: rows, panelId, sessionId });
+        return {
+          rows,
+          conversation: messages.filter((message) => !message.inheritedFromParent),
+          inheritedConversation: messages.filter((message) => message.inheritedFromParent),
+        };
+      };
+      let cached: ReturnType<typeof restoreMessages> | undefined;
       const fetched = await fetchRunnerSessionMessagesCached(sessionId, directory, {
         backendId,
         isCurrentHydration: panelId === DRAWER_SESSION_POPUP_PANEL_ID || runtimeAtHydrationStart?.isResponding
           ? isCurrentHydration : undefined,
         onCached: (messages) => {
           if (!isCurrentHydration()) return;
-          const preview = buildRestoredPanelConversation({ messages, panelId, sessionId });
+          const preview = restoreMessages(messages);
+          cached = preview;
           setPanelRuntimeEntriesById((entries) => {
             const entry = entries[panelId];
             if (!entry || String(entry.snapshot.selectedSessionId || "") !== sessionId || !entry.snapshot.isHydrating) return entries;
             return { ...entries, [panelId]: { ...entry, snapshot: { ...entry.snapshot,
-              conversationMessages: preview.filter((message) => !message.inheritedFromParent),
-              inheritedConversationMessages: preview.filter((message) => message.inheritedFromParent),
+              conversationMessages: preview.conversation,
+              inheritedConversationMessages: preview.inheritedConversation,
               historyVerified: false,
             } } };
           });
@@ -5555,17 +5568,9 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         ).trim();
       rememberKnownCodexThreadId(resolvedSessionId || sessionId);
       const markerSessionId = resolvedSessionId || sessionId;
-      const restoredConversation = buildRestoredPanelConversation({
-        messages: Array.isArray(restored.messages) ? restored.messages : [],
-        panelId,
-        sessionId: resolvedSessionId || sessionId,
-      });
-      const inheritedConversation = restoredConversation.filter(
-        (message) => message.inheritedFromParent === true
-      );
-      const conversation = restoredConversation.filter(
-        (message) => message.inheritedFromParent !== true
-      );
+      // A verified empty delta retains the cached rows. Only the live state and metadata need refreshing.
+      const { conversation, inheritedConversation } = cached && cached.rows === restored.messages
+        ? cached : restoreMessages(Array.isArray(restored.messages) ? restored.messages : []);
       const firstConversation = conversation[0];
       const lastConversation = conversation.length > 0 ? conversation[conversation.length - 1] : null;
       logSessionDiag("mini_board_hydrate_loaded_messages", {
@@ -5682,7 +5687,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         sessionId,
         snapshot,
         expectedRequestStartedAtMs,
-        currentRequestStartedAtMs: Number(getConversationRuntimeSnapshot(snapshot.selectedSessionId)?.request?.startedAtMs) || null,
+        currentRequestStartedAtMs: getConversationRuntimePreview(snapshot.selectedSessionId)?.requestStartedAtMs ?? null,
         expectedSettingsRevision,
       }));
       if (!runtimeAfterHydration) return "superseded" as const;
@@ -5758,6 +5763,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     createEmptyPanelRuntimeSnapshot,
     createPanelRuntimeSnapshot,
     fetchRunnerSessionMessagesCached,
+    getConversationRuntimePreview,
     getConversationRuntimeSnapshot,
     logSessionDiag,
     registerSessionHistoryPage,

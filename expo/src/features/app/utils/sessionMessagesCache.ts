@@ -67,6 +67,7 @@ export function mergeSessionMessageRows(
   cachedRows: RunnerSessionMessage[],
   deltaRows: RunnerSessionMessage[],
 ): RunnerSessionMessage[] {
+  if (deltaRows.length === 0) return cachedRows;
   const rows = [...cachedRows];
   const indexByItemId = new Map<string, number>();
   rows.forEach((row, index) => {

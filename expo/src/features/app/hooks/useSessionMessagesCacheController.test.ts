@@ -152,6 +152,23 @@ describe("fetchRunnerSessionMessagesCached", () => {
     expect(second.moreAfter).toBe(false);
   });
 
+  it("retains the preview rows on an empty delta while refreshing server metadata", async () => {
+    const fetch = jest.fn()
+      .mockResolvedValueOnce(makeResult({ messages: [row("a", "first")], latestCursor: "cursor-1" }))
+      .mockResolvedValueOnce(makeResult({ messages: [], latestCursor: "cursor-2", contextUsedPct: 53 }))
+      .mockResolvedValueOnce(makeResult({ messages: [row("a", "updated")], latestCursor: "cursor-3" }));
+    const controller = makeController(fetch);
+    await controller.fetchRunnerSessionMessagesCached(SESSION_ID);
+    const onCached = jest.fn();
+    const verified = await controller.fetchRunnerSessionMessagesCached(SESSION_ID, undefined, { onCached });
+    expect(verified.messages).toBe(onCached.mock.calls[0][0]);
+    expect(verified.contextUsedPct).toBe(53);
+    const changed = await controller.fetchRunnerSessionMessagesCached(SESSION_ID);
+    expect(fetch).toHaveBeenLastCalledWith(SESSION_ID, undefined, { sinceCursor: "cursor-2" });
+    expect(changed.messages[0].content).toBe("updated");
+    expect(verified.messages[0].content).toBe("first");
+  });
+
   it("recovers a missing live answer from history and keeps it across restart", async () => {
     const question = row("question", "Which?", { questions: [{ title: "Which?", options: ["A", "B"] }] });
     const answer = row("msg_answer", "Which?: B", { role: "user" });
@@ -688,7 +705,7 @@ describe("verified owner cache boundary", () => {
   });
 });
 
-describe("popup history across Runner reconnection", () => {
+describe("session history across Runner reconnection", () => {
   function deferred<T>() {
     let resolve!: (value: T) => void;
     const promise = new Promise<T>((done) => { resolve = done; });
@@ -709,6 +726,27 @@ describe("popup history across Runner reconnection", () => {
     }), { initialProps: "token" });
     return { ...hook, snapshot, verify, notify: () => notify() };
   }
+
+  it.each([true, false])("retries startup history after owner verification only for the current selection (current=%s)", async (current) => {
+    const pending = deferred<RunnerSessionMessagesResult>();
+    const fresh = makeResult({ messages: [row("fresh", "latest")] });
+    const fetch = jest.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(fresh);
+    const { result, verify } = await setup(fetch);
+    let selected = SESSION_ID;
+    const request = result.current.fetchRunnerSessionMessagesCached(SESSION_ID, "/workspace", {
+      backendId: "codex", isCurrentHydration: () => selected === SESSION_ID,
+    });
+    if (!current) selected = "other";
+    await act(async () => verify.resolve({ storeId: "store", subjectId: "owner" }));
+    pending.resolve(makeResult());
+    if (current) {
+      await expect(request).resolves.toEqual(fresh);
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } else {
+      await expect(request).rejects.toMatchObject({ code: "stale_cache_scope" });
+      expect(fetch).toHaveBeenCalledTimes(1);
+    }
+  });
 
   it("keeps the same popup request through socket generation and cache verification changes", async () => {
     const first = deferred<RunnerSessionMessagesResult>();
