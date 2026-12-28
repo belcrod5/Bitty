@@ -1,3 +1,4 @@
+import { isCodexModelId } from "./codex-turn-execution.mjs";
 import { requireRunnerAuthentication } from "./runner-login-http.mjs";
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
@@ -76,7 +77,7 @@ export function createSttSettingsService({ filePath, fileSystem = fs }) {
 
 function validCorrection(value) {
   return value && typeof value === "object" && !Array.isArray(value)
-    && typeof value.model === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,99}$/.test(value.model)
+    && isCodexModelId(value.model)
     && typeof value.effort === "string" && /^[a-z]{2,10}$/.test(value.effort);
 }
 

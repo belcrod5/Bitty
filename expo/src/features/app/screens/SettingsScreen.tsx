@@ -12,6 +12,7 @@ import { useAppStyles } from "../styles";
 import { KeyboardAvoidingView } from "../keyboardController";
 import { SettingsSelect } from "../components/SettingsSelect";
 import { AlarmScreen } from "../../alarms/AlarmScreen";
+import { CallerIdSettingsScreen } from "../../callerId/CallerIdSettingsScreen";
 import { ICloudCalendarSettingsScreen } from "./ICloudCalendarSettingsScreen";
 import { RunnerLoginSettings } from "../components/RunnerLoginSettings";
 import { useVisualTheme } from "../theme/VisualThemeContext";
@@ -21,8 +22,7 @@ export function SettingsScreen() {
   const styles = useAppStyles();
   const { themeId, selectTheme } = useVisualTheme();
   const { openSkiaBoardScreen, openDrawer, openCloudflareTunnelMonitorScreen } = useAppShell();
-  const [alarmsOpen, setAlarmsOpen] = useState(false);
-  const [iCloudOpen, setICloudOpen] = useState(false);
+  const [page, setPage] = useState<"alarms" | "iCloud" | "callerId" | null>(null);
   const [buildStampCopied, setBuildStampCopied] = useState(false);
   const buildStampCopiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -37,8 +37,10 @@ export function SettingsScreen() {
     buildStampCopiedTimerRef.current = setTimeout(() => setBuildStampCopied(false), 2000);
   };
 
-  if (alarmsOpen) return <AlarmScreen onBack={() => setAlarmsOpen(false)} />;
-  if (iCloudOpen) return <ICloudCalendarSettingsScreen onBack={() => setICloudOpen(false)} />;
+  const onBack = () => setPage(null);
+  if (page === "alarms") return <AlarmScreen onBack={onBack} />;
+  if (page === "iCloud") return <ICloudCalendarSettingsScreen onBack={onBack} />;
+  if (page === "callerId") return <CallerIdSettingsScreen onBack={onBack} />;
 
   return (
     <KeyboardAvoidingView
@@ -65,10 +67,17 @@ export function SettingsScreen() {
         <Text style={styles.settingsTitle}>設定</Text>
       </View>
       {Platform.OS === "ios" && <View style={styles.settingsGroup}>
-        <TouchableOpacity style={styles.settingsRow} onPress={() => setAlarmsOpen(true)} accessibilityRole="button" accessibilityLabel="アラーム">
+        <TouchableOpacity style={[styles.settingsRow, styles.settingsRowDivider]} onPress={() => setPage("alarms")} accessibilityRole="button" accessibilityLabel="アラーム">
           <View style={styles.settingsRowLabelWrap}>
             <Text style={styles.settingsRowLabel}>アラーム</Text>
             <Text style={styles.settingsRowDescription}>曜日・スヌーズ・グループを設定</Text>
+          </View>
+          <Text style={styles.settingsActionText}>開く ›</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.settingsRow} onPress={() => setPage("callerId")} accessibilityRole="button" accessibilityLabel="着信識別">
+          <View style={styles.settingsRowLabelWrap}>
+            <Text style={styles.settingsRowLabel}>着信識別</Text>
+            <Text style={styles.settingsRowDescription}>番号を調べて次回の着信に名前を表示</Text>
           </View>
           <Text style={styles.settingsActionText}>開く ›</Text>
         </TouchableOpacity>
@@ -97,7 +106,7 @@ export function SettingsScreen() {
         <View style={styles.settingsGroup}><SpeechRecognitionSettings /></View>
       </View>
       <View style={styles.settingsSection}><View style={styles.settingsGroup}>
-        <TouchableOpacity style={styles.settingsRow} onPress={() => setICloudOpen(true)} accessibilityRole="button" accessibilityLabel="iCloudを認証">
+        <TouchableOpacity style={styles.settingsRow} onPress={() => setPage("iCloud")} accessibilityRole="button" accessibilityLabel="iCloudを認証">
           <View style={styles.settingsRowLabelWrap}><Text style={styles.settingsRowLabel}>iCloudカレンダー</Text>
             <Text style={styles.settingsRowDescription}>アプリを閉じている間も予定を読み書きする</Text></View>
           <Text style={styles.settingsActionText}>iCloudを認証 ›</Text>

@@ -7,7 +7,7 @@ function fixture(overrides = {}) {
   const timers = [], sent = [], removed = [];
   const notifier = createWidgetRefreshNotifier({ enabled: true, now: () => now,
     schedule: (callback, delay) => { const timer = { callback, delay }; timers.push(timer); return timer; },
-    deviceStore: { listDevices: async () => [{ deviceId: "device", apnsToken: "TOKEN", env: "sandbox" }],
+    deviceStore: { listDevices: async () => [{ deviceId: "device", apnsToken: "TOKEN", authSessionId: "widget-session", env: "sandbox" }],
       removeDevice: async (id) => removed.push(id) },
     apnsClient: { sendToDevice: async (...args) => { sent.push(args); return { ok: true }; } }, ...overrides });
   return { notifier, timers, sent, removed, setNow: (value) => { now = value; } };
@@ -19,7 +19,7 @@ test("coalesces changes and sends only opaque silent hints within the 3/hour bud
   assert.equal(f.timers.length, 1); assert.equal(f.timers[0].delay, 0);
   await f.timers.shift().callback();
   assert.deepEqual(f.sent[0], ["TOKEN", { aps: { "content-available": 1 }, bittyWidgetRefresh: 1 },
-    { env: "sandbox", pushType: "background", priority: 5, collapseId: "bitty-widget-refresh" }]);
+    { authSessionId: "widget-session", env: "sandbox", pushType: "background", priority: 5, collapseId: "bitty-widget-refresh" }]);
   f.setNow(60_000); f.notifier.changed(); f.notifier.changed();
   assert.equal(f.timers.length, 1); assert.equal(f.timers[0].delay, 19 * 60_000);
   f.setNow(20 * 60_000); await f.timers.shift().callback();

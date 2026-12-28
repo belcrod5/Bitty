@@ -35,7 +35,7 @@ jobs:
 
       - name: Test Runner login UI and credential boundaries
         working-directory: expo
-        run: npx jest --runInBand --silent src/features/app/components/RunnerLoginSettings.test.tsx src/features/app/hooks/useRunnerSessionLifecycle.test.tsx src/features/app/screens/RunnerLoginScreen.test.tsx src/features/app/screens/SettingsScreen.test.tsx src/features/app/screens/CloudflareTunnelMonitorScreen.test.tsx src/features/app/utils/runnerLogin.test.ts src/features/app/utils/secureRunnerCredentials.test.ts src/features/app/utils/cloudflareAccessFetch.test.ts src/features/app/ttsAudio.test.ts
+        run: npx jest --runInBand --silent src/features/app/components/RunnerLoginSettings.test.tsx src/features/app/hooks/useRunnerSessionLifecycle.test.tsx src/features/app/screens/RunnerLoginScreen.test.tsx src/features/app/screens/SettingsScreen.test.tsx src/features/callerId src/features/app/screens/CloudflareTunnelMonitorScreen.test.tsx src/features/app/utils/runnerLogin.test.ts src/features/app/utils/secureRunnerCredentials.test.ts src/features/app/utils/cloudflareAccessFetch.test.ts src/features/app/ttsAudio.test.ts
 
       - name: Test iCloud settings, native calendar and alarm sync
         working-directory: expo
@@ -72,6 +72,9 @@ jobs:
       - name: Test structured Codex questions and rollout history
         run: node --test private_runner/tests/codex-questions.test.mjs private_runner/tests/llm-session-rollout-readers.test.mjs private_runner/tests/agent-transport.test.mjs private_runner/tests/approval-push-service.test.mjs
 
+      - name: Test Bitty Runner installation and caller lookup
+        run: node --test private_runner/tests/macos-runner-installer.test.mjs private_runner/tests/caller-history.test.mjs private_runner/tests/caller-id.test.mjs
+
       - name: Test Runner authentication and local control
         run: node --test private_runner/tests/runner-login.test.mjs private_runner/tests/runner-login-cli.test.mjs private_runner/tests/runner-login-location.test.mjs private_runner/tests/runner-local-https.test.mjs private_runner/tests/runner-control-cli.test.mjs private_runner/tests/runner-websocket-upgrade.test.mjs
 
@@ -92,6 +95,7 @@ jobs:
           bash -n scripts/worktree/bootstrap-local.sh
           bash -n private_runner/run-local.sh
           bash -n private_runner/scripts/build-macos-desktop-control.sh
+          bash -n private_runner/scripts/install-macos-runner.sh
           bash -n scripts/ios/build-expo-ios-device.sh
           bash -n scripts/maestro/prepare-ios-simulator.sh
           bash -n scripts/maestro/run-ios-simulator.sh

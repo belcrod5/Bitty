@@ -4,6 +4,7 @@ import { getVoiceControl } from "../appControl/voiceControl";
 import { useBrowserControl } from "./hooks/useBrowserControl";
 import { BrowserControlContext } from "./contexts/BrowserControlContext";
 import { RunnerLoginScreen } from "./screens/RunnerLoginScreen";
+import { useAutomaticCallerSync } from "../callerId/callerDirectory";
 import { useAlarmSync } from "../alarms/alarmService";
 import { useRunnerSessionLifecycle } from "./hooks/useRunnerSessionLifecycle";
 import { WidgetSnapshotPublisher } from "./components/WidgetSnapshotPublisher";
@@ -658,6 +659,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     sessionToken: runnerToken,
     onSessionInvalid,
   });
+  useAutomaticCallerSync(settingsLoaded && runnerSessionVerified);
   useAlarmSync({ runnerUrl, runnerToken: runnerSessionVerified ? runnerToken : "" }, runnerWebSocketManager);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sessionDeepLinkJumpTarget, setSessionDeepLinkJumpTarget] =

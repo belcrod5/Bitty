@@ -1,6 +1,7 @@
 import { selectableQuestionId } from "../utils/sessionRuntimeStatus";
 import { parseSlashCommandInput } from "../utils/statusText";
 import { useRunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketContext";
+import { renameCallerFromChat } from "../../callerId/renameCallerFromChat";
 import { useChatMediaDraft } from "../hooks/useChatMediaDraft";
 import { useChatMediaSnapshot } from "../hooks/useChatMediaSnapshot";
 import { useChatUserInput } from "../hooks/useChatUserInput";
@@ -1239,6 +1240,28 @@ export function ChatScreen({
     transcriptForView,
     usesPanelComposerState,
   ]);
+  // Only the iPhone composer button can change caller labels. Dictation,
+  // queued sends, retries and replies to agent questions use the regular path.
+  const choosingCaller = useRef(false);
+  const sendComposerText = async () => {
+    if (choosingCaller.current) return;
+    const current = () => replyDraftRef.current.scope === replyDraftScope && replyDraftRef.current.text === transcriptForView;
+    const rename = mediaDraft.images.length || mediaDraft.retryReady || mediaDraft.unknown || replyRequest
+      ? undefined : renameCallerFromChat(transcriptForView, current);
+    if (!rename) return sendReplyTranscriptByPanel();
+    choosingCaller.current = true;
+    try {
+      const result = await rename;
+      if (result === "cancel" || !current()) return;
+      if (result === "chat") return sendReplyTranscriptByPanel();
+      replyDraftRef.current.changeText("");
+      showChatBottomToast("assistant", result.message);
+    } catch {
+      showChatBottomToast("assistant", "着信名を変更できませんでした。設定の「着信識別」を確認してください。");
+    } finally {
+      choosingCaller.current = false;
+    }
+  };
   const sendAnswer = async (value = transcriptForView, onAccepted?: () => void) => {
     if (!replyRequest || !canReply || !value.trim()) return;
     setSendingReply(replyRequest);
@@ -2671,7 +2694,7 @@ export function ChatScreen({
                       return;
                     }
                     chatComposerInputRef.current?.blur();
-                    sendReplyTranscriptByPanel();
+                    void sendComposerText();
                     return;
                   }
                   streamingStt.start();
