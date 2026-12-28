@@ -152,12 +152,39 @@ describe("fetchRunnerSessionMessagesCached", () => {
     expect(second.moreAfter).toBe(false);
   });
 
-  it("recovers a missing live answer from history and keeps it across restart", async () => {
+  it("retains the preview rows on an empty delta while refreshing server metadata", async () => {
+    const fetch = jest.fn()
+      .mockResolvedValueOnce(makeResult({ messages: [row("a", "first")], latestCursor: "cursor-1" }))
+      .mockResolvedValueOnce(makeResult({ messages: [], latestCursor: "cursor-2", contextUsedPct: 53 }))
+      .mockResolvedValueOnce(makeResult({ messages: [row("a", "updated")], latestCursor: "cursor-3" }));
+    const controller = makeController(fetch);
+    await controller.fetchRunnerSessionMessagesCached(SESSION_ID);
+    const onCached = jest.fn();
+    const verified = await controller.fetchRunnerSessionMessagesCached(SESSION_ID, undefined, { onCached });
+    expect(verified.messages).toBe(onCached.mock.calls[0][0]);
+    expect(verified.contextUsedPct).toBe(53);
+    const changed = await controller.fetchRunnerSessionMessagesCached(SESSION_ID);
+    expect(fetch).toHaveBeenLastCalledWith(SESSION_ID, undefined, { sinceCursor: "cursor-2" });
+    expect(changed.messages[0].content).toBe("updated");
+    expect(verified.messages[0].content).toBe("first");
+  });
+
+  it("keeps inherited rows, images and a live answer across a delta and cached reopen", async () => {
+    const inherited = row("parent", "親の発言", { inheritedFromParent: true });
+    const running = row("command", "", { commandExecution: { command: "ls", status: "running", exitCode: null } });
+    const image = row("photo", "", {
+      role: "user",
+      images: [{ type: "image", mediaId: "photo-1", mimeType: "image/png", byteSize: 123, width: 16, height: 24, status: "ready", revision: 1 }],
+      mediaIdentity: { storeId: "store", subjectId: "owner" },
+      mediaSnapshotRevision: 7,
+    });
     const question = row("question", "Which?", { questions: [{ title: "Which?", options: ["A", "B"] }] });
     const answer = row("msg_answer", "Which?: B", { role: "user" });
-    const followup = row("followup", "Done");
+    const followup = row("followup", "Done", { outputTokens: 23 });
+    const original = [inherited, running, image, question];
+    const expected = [...original, answer, followup];
     const fetchMock = jest.fn()
-      .mockResolvedValueOnce(makeResult({ messages: [question] }))
+      .mockResolvedValueOnce(makeResult({ messages: original }))
       .mockResolvedValueOnce(makeResult({ messages: [answer, followup], latestCursor: "cursor-2" }))
       .mockResolvedValueOnce(makeResult({ latestCursor: "cursor-2" }));
     const controller = makeController(fetchMock);
@@ -165,10 +192,12 @@ describe("fetchRunnerSessionMessagesCached", () => {
     const refreshed = await controller.fetchRunnerSessionMessagesCached(SESSION_ID);
     await controller.flushPendingWrites();
     const restarted = makeController(fetchMock);
-    const reopened = await restarted.fetchRunnerSessionMessagesCached(SESSION_ID);
+    const onCached = jest.fn();
+    const reopened = await restarted.fetchRunnerSessionMessagesCached(SESSION_ID, undefined, { onCached });
     await restarted.flushPendingWrites();
-    expect(refreshed.messages).toEqual([question, answer, followup]);
-    expect(reopened.messages).toEqual([question, answer, followup]);
+    expect(refreshed.messages).toEqual(expected);
+    expect(onCached).toHaveBeenCalledWith(expected);
+    expect(reopened.messages).toEqual(expected);
   });
 
   it("passes older paging requests through without touching the cache", async () => {
@@ -246,6 +275,21 @@ describe("fetchRunnerSessionMessagesCached", () => {
     });
     expect(second.messages.map((item) => item.itemId)).toEqual(["a", "b", "c"]);
     expect(second.latestCursor).toBe("cursor-3");
+  });
+
+  it("rejects a different session on a later delta page before publishing or persisting it", async () => {
+    const recovered = makeResult({ messages: [row("correct", "Current session")], latestCursor: "good" });
+    const fetch = jest.fn()
+      .mockResolvedValueOnce(makeResult({ messages: [row("a", "first")] }))
+      .mockResolvedValueOnce(makeResult({ messages: [row("b", "second")], latestCursor: "cursor-2", moreAfter: true }))
+      .mockResolvedValueOnce(makeResult({ threadId: "other", messages: [row("wrong", "Other session")] }))
+      .mockResolvedValueOnce(recovered);
+    const controller = makeController(fetch);
+    await controller.fetchRunnerSessionMessagesCached(SESSION_ID);
+    expect(await controller.fetchRunnerSessionMessagesCached(SESSION_ID)).toBe(recovered);
+    await controller.flushPendingWrites();
+    const file = mockFiles.get(`${CACHE_DIR}${SESSION_ID}.jsonl`);
+    expect(parseSessionCacheFile(file!, SESSION_ID)?.rows).toEqual(recovered.messages);
   });
 
   it("falls back to a full fetch when the moreAfter chain exceeds the limit", async () => {
@@ -413,6 +457,29 @@ describe("persistence", () => {
     expect(fetchMock2).toHaveBeenCalledWith(SESSION_ID, "/workspace", { sinceCursor: "cursor-1" });
     expect(restored.messages.map((item) => item.itemId)).toEqual(["a", "b", "c"]);
     expect(restored.olderCursor).toBe("older-1");
+  });
+
+  it("previews v5 without clearing it on failure, then resumes deltas after a verified refresh", async () => {
+    const path = `${CACHE_DIR}${SESSION_ID}.jsonl`;
+    const oldRow = row("parent", "old");
+    const oldFile = [JSON.stringify({ v: 5, sessionId: SESSION_ID, latestCursor: "old" }), JSON.stringify(oldRow)].join("\n");
+    mockFiles.set(path, oldFile);
+    mockFiles.set(`${CACHE_DIR}index.json`, JSON.stringify({ version: 5, sessions: { [SESSION_ID]: { bytes: oldFile.length } } }));
+    const fresh = makeResult({ messages: [{ ...oldRow, inheritedFromParent: true }], latestCursor: "new" });
+    const fetch = jest.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(fresh)
+      .mockResolvedValueOnce(makeResult({ latestCursor: "new" }));
+    const controller = makeController(fetch);
+    const onCached = jest.fn();
+    await expect(controller.fetchRunnerSessionMessagesCached(SESSION_ID, undefined, { onCached })).rejects.toThrow("offline");
+    await controller.flushPendingWrites();
+    expect(onCached).toHaveBeenCalledWith([oldRow]);
+    expect(mockFiles.get(path)).toBe(oldFile);
+    expect(await controller.fetchRunnerSessionMessagesCached(SESSION_ID)).toBe(fresh);
+    expect(fetch).toHaveBeenNthCalledWith(2, SESSION_ID, undefined);
+    await controller.flushPendingWrites();
+    const reopened = await makeController(fetch).fetchRunnerSessionMessagesCached(SESSION_ID);
+    expect(fetch).toHaveBeenLastCalledWith(SESSION_ID, undefined, { sinceCursor: "new" });
+    expect(reopened.messages).toEqual(fresh.messages);
   });
 
   it("wipes the cache directory when the index version mismatches", async () => {
@@ -688,7 +755,7 @@ describe("verified owner cache boundary", () => {
   });
 });
 
-describe("popup history across Runner reconnection", () => {
+describe("session history across Runner reconnection", () => {
   function deferred<T>() {
     let resolve!: (value: T) => void;
     const promise = new Promise<T>((done) => { resolve = done; });
@@ -709,6 +776,27 @@ describe("popup history across Runner reconnection", () => {
     }), { initialProps: "token" });
     return { ...hook, snapshot, verify, notify: () => notify() };
   }
+
+  it.each([true, false])("retries startup history after owner verification only for the current selection (current=%s)", async (current) => {
+    const pending = deferred<RunnerSessionMessagesResult>();
+    const fresh = makeResult({ messages: [row("fresh", "latest")] });
+    const fetch = jest.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(fresh);
+    const { result, verify } = await setup(fetch);
+    let selected = SESSION_ID;
+    const request = result.current.fetchRunnerSessionMessagesCached(SESSION_ID, "/workspace", {
+      backendId: "codex", isCurrentHydration: () => selected === SESSION_ID,
+    });
+    if (!current) selected = "other";
+    await act(async () => verify.resolve({ storeId: "store", subjectId: "owner" }));
+    pending.resolve(makeResult());
+    if (current) {
+      await expect(request).resolves.toEqual(fresh);
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } else {
+      await expect(request).rejects.toMatchObject({ code: "stale_cache_scope" });
+      expect(fetch).toHaveBeenCalledTimes(1);
+    }
+  });
 
   it("keeps the same popup request through socket generation and cache verification changes", async () => {
     const first = deferred<RunnerSessionMessagesResult>();

@@ -21,6 +21,7 @@ import {
   SESSION_MESSAGES_CACHE_MAX_TOTAL_BYTES,
   SESSION_MESSAGES_CACHE_WRITE_DEBOUNCE_MS,
   trimSessionRows,
+  type CachedSessionMessages,
   type SessionCacheIndex,
 } from "../utils/sessionMessagesCache";
 import {
@@ -77,13 +78,7 @@ export type SessionMessagesCacheController = {
   flushPendingWrites: () => Promise<void>;
 };
 
-type MemoryEntry = {
-  rows: RunnerSessionMessage[];
-  latestCursor: string;
-  olderCursor: string | null;
-  // トリム済み(古い行破棄済み)エントリ。次のセッションオープンで全文取得に切り替えて
-  // olderCursorを取り直す(キャッシュ生存中olderページング不能が続くのを防ぐ)。
-  trimmed: boolean;
+type MemoryEntry = CachedSessionMessages & {
   updatedAtMs: number;
   bytes: number;
 };
@@ -336,10 +331,7 @@ export function createSessionMessagesCacheController(
     }
     const indexEntry = index.sessions[sessionId];
     const entry: MemoryEntry = {
-      rows: parsed.rows,
-      latestCursor: parsed.latestCursor,
-      olderCursor: parsed.olderCursor,
-      trimmed: parsed.trimmed,
+      ...parsed,
       updatedAtMs: indexEntry?.updatedAtMs || 0,
       bytes: indexEntry?.bytes || 0,
     };
@@ -480,6 +472,7 @@ export function createSessionMessagesCacheController(
         sinceCursor: nextSinceCursor,
         skipLiveState: true,
       });
+      assertRestoredSessionMatches(sessionId, last);
       mergedRows = mergeSessionMessageRows(mergedRows, last.messages);
       deltaRowCount += last.messages.length;
     }
@@ -546,11 +539,10 @@ export function createSessionMessagesCacheController(
     }
     assertCurrent();
     options?.onCached?.(entry.rows);
-    if (entry.trimmed) {
-      // トリム済みエントリはolderCursorを失っている。差分を続けるとolderページング不能が
-      // キャッシュ破棄まで続くため、オープン時に全文で取り直してエントリを置き換える。
-      diag("session_messages_cache_trimmed_refresh", { sessionId });
-      return fetchFullAndStore(cacheKey, sessionId, directoryRaw, "trimmed_refresh", backendId);
+    if (entry.trimmed || entry.legacy) {
+      const reason = entry.legacy ? "legacy_refresh" : "trimmed_refresh";
+      diag(`session_messages_cache_${reason}`, { sessionId });
+      return fetchFullAndStore(cacheKey, sessionId, directoryRaw, reason, backendId);
     }
     try {
       return await fetchDeltaAndMerge(cacheKey, sessionId, directoryRaw, entry, backendId);

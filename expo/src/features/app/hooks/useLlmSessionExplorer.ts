@@ -16,6 +16,7 @@ import {
   dedupeSessionHistoryEntries,
   parseLlmSessionSource,
   parseOptionalSessionId,
+  parseSessionCommandExecution,
 } from "../utils/llmSession";
 import { parseLlmDirectory } from "../utils/settingsParsers";
 import { utf8ByteLength } from "../../ws/networkUsageMetrics";
@@ -606,6 +607,12 @@ export function useLlmSessionExplorer(options: UseLlmSessionExplorerOptions) {
         neutral = null;
       }
       if (neutral?.sessionRef) {
+        const ref = neutral.sessionRef as JsonRecord;
+        const returnedBackend = String(ref.backendId || "").trim();
+        const returnedSession = parseOptionalSessionId(ref.nativeSessionId);
+        if ((returnedBackend && returnedBackend !== backendId) || (returnedSession && returnedSession !== sessionId)) {
+          throw Object.assign(new Error("Restored session mismatch"), { code: "restored_session_mismatch" });
+        }
         const liveState = deriveAgentSessionLiveState(neutral.activeRun);
         const items = Array.isArray(neutral.items) ? neutral.items : [];
         const mediaIdentity = typeof neutral.storeId === "string" && typeof neutral.subjectId === "string"
@@ -637,18 +644,16 @@ export function useLlmSessionExplorer(options: UseLlmSessionExplorerOptions) {
               ? { kind: itemType }
               : {}),
             itemId: String(item.id || "") || undefined,
+            inheritedFromParent: item.inheritedFromParent === true || undefined,
             outputTokens: typeof item.outputTokens === "number" && Number.isSafeInteger(item.outputTokens)
               && item.outputTokens >= 0 ? item.outputTokens : undefined,
-            ...(tool ? {
-              commandExecution: {
-                command: String(tool.inputSummary || tool.name || "tool"),
-                status: String(tool.status || "") === "failed" ? "failed" as const : "completed" as const,
-              },
-            } : {}),
+            commandExecution: tool ? parseSessionCommandExecution({
+              command: tool.inputSummary || tool.name || "tool", status: tool.status, exitCode: tool.exitCode,
+            }) : undefined,
           }];
         });
         return {
-          backendId: String(neutral.sessionRef && (neutral.sessionRef as JsonRecord).backendId || backendId).trim() || backendId,
+          backendId,
           threadId: sessionId,
           sourceKind: "agent",
           cwd: parseLlmDirectory(neutral.canonicalCwd || preferredDirectory),
@@ -738,24 +743,14 @@ export function useLlmSessionExplorer(options: UseLlmSessionExplorerOptions) {
         const item = raw && typeof raw === "object" ? raw as JsonRecord : {};
         const role = String(item.role || "").trim().toLowerCase();
         const content = String(item.content || "").trim();
-        const commandRaw = item.commandExecution && typeof item.commandExecution === "object"
-          ? item.commandExecution as JsonRecord
-          : null;
-        if ((role !== "user" && role !== "assistant") || (!content && !commandRaw)) return [];
-        const commandExecution = commandRaw ? {
-          command: String(commandRaw.command || "").trim(),
-          status: commandRaw.status === "failed"
-            ? "failed" as const
-            : commandRaw.status === "running"
-              ? "running" as const
-              : "completed" as const,
-          exitCode: Number.isFinite(Number(commandRaw.exitCode)) ? Number(commandRaw.exitCode) : null,
-        } : undefined;
-        if (commandRaw && !commandExecution?.command) return [];
+        const images = parseMediaImages(item.images);
+        const commandExecution = parseSessionCommandExecution(item.commandExecution);
+        if ((role !== "user" && role !== "assistant") || (!content && !commandExecution && !images.length)) return [];
+        if (commandExecution && !commandExecution.command) return [];
         return [{
           questions: role === "assistant" ? parseReplyQuestions(item.questions) : undefined,
           role: role as RunnerSessionMessageRole,
-          ...(parseMediaImages(item.images).length ? { images: parseMediaImages(item.images) } : {}),
+          ...(images.length ? { images } : {}),
           content,
           at: String(item.at || "").trim(),
           ...(item.kind === "internal_context" || item.kind === "unclassified_context"
