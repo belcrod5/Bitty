@@ -5,7 +5,7 @@
 // - カード位置はグリッド単位の自由座標(col/row、1.0 = カード1枚+ギャップ)。
 //   カード幅(画面回転など)に依存しないため、保存位置が壊れない。
 // - ingestedUpdatedAtMs は「最後に取り込んだupdatedAt」のウォーターマーク。
-//   これ以下のセッションは自動追加しない(過去分の一括流入防止)。
+//   一覧からはこれ以下のセッションを自動追加しない(過去分の一括流入防止)。
 // - セッションカードは directory / backendId を持てる(カード単独でセッションサマリを
 //   問い合わせるための拡張。アプリ版スキーマには無い)。
 // - cardTextScale は端末ローカル設定のため、ランナー側stateには含めない。
@@ -346,7 +346,7 @@ export function disconnectSkiaBoardSessions(state, { from, to }) {
   return removeLinks(state, (link) => pairKey(link.from, link.to) === key);
 }
 
-// カード削除。sessionカードは以後の自動再追加を除外リストで防ぐ。
+// カード削除。sessionカードは一覧同期による再追加を除外リストで防ぐ。
 export function removeSkiaBoardCard(state, cardId) {
   const index = state.cards.findIndex((card) => skiaBoardCardId(card) === cardId);
   if (index < 0) return state;
@@ -484,59 +484,9 @@ export function tidySkiaBoardCards(
 }
 
 // 候補セッションをボードへ取り込む。変化がなければ同一参照を返す(永続化抑制)。
-// - 保存済みカード/除外/ウォーターマークが無い場合: 最新 INITIAL_BOARD_CARD_COUNT 件で
-//   グリッド初期化。ウォーターマークは全候補の最大updatedAtにし、過去分が後から流れ込まない。
-// - 以降: 未搭載・未除外かつ updatedAt がウォーターマークより新しい候補だけを空きセルへ追加する。
-export function ingestSkiaBoardSessions(state, candidates) {
-  const sessionCardOf = (candidate, position) => {
-    const directory = String(candidate.directory || "").trim();
-    const backendId = String(candidate.backendId || "").trim();
-    return {
-      kind: "session",
-      sessionId: candidate.sessionId,
-      ...(directory ? { directory } : {}),
-      ...(backendId ? { backendId } : {}),
-      ...position,
-    };
-  };
-  const needsInitialSessions = !state || (
-    state.cards.length === 0
-    && state.excludedSessionIds.length === 0
-    && state.ingestedUpdatedAtMs === 0
-  );
-  if (needsInitialSessions) {
-    if (candidates.length <= 0) return state;
-    return {
-      cards: candidates.slice(0, INITIAL_BOARD_CARD_COUNT).map((candidate, index) => (
-        sessionCardOf(candidate, skiaBoardGridPosition(index))
-      )),
-      sections: state?.sections || [],
-      excludedSessionIds: [],
-      ingestedUpdatedAtMs: candidates.reduce(
-        (max, candidate) => Math.max(max, updatedAtMs(candidate.updatedAt)),
-        0
-      ),
-    };
-  }
-  if (
-    state.cards.length > 0
-    && !state.cards.some((card) => card.kind === "session")
-    && state.excludedSessionIds.length === 0
-    && state.ingestedUpdatedAtMs === 0
-  ) {
-    const cards = state.cards.slice();
-    for (const candidate of candidates.slice(0, INITIAL_BOARD_CARD_COUNT)) {
-      cards.push(sessionCardOf(candidate, findFreeSkiaBoardCell(cards)));
-    }
-    return {
-      ...state,
-      cards,
-      ingestedUpdatedAtMs: candidates.reduce(
-        (max, candidate) => Math.max(max, updatedAtMs(candidate.updatedAt)),
-        0
-      ),
-    };
-  }
+export function ingestSkiaBoardSessions(state, candidates, { origin, completedSession } = {}) {
+  if (!candidates.length && !completedSession) return state;
+  state ??= emptySkiaBoardState();
   // Older cards did not persist their origin. Reconcile it from the authoritative
   // snapshot even when the session is older than the ingest watermark.
   const reconciledCards = state.cards.map((card) => {
@@ -558,25 +508,26 @@ export function ingestSkiaBoardSessions(state, candidates) {
     card.kind === "session" ? [card.sessionId] : []
   )));
   const excludedSessionIds = new Set(state.excludedSessionIds);
-  const additions = candidates
+  // 一覧より先に完了通知でカードが配置されても、初回の一覧取り込みは最新6件に限る。
+  const initial = state.ingestedUpdatedAtMs === 0
+    && (origin === "ingest" || (!boardedSessionIds.size && !excludedSessionIds.size));
+  const additions = (initial ? candidates.slice(0, INITIAL_BOARD_CARD_COUNT) : candidates)
     .filter((candidate) => (
       !boardedSessionIds.has(candidate.sessionId)
       && !excludedSessionIds.has(candidate.sessionId)
-      && updatedAtMs(candidate.updatedAt) > state.ingestedUpdatedAtMs
-    ))
-    // 古い順に空きセルへ積む(新しいものほど後ろのセル)。
-    .sort((a, b) => updatedAtMs(a.updatedAt) - updatedAtMs(b.updatedAt));
-  if (additions.length <= 0) return state;
-  const cards = state.cards.slice();
+      && (initial || updatedAtMs(candidate.updatedAt) > state.ingestedUpdatedAtMs)
+    ));
+  // 初回は既に配置されたセッションも含め、全候補の最大updatedAtを基準にする。
+  const ingestedUpdatedAtMs = (initial ? candidates : additions).reduce(
+    (max, candidate) => Math.max(max, updatedAtMs(candidate.updatedAt)),
+    state.ingestedUpdatedAtMs
+  );
+  // 初回は新しい順、以降は古い順に空きセルへ積む。
+  if (!initial) additions.sort((a, b) => updatedAtMs(a.updatedAt) - updatedAtMs(b.updatedAt));
+  // 完了したチャットは手動追加と同様に除外を解除する。通知だけで基準時刻は進めない。
+  if (completedSession) additions.push(completedSession);
   for (const candidate of additions) {
-    cards.push(sessionCardOf(candidate, findFreeSkiaBoardCell(cards)));
+    state = addSkiaBoardCard(state, { ...candidate, kind: "session" });
   }
-  return {
-    ...state,
-    cards,
-    ingestedUpdatedAtMs: additions.reduce(
-      (max, candidate) => Math.max(max, updatedAtMs(candidate.updatedAt)),
-      state.ingestedUpdatedAtMs
-    ),
-  };
+  return ingestedUpdatedAtMs === state.ingestedUpdatedAtMs ? state : { ...state, ingestedUpdatedAtMs };
 }
