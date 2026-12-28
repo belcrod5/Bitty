@@ -11,26 +11,36 @@ const sent = { id: "local", itemId: "media-operation:upload", role: "user" as co
 const options = { runnerUrl: "https://runner", runnerToken: "secret", backendId: "codex", sessionId: "session", identity, messages: [message] };
 beforeEach(() => { AppState.currentState = "active"; mockRequest.mockReset(); });
 
-test("a newly sent photo can load before the list reports its new visible rows", async () => {
-  mockRequest.mockResolvedValue({ ...identity, mediaRevision: 0, items: [] });
-  const { result, rerender } = await renderHook((messages: ConversationMessage[]) =>
-    useChatMediaSnapshot({ ...options, messages }), { initialProps: [message] });
+test.each([true, false])("shows a sent photo before layout and checks it once the send settles (accepted=%s)", async (accepted) => {
+  const images = accepted ? [image] : [];
+  mockRequest.mockResolvedValue({ ...identity, mediaRevision: 0, items: [{ itemId: sent.itemId, images, snapshotRevision: 0 }] });
+  const { result, rerender } = await renderHook(({ messages, pendingItemId }: { messages: ConversationMessage[]; pendingItemId?: string }) =>
+    useChatMediaSnapshot({ ...options, messages, pendingItemId }), { initialProps: { messages: [message] } });
   await act(() => result.current.onVisible(["native1"]));
-  await rerender([message, sent]);
+  await rerender({ messages: [message, sent], pendingItemId: sent.itemId });
+  expect(mockRequest).toHaveBeenCalledTimes(1);
   expect(result.current.isVisible(sent)).toBe(true);
-  expect(result.current.isVisible({ ...sent, mediaSnapshotRevision: 0 })).toBe(false);
+  expect(result.current.imagesForMessage(sent)).toEqual([image]);
+  await rerender({ messages: [message, sent] });
+  expect(mockRequest).toHaveBeenLastCalledWith(expect.anything(), "/snapshot", expect.objectContaining({ itemIds: ["native1", sent.itemId] }));
+  expect(result.current.imagesForMessage(sent)).toEqual(images);
+  await act(() => result.current.onVisible(["native1"]));
+  expect(result.current.isVisible(sent)).toBe(false);
 });
 
-test("an empty snapshot before the send is recorded cannot erase the photo, but a later removal can", async () => {
+test("retrying the same operation ignores its previous empty snapshot", async () => {
   const unavailable = { ...image, status: "unavailable" as const, revision: 3 };
   const snapshot = (revision: number, images: ConversationMessage["images"]) => ({ ...identity, mediaRevision: revision,
     items: [{ itemId: sent.itemId, images, snapshotRevision: revision }] });
   mockRequest.mockResolvedValueOnce(snapshot(0, [])).mockResolvedValueOnce(snapshot(0, [unavailable])).mockResolvedValueOnce(snapshot(1, []));
-  const { result } = await renderHook(() => useChatMediaSnapshot({ ...options, messages: [sent] }));
+  const { result, rerender } = await renderHook((pending: boolean) =>
+    useChatMediaSnapshot({ ...options, messages: [sent], pendingItemId: pending ? sent.itemId : undefined }), { initialProps: false });
+  expect(result.current.imagesForMessage(sent)).toEqual([]);
+  const initial = result.current.revisionKey;
+  await rerender(true);
+  expect(result.current.revisionKey).not.toBe(initial);
   expect(result.current.imagesForMessage(sent)).toEqual([image]);
-  expect(result.current.imagesForMessage({ ...sent, mediaSnapshotRevision: 0 })).toEqual([]);
-  await act(() => result.current.onVisible([]));
-  await act(() => result.current.onVisible([sent.itemId]));
+  await rerender(false);
   expect(result.current.imagesForMessage(sent)).toEqual([unavailable]);
   await act(() => result.current.onVisible([]));
   expect(result.current.isVisible(sent)).toBe(false);

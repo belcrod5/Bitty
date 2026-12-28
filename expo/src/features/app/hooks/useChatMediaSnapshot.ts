@@ -5,21 +5,27 @@ import { mergeMediaImages, parseMediaImages } from "../../agent/media";
 import { requestChatMedia, type MediaConnection, type MediaPageSnapshot } from "../utils/chatMedia";
 import type { ConversationMessage } from "../types/appTypes";
 
-type Item = { images: MediaImage[]; revision: number; hadImages: boolean };
+type Item = { images: MediaImage[]; revision: number };
 
 export function useChatMediaSnapshot(options: MediaConnection & {
-  backendId: string; sessionId: string; messages: ConversationMessage[]; identity?: MediaIdentity;
+  backendId: string; sessionId: string; messages: ConversationMessage[]; identity?: MediaIdentity; pendingItemId?: string;
 }) {
   const scope = JSON.stringify([options.identity?.storeId, options.identity?.subjectId, options.backendId, options.sessionId]);
   const session = JSON.stringify([options.backendId, options.sessionId]);
-  const [viewport, setViewport] = useState<{ session: string; ids: string[] } | null>(null);
+  const [viewport, setViewport] = useState<{ session: string; ids: string[]; count: number } | null>(null);
   const [state, setState] = useState<{ scope: string; items: Record<string, Item> }>({ scope, items: {} });
   const activeScope = useRef("");
   const connectionScope = JSON.stringify([scope, options.runnerUrl, options.runnerToken]);
   activeScope.current = connectionScope;
-  const visibleIds = viewport?.session === session ? viewport.ids
-    : options.messages.slice(-20).flatMap((message) => message.itemId ? [message.itemId] : []);
-  const itemIdsKey = JSON.stringify(visibleIds);
+  const measured = viewport?.session === session ? viewport : null;
+  const count = options.messages.length;
+  // Until the next layout, include outgoing photos appended since the last measurement.
+  const recentIds = options.messages.slice(Math.max(measured?.count ?? 0, count - 20)).flatMap((message) =>
+    message.itemId && (!measured || (message.role === "user" && message.images?.length && message.mediaSnapshotRevision === undefined))
+      ? [message.itemId] : []);
+  const visibleIds = [...new Set([...(measured?.ids || []), ...recentIds])].slice(-64);
+  // The Runner may not have recorded the operation yet. Query it when the send settles.
+  const itemIdsKey = JSON.stringify(visibleIds.filter((id) => id !== options.pendingItemId));
   useEffect(() => {
     if (!options.identity || !options.sessionId) return;
     let disposed = false;
@@ -40,8 +46,7 @@ export function useChatMediaSnapshot(options: MediaConnection & {
             if (!itemIds.includes(item.itemId) || !Number.isSafeInteger(item.snapshotRevision)) continue;
             const previous = items[item.itemId];
             if (previous && previous.revision > item.snapshotRevision) continue;
-            const images = mergeMediaImages(previous?.images || [], parseMediaImages(item.images));
-            items[item.itemId] = { images, revision: item.snapshotRevision, hadImages: previous?.hadImages || images.length > 0 };
+            items[item.itemId] = { images: mergeMediaImages(previous?.images || [], parseMediaImages(item.images)), revision: item.snapshotRevision };
           }
           // Only the viewport and nearby pages need a metadata working set.
           const keys = Object.keys(items);
@@ -58,27 +63,22 @@ export function useChatMediaSnapshot(options: MediaConnection & {
     return () => { disposed = true; clearTimeout(timer); foreground.remove(); };
   }, [scope, itemIdsKey, options.runnerUrl, options.runnerToken]);
   const items = state.scope === scope ? state.items : {};
-  // A mounted outgoing row can precede both the viewport update and the Runner's
-  // operation record. Once confirmed, an empty snapshot means removal.
-  const awaitingSend = (message: ConversationMessage) => message.role === "user" && message.mediaSnapshotRevision === undefined
-    && Boolean(message.images?.length) && !items[message.itemId || ""]?.hadImages;
   const imagesForMessage = (message: ConversationMessage) => {
-    const current = message.itemId ? items[message.itemId] : undefined;
-    if (!current || awaitingSend(message) || current.revision < (message.mediaSnapshotRevision || 0)) return message.images || [];
-    return mergeMediaImages(message.images || [], current.images);
+    const current = message.itemId && message.itemId !== options.pendingItemId ? items[message.itemId] : undefined;
+    if (current && current.revision >= (message.mediaSnapshotRevision || 0)) return mergeMediaImages(message.images || [], current.images);
+    return message.images || [];
   };
   const onVisible = useCallback((ids: string[]) => setViewport((current) => {
     const bounded = [...new Set(ids)].slice(0, 64);
-    return current?.session === session && JSON.stringify(current.ids) === JSON.stringify(bounded)
-      ? current : { session, ids: bounded };
-  }), [session]);
+    return current?.session === session && current.count === count && JSON.stringify(current.ids) === JSON.stringify(bounded)
+      ? current : { session, ids: bounded, count };
+  }), [session, count]);
   // Text-only rows entering the viewport don't need to invalidate the list.
   const imageIds = useMemo(() => new Set(options.messages.filter((message) => message.images?.length)
     .map((message) => message.itemId)), [options.messages]);
   const imageItems = useMemo(() => JSON.stringify(Object.entries(items)
     .filter(([id, item]) => imageIds.has(id) || item.images.length)), [items, imageIds]);
   const visibleImages = visibleIds.filter((id) => imageIds.has(id) || items[id]?.images.length);
-  const revisionKey = `${scope}|${imageItems}|${JSON.stringify(visibleImages)}`;
-  const isVisible = (message: ConversationMessage) => visibleIds.includes(message.itemId || "") || awaitingSend(message);
-  return { imagesForMessage, onVisible, isVisible, revisionKey };
+  const revisionKey = `${scope}|${options.pendingItemId || ""}|${imageItems}|${JSON.stringify(visibleImages)}`;
+  return { imagesForMessage, onVisible, isVisible: (message: ConversationMessage) => visibleIds.includes(message.itemId || ""), revisionKey };
 }

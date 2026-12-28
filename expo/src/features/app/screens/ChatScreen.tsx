@@ -1817,7 +1817,8 @@ export function ChatScreen({
   ]);
 
   const mediaSnapshot = useChatMediaSnapshot({ runnerUrl, runnerToken, backendId: backendIdForView,
-    sessionId: selectedSessionIdForView, messages: conversationMessagesForView, identity: mediaDraft.identity });
+    sessionId: selectedSessionIdForView, messages: conversationMessagesForView, identity: mediaDraft.identity,
+    pendingItemId: mediaDraft.pendingItemId });
   const chatListExtraData = useMemo(() => ({
     chatListRevision, mediaRevision: mediaSnapshot.revisionKey, selectableQuestion, resolveChatImageSource,
   }), [chatListRevision, mediaSnapshot.revisionKey, selectableQuestion, resolveChatImageSource]);

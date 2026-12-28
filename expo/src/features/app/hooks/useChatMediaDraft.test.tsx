@@ -283,16 +283,19 @@ test("queue admission keeps the sent manifest pending until native consumption",
   const hook = await renderComposer(); await attach(hook);
   let send!: MediaSend;
   await act(async () => { send = (await hook.result.current.draft.prepare("caption"))!; });
+  expect(hook.result.current.draft.pendingItemId).toBe(`media-operation:${send.clientOperationId}`);
   await act(async () => { await hook.result.current.draft.admitted(send); });
   expect(mockRemote.get("session").text).toBe("caption");
   expect(mockRemote.get("session").mediaIds).toEqual(["image1"]);
   expect(hook.result.current.draft.pending).toBe(true);
+  expect(hook.result.current.draft.pendingItemId).toBe(`media-operation:${send.clientOperationId}`);
   expect(hook.result.current.draft.conflict).toBe(false);
   expect(hook.result.current.text).toBe("");
   await act(async () => hook.result.current.draft.changeText("after admission"));
   consume("session");
   await act(async () => { await hook.result.current.draft.accepted(send); });
   expect(hook.result.current.draft.pending).toBe(false);
+  expect(hook.result.current.draft.pendingItemId).toBeUndefined();
   expect(hook.result.current.text).toBe("after admission");
   expect(hook.result.current.draft.images).toEqual([]);
   await hook.unmount();
@@ -368,6 +371,7 @@ test("proven not_started releases protection and the next explicit send uses a f
   await act(async () => { first = (await hook.result.current.draft.prepare("caption"))!; });
   mockOperation = { status: "not_started", nativeAccepted: false };
   await act(async () => { await hook.result.current.draft.retry(); });
+  expect(hook.result.current.draft.pendingItemId).toBeUndefined();
   let next!: MediaSend;
   await act(async () => { next = (await hook.result.current.draft.prepare("caption"))!; });
   expect(next.clientOperationId).not.toBe(first.clientOperationId);
@@ -525,6 +529,7 @@ test("automatic checks ignore missing during submission and expose one same-ID r
   expect(hook.result.current.draft.retryReady).toBe(false); expect(hook.result.current.draft.error).toBe("");
   await act(async () => { await hook.result.current.draft.sendFinished(send); });
   expect(hook.result.current.draft.retryReady).toBe(true);
+  expect(hook.result.current.draft.pendingItemId).toBeUndefined();
   expect(hook.result.current.draft.error).toBe("送信できませんでした。");
   const queries = mockRequest.mock.calls.filter(([, path]) => path.startsWith("/operations/")).length;
   await act(async () => { jest.advanceTimersByTime(20000); });
@@ -532,6 +537,7 @@ test("automatic checks ignore missing during submission and expose one same-ID r
   let retried!: MediaSend;
   await act(async () => { retried = (await hook.result.current.draft.prepare("edited"))!; });
   expect(retried.clientOperationId).toBe(send.clientOperationId);
+  expect(hook.result.current.draft.pendingItemId).toBe(`media-operation:${retried.clientOperationId}`);
   expect(retried.input).toEqual(send.input); expect(hook.result.current.draft.error).toBe("");
   await hook.unmount();
 });
