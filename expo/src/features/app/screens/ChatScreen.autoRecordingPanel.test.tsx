@@ -13,6 +13,7 @@ import type { BrowserControlRequest } from "../hooks/useBrowserControl";
 jest.mock("expo-image-picker", () => ({
   requestCameraPermissionsAsync: jest.fn(async () => ({ granted: true })),
   launchCameraAsync: jest.fn(async () => ({ canceled: false, assets: [{ uri: "file:///camera.jpg" }] })),
+  launchImageLibraryAsync: jest.fn(async () => ({ canceled: false, assets: [{ uri: "file:///a.jpg" }, { uri: "file:///b.jpg" }] })),
 }));
 jest.mock("../components/ChatMediaImages", () => ({ ChatMediaImages: () => null }));
 let mockChatInput: ReturnType<typeof import("../hooks/useChatUserInput").useChatUserInput> | undefined;
@@ -624,14 +625,14 @@ describe("ChatScreen voice input", () => {
     await screen.unmount();
   });
 
-  it.each(["inline", "fullscreen"])("%s camera sends the normalized image into the existing media draft", async (editor) => {
+  it.each(["inline", "fullscreen"])("%s camera and multiple photos enter the existing media draft", async (editor) => {
     Object.defineProperty(Platform, "OS", { configurable: true, value: "ios" });
     const image = { uri: "file:///staging/camera", mimeType: "image/jpeg", width: 3024, height: 4032 };
     const previousModule = NativeModules.BittyComposerPaste;
     NativeModules.BittyComposerPaste = { stageImage: jest.fn(async () => image), addListener: jest.fn(), removeListeners: jest.fn() };
     const paste = jest.fn(async () => {});
     mockMediaDraft = { images: [], busy: false, managed: true, supported: true, conflict: false,
-      pending: false, unknown: false, retryReady: false, error: "", paste } as unknown as typeof mockMediaDraft;
+      pending: false, unknown: false, retryReady: false, error: "", selectionLimit: 8, paste } as unknown as typeof mockMediaDraft;
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
     if (editor === "fullscreen") {
       await fireEvent(screen.getByTestId("chat-composer-input"), "focus");
@@ -642,6 +643,18 @@ describe("ChatScreen voice input", () => {
     if (editor === "fullscreen") expect(screen.getByTestId("composer-fullscreen-input")).toBeTruthy();
     await act(async () => { fireEvent.press(cameras.at(-1)!); });
     expect(paste).toHaveBeenCalledWith(image);
+    mockMediaDraft!.images = [{ ...image, uploadId: "camera" }];
+    let finishUpload!: () => void;
+    paste.mockImplementationOnce(() => new Promise<void>((resolve) => { finishUpload = resolve; }));
+    const photos = screen.getAllByLabelText("写真を選択して添付");
+    expect(photos).toHaveLength(cameras.length);
+    await act(async () => { fireEvent.press(photos.at(-1)!); });
+    expect(paste).toHaveBeenCalledTimes(2);
+    if (editor === "fullscreen") await fireEvent.press(screen.getByLabelText("全画面入力を閉じる"));
+    expect(screen.getByTestId("chat-composer-action")).toBeDisabled();
+    await act(async () => { finishUpload(); });
+    expect(paste).toHaveBeenCalledTimes(3);
+    expect(screen.getByTestId("chat-composer-action")).toBeEnabled();
     expect(mockSendReplyTranscript).not.toHaveBeenCalled();
     expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
     await screen.unmount();
@@ -886,26 +899,31 @@ describe("ChatScreen voice input", () => {
     }
   });
 
-  it("updates the image resolver for same-ID Access secret rotation and emits only safe source diagnostics", async () => {
+  it("updates popup image sources when the Runner becomes available and Access credentials rotate", async () => {
+    mockUseActualLegendList = true;
+    mockRunnerUrl = "";
+    mockPanelConversationMessages[0].content = "![screen](/private/tmp/sensitive.jpg)";
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    await fireEvent(screen.getByTestId("actual-legend-list"), "layout", {
+      nativeEvent: { layout: { x: 0, y: 0, width: 350, height: 600 } },
+    });
+    expect(mockImageResolver!("/private/tmp/sensitive.jpg")).toBeNull();
     mockRunnerUrl = "https://runner.test";
     configureCloudflareAccessFetch({ runnerUrl: mockRunnerUrl, cloudflareRunnerUrl: mockRunnerUrl, credentials: { clientId: "access-id", clientSecret: "secret-first" } });
     const events: unknown[] = [];
     const subscription = DeviceEventEmitter.addListener("BittyRunnerImageDiagnostic", (payload) => events.push(payload));
-    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
-    const row = await render(mockLegendListProps.current?.renderItem?.({ item: mockPanelConversationMessages[0], index: 0 }));
+    await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
     const first = mockImageResolver!;
     expect(first("/private/tmp/sensitive.jpg").headers["CF-Access-Client-Secret"]).toBe("secret-first");
     configureCloudflareAccessFetch({ runnerUrl: mockRunnerUrl, cloudflareRunnerUrl: mockRunnerUrl, credentials: { clientId: "access-id", clientSecret: "secret-second" } });
     await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
-    await row.rerender(mockLegendListProps.current?.renderItem?.({ item: mockPanelConversationMessages[0], index: 0 }));
     expect(mockImageResolver).not.toBe(first);
     expect(mockImageResolver!("/private/tmp/sensitive.jpg").headers["CF-Access-Client-Secret"]).toBe("secret-second");
     expect(events).toHaveLength(2);
     expect(events[1]).toEqual({ transportStage: "image-source", pathKind: "runner-image", origin: "https://runner.test",
       resolved: true, authorizationPresent: true, accessIdPresent: true, accessSecretPresent: true });
-    expect(JSON.stringify(events)).not.toMatch(/sensitive|secret-first|secret-second|runner-token|access-id/);
+    expect(JSON.stringify([events, mockLegendListProps.current?.extraData])).not.toMatch(/sensitive|secret-first|secret-second|runner-token|access-id/);
     subscription.remove();
-    await row.unmount();
     await screen.unmount();
   });
 
