@@ -7,20 +7,6 @@ import {
 import type { RunnerSessionMessagesResult } from "../hooks/useLlmSessionExplorer";
 import type { ConversationMessage, LlmSessionMessage } from "../types/appTypes";
 
-function buildConversationMessageStub(
-  role: "user" | "assistant",
-  content: string,
-  opts?: { at?: string; commandExecution?: ConversationMessage["commandExecution"] }
-): ConversationMessage {
-  return {
-    id: `${role}-${Math.random().toString(16).slice(2)}`,
-    role,
-    content,
-    at: opts?.at,
-    ...(opts?.commandExecution ? { commandExecution: opts.commandExecution } : {}),
-  };
-}
-
 function buildRestoredResult(
   messages: RunnerSessionMessagesResult["messages"]
 ): RunnerSessionMessagesResult {
@@ -48,7 +34,6 @@ describe("buildRestoredSessionState", () => {
 
     const state = buildRestoredSessionState({
       restored,
-      buildConversationMessage: buildConversationMessageStub,
       modelOptions: [{ backendId: "claude", modelId: "sonnet", label: "Claude Sonnet" }],
       modelRef: "gpt-5.6-sol",
       reasoningEffort: "high",
@@ -65,7 +50,6 @@ describe("buildRestoredSessionState", () => {
 
     const state = buildRestoredSessionState({
       restored,
-      buildConversationMessage: buildConversationMessageStub,
       modelOptions: [],
       modelRef: "",
       reasoningEffort: "high",
@@ -90,7 +74,6 @@ describe("buildRestoredSessionState", () => {
 
     const state = buildRestoredSessionState({
       restored,
-      buildConversationMessage: buildConversationMessageStub,
       modelOptions: [],
       modelRef: "",
       reasoningEffort: "medium",
@@ -104,6 +87,31 @@ describe("buildRestoredSessionState", () => {
       kind: "unclassified_context",
       inheritedFromParent: true,
     });
+  });
+
+  it("restores image-only and captioned rows without adding blank replies to the text history", () => {
+    const media = {
+      images: [{ type: "image" as const, mediaId: "photo-1", mimeType: "image/png", byteSize: 123,
+        width: 16, height: 24, status: "ready" as const, revision: 1 }],
+      mediaIdentity: { storeId: "store", subjectId: "owner" },
+      mediaSnapshotRevision: 7,
+    };
+    const restored = buildRestoredResult([
+      { role: "user", content: "caption", at: "", itemId: "photo", ...media },
+      { role: "assistant", content: "", at: "", itemId: "result", ...media },
+      { role: "assistant", content: "done", at: "" },
+    ]);
+    const state = buildRestoredSessionState({
+      restored,
+      modelOptions: [], modelRef: "", reasoningEffort: "medium",
+      prevEffectiveSessionId: "", nextSessionId: "thread-1",
+    });
+    expect(state.nextConversation).toMatchObject([
+      { id: "codex-item-thread-1-photo", itemId: "photo", content: "caption", ...media },
+      { id: "codex-item-thread-1-result", itemId: "result", content: "", ...media },
+      { id: "restored-thread-1-2-assistant", content: "done" },
+    ]);
+    expect(state.nextHistory).toMatchObject([{ transcript: "caption", reply: "done" }]);
   });
 
   it("keeps commandExecution messages with empty content in restoredMessages and nextConversation", () => {
@@ -120,7 +128,6 @@ describe("buildRestoredSessionState", () => {
 
     const state = buildRestoredSessionState({
       restored,
-      buildConversationMessage: buildConversationMessageStub,
       modelOptions: [],
       modelRef: "",
       reasoningEffort: "medium",
@@ -150,7 +157,6 @@ describe("buildRestoredSessionState", () => {
 
     const state = buildRestoredSessionState({
       restored,
-      buildConversationMessage: buildConversationMessageStub,
       modelOptions: [],
       modelRef: "",
       reasoningEffort: "medium",

@@ -1,3 +1,4 @@
+import type { CodexCommandExecutionInfo } from "../../codex/client/types";
 import { parseOptionalFiniteNumber } from "./formatting";
 
 // Claude thread metadata already uses 200 characters; keep every provider's UI title within that contract.
@@ -89,6 +90,16 @@ export function parseLlmSessionMessageRole(raw: unknown): LlmSessionMessageRole 
   const value = String(raw || "").trim().toLowerCase();
   if (value === "user" || value === "assistant") return value;
   return "";
+}
+
+export function parseSessionCommandExecution(raw: unknown): CodexCommandExecutionInfo | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const item = raw as Record<string, unknown>;
+  return {
+    command: String(item.command || "").trim(),
+    status: item.status === "failed" || item.status === "running" ? item.status : "completed",
+    exitCode: item.exitCode == null ? null : parseOptionalFiniteNumber(item.exitCode),
+  };
 }
 
 function parseSessionUpdatedAtMs(raw: unknown): number {

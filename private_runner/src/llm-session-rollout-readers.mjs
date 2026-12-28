@@ -448,7 +448,7 @@ export function createLlmSessionRolloutReaders(deps) {
         turnContextReasoningEffort: "",
       };
     }
-    const lines = text.split(/\r?\n/).filter((line) => line.trim().length > 0);
+    const lines = text.split("\n");
     let sessionMetaModelProvider = "";
     let sessionMetaModelRef = "";
     let sessionMetaReasoningEffort = "";

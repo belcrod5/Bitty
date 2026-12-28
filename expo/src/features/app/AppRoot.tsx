@@ -2275,7 +2275,6 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         sessionSwitchToastText,
       } = buildRestoredSessionState({
         restored: { ...restored, backendId: restored.backendId || backendId },
-        buildConversationMessage,
         modelOptions,
         modelRef,
         reasoningEffort,

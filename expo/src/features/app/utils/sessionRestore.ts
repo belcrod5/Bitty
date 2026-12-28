@@ -2,9 +2,7 @@ import type {
   ConversationMessage,
   HistoryEntry,
   LlmSessionMessage,
-  LlmSessionMessageRole,
 } from "../types/appTypes";
-import type { CodexCommandExecutionInfo } from "../../codex/client/types";
 import type { RunnerSessionMessagesResult } from "../hooks/useLlmSessionExplorer";
 import { parseLlmSessionMessageRole } from "./llmSession";
 import { isCommandExecutionMessage } from "./sessionRuntimeStatus";
@@ -17,19 +15,8 @@ type ModelOptionLike = {
   label: string;
 };
 
-type BuildConversationMessageLike = (
-  role: LlmSessionMessageRole,
-  content: string,
-  opts?: {
-    at?: string;
-    outputTokens?: number;
-    commandExecution?: CodexCommandExecutionInfo;
-  }
-) => ConversationMessage;
-
 type BuildRestoredSessionStateArgs = {
   restored: RunnerSessionMessagesResult;
-  buildConversationMessage: BuildConversationMessageLike;
   modelOptions: readonly ModelOptionLike[];
   modelRef: string;
   reasoningEffort: ReasoningEffort;
@@ -136,56 +123,46 @@ export function clampContextUsedPct(raw: unknown): number | null {
   return Math.max(0, Math.min(100, Math.round(Number(raw))));
 }
 
-function toRestoredSessionMessages(restored: RunnerSessionMessagesResult): LlmSessionMessage[] {
-  return restored.messages
-    .map((item) => {
-      const role = parseLlmSessionMessageRole(item.role);
-      const content = String(item.content || "").trim();
-      const at = String(item.at || "").trim();
-      if (!role || (!content && !item.commandExecution)) return null;
-      return {
-        role,
-        content,
-        at,
-        ...(item.outputTokens !== undefined ? { outputTokens: item.outputTokens } : {}),
-        ...(item.commandExecution ? { commandExecution: item.commandExecution } : {}),
-      };
-    })
-    .filter((item): item is LlmSessionMessage => !!item);
-}
-
 export function buildRestoredSessionState({
   restored,
-  buildConversationMessage,
   modelOptions,
   modelRef,
   reasoningEffort,
   prevEffectiveSessionId,
   nextSessionId,
 }: BuildRestoredSessionStateArgs): RestoredSessionState {
-  const restoredMessages = toRestoredSessionMessages(restored);
+  const restoredMessages: LlmSessionMessage[] = [];
+  const nextConversation: ConversationMessage[] = [];
   const seenIds = new Set<string>();
-  const nextConversation = restored.messages.flatMap((item, index) => {
+  for (const [index, item] of restored.messages.entries()) {
     const role = parseLlmSessionMessageRole(item.role);
     const content = String(item.content || "").trim();
-    if (!role || (!content && !item.commandExecution)) return [];
+    if (!role || (!content && !item.commandExecution && !item.images?.length)) continue;
+    const message = {
+      role,
+      content,
+      at: String(item.at || "").trim(),
+      ...(item.outputTokens !== undefined ? { outputTokens: item.outputTokens } : {}),
+      ...(item.commandExecution ? { commandExecution: item.commandExecution } : {}),
+    };
+    // Image-only rows belong in the conversation without consuming the pending transcript.
+    if (content || item.commandExecution) restoredMessages.push(message);
     const stableId = item.itemId ? codexItemMessageId(nextSessionId, item.itemId) : "";
     const id = stableId && !seenIds.has(stableId)
       ? stableId
       : `restored-${nextSessionId}-${index}-${role}`;
     seenIds.add(id);
-    return [{
-      ...buildConversationMessage(role, content, {
-        at: String(item.at || "").trim(),
-        ...(item.outputTokens !== undefined ? { outputTokens: item.outputTokens } : {}),
-        ...(item.commandExecution ? { commandExecution: item.commandExecution } : {}),
-      }),
+    nextConversation.push({
+      ...message,
       id,
+      itemId: item.itemId,
+      ...(item.images?.length ? { images: item.images } : {}),
+      ...(item.mediaIdentity ? { mediaIdentity: item.mediaIdentity, mediaSnapshotRevision: item.mediaSnapshotRevision } : {}),
       ...(item.kind ? { kind: item.kind } : {}),
       inheritedFromParent: item.inheritedFromParent === true || undefined,
       ...(item.questions?.length ? { questions: item.questions } : {}),
-    }];
-  });
+    });
+  }
   const nextHistory = buildHistoryFromSessionMessages(restoredMessages);
   const effectiveContextUsedPct = clampContextUsedPct(restored.contextUsedPct);
   const nextBackendId = String(restored.backendId || "codex").trim() || "codex";

@@ -282,6 +282,21 @@ function runtimeForHistory(media, cwd, rows, pageMetadata = {}) {
   });
 }
 
+test("Codex history preserves inherited commands and their exit status", async (t) => {
+  const { directory, media } = await fixture(t);
+  const runtime = runtimeForHistory(media, directory, () => [
+    { itemId: "parent", role: "assistant", inheritedFromParent: true, commandExecution: { command: "ls", status: "failed", exitCode: 2 } },
+    { itemId: "child", role: "assistant", commandExecution: { command: "pwd", status: "running", exitCode: null } },
+  ]);
+  t.after(() => runtime.close());
+  const sessionRef = { backendId: "codex", nativeSessionId: "session-1" };
+  const { items } = await runtime.service.readHistory({ sessionRef, limit: 20 }, { subjectId: "owner" });
+  assert.equal(items[0].inheritedFromParent, true);
+  assert.equal(items[0].content[0].exitCode, 2);
+  assert.equal(items[1].content[0].status, "running");
+  assert.equal(items[1].content[0].exitCode, undefined);
+});
+
 test("image-only history pairs use exact operation paths and keep stable IDs across pages", async (t) => {
   const { directory, media, uploaded } = await fixture(t);
   const inputRows = [];

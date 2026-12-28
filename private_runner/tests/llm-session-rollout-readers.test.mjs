@@ -189,6 +189,21 @@ function tokenRecord(index, totalOutput, lastOutput) {
   };
 }
 
+test("uses the latest turn metadata in a rollout with CRLF, blank lines and large tool output", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "bitty-turn-meta-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "rollout.jsonl");
+  const records = [
+    { type: "turn_context", payload: { model: "old", effort: "low" } },
+    { type: "response_item", payload: { output: "x".repeat(512 * 1024) } },
+    { type: "turn_context", payload: { model: "latest", effort: "high" } },
+  ];
+  await fs.writeFile(file, records.map(JSON.stringify).join("\r\n\r\n  \r\n") + "\r\n");
+  assert.deepEqual(await createReaders().readSessionMetaFromRolloutFile(file), {
+    modelRef: "latest", reasoningEffort: "high",
+  });
+});
+
 test("finds the latest context usage across a long tool result without exceeding the search limit", async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "bitty-context-usage-"));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));

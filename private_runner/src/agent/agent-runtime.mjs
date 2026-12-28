@@ -33,6 +33,7 @@ function historyContent(message) {
       inputSummary: String(command.command || ""),
       resultSummary: String(command.outcome || ""),
       status: String(command.status || command.outcome || "completed"),
+      ...(Number.isSafeInteger(command.exitCode) ? { exitCode: command.exitCode } : {}),
     });
   }
   return blocks;
@@ -244,6 +245,7 @@ export function createPrivateRunnerAgentRuntime({
         items: messages.map((message, index) => ({
           id: String(message.itemId || `${sessionRef.nativeSessionId}:${index}`),
           ...(message.replacesItemId ? { replacesItemId: message.replacesItemId } : {}),
+          ...(message.inheritedFromParent === true ? { inheritedFromParent: true } : {}),
           role: String(message.role || "assistant"),
           content: historyContent(message),
           ...(message.questions?.length ? { questions: message.questions } : {}),

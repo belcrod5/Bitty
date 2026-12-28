@@ -219,8 +219,8 @@ const standardTheme: VisualTheme = {
   motion: {
     popupTransition: "soft",
     drawerTransition: "none",
-    splash: { durationMs: 620, flashCount: 0, flashOpacity: 1, flashDurationMs: 0 },
-    popupOpen: { durationMs: 260 },
+    splash: { durationMs: 320, flashCount: 0, flashOpacity: 1, flashDurationMs: 0 },
+    popupOpen: { durationMs: 180 },
     popupClose: { durationMs: 220 },
   },
   sounds: {},
