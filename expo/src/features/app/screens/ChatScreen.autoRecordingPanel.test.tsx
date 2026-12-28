@@ -941,6 +941,18 @@ describe("ChatScreen voice input", () => {
     await screen.unmount();
   });
 
+  it("gives the input row the full popup width while keeping the header inset", async () => {
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    expect(screen.getByTestId("chat-header")).toHaveStyle({ marginHorizontal: 12 });
+    const input = screen.getByTestId("chat-composer-input-wrapper");
+    for (let node: typeof input | null = input; node; node = node.parent) {
+      const style = StyleSheet.flatten(node.props.style);
+      expect(style?.marginHorizontal ?? 0).toBe(0);
+      expect(style?.paddingHorizontal ?? 0).toBe(0);
+    }
+    await screen.unmount();
+  });
+
   it("replaces the whole composer with the recording panel at the same position", async () => {
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
     await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "既存の入力");

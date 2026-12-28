@@ -2,9 +2,8 @@ import { createStylesByTheme, type VisualTheme } from "../theme/visualThemes";
 
 export function createChatComposerStyles(theme: VisualTheme) {
   return {
-  chatComposer: {
+  chatComposerDivider: {
     position: "relative",
-    gap: 8,
     paddingTop: 8,
     borderTopWidth: theme.borders.thin,
     borderTopColor: theme.colors.borderSubtle,
@@ -67,7 +66,6 @@ export function createChatComposerStyles(theme: VisualTheme) {
   chatComposerInputArea: {
     flex: 1,
     minWidth: 0,
-    marginHorizontal: 4,
     borderRadius: 12,
     borderWidth: theme.borders.thin,
     borderColor: theme.colors.border,

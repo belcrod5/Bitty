@@ -29,11 +29,13 @@ export function createAppLayoutStyles(theme: VisualTheme) {
   chatScreen: {
     flex: 1,
     minHeight: 0,
-    paddingHorizontal: 12,
     paddingTop: 8,
     paddingBottom: 10,
     gap: 8,
     backgroundColor: theme.colors.canvas,
+  },
+  chatInset: {
+    marginHorizontal: 12,
   },
   chatScreenPopup: {
     backgroundColor: theme.colors.surfaceRaised,

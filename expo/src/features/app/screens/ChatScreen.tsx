@@ -184,9 +184,7 @@ export function ChatScreen({
   const chatScreenStyle = isMiniBoardPopupMode
     ? [styles.chatScreen, styles.chatScreenPopup]
     : styles.chatScreen;
-  const chatHeaderStyle = isMiniBoardPopupMode
-    ? [styles.chatHeader, styles.chatHeaderPopup]
-    : styles.chatHeader;
+  const chatHeaderStyle = [styles.chatInset, styles.chatHeader, isMiniBoardPopupMode && styles.chatHeaderPopup];
   const isPanelRuntimeView = isPanelScopedChatView(mode, panelId);
   const { getSnapshot } = usePanelRuntimeStore();
   const {
@@ -2159,7 +2157,7 @@ export function ChatScreen({
           keyboardVerticalOffset={keyboardVerticalOffset}
         >
           <View style={styles.chatKeyboardAvoidingBody}>
-            <View style={styles.chatSelectionRequiredWrap}>
+            <View style={[styles.chatInset, styles.chatSelectionRequiredWrap]}>
               <Text style={styles.chatSelectionRequiredTitle}>ディレクトリーを選択してください</Text>
               <Text style={styles.chatSelectionRequiredHint}>
                 左メニューから「+ 追加」で登録し、ディレクトリーを選択するとチャットを開始できます。
@@ -2361,11 +2359,11 @@ export function ChatScreen({
       >
         <View style={styles.chatKeyboardAvoidingBody}>
         {activeYouTubeQueuePositionLabel ? (
-          <Text style={styles.chatYouTubeQueueHint}>YouTube キュー: {activeYouTubeQueuePositionLabel}</Text>
+          <Text style={[styles.chatInset, styles.chatYouTubeQueueHint]}>YouTube キュー: {activeYouTubeQueuePositionLabel}</Text>
         ) : null}
         <View
           ref={chatContentRef}
-          style={styles.chatScroll}
+          style={[styles.chatInset, styles.chatScroll]}
           onLayout={() => {
             updateYouTubeInlineLayoutFromAnchor();
           }}
@@ -2500,7 +2498,7 @@ export function ChatScreen({
           )}
         </View>
         {llmSessionRestoreLoadingForView ? (
-          <View pointerEvents="auto" style={styles.chatSessionRestoreOverlay}>
+          <View pointerEvents="auto" style={[styles.chatInset, styles.chatSessionRestoreOverlay]}>
             <View style={styles.chatSessionRestoreCard}>
               <ActivityIndicator size="large" color={theme.colors.primaryAction} />
               <Text style={styles.chatSessionRestoreText}>セッションを復元中...</Text>
@@ -2516,7 +2514,7 @@ export function ChatScreen({
           </View>
         ) : null}
         {showYouTubeOverlayPlayer ? (
-          <View pointerEvents="box-none" style={styles.youtubeOverlayWrap}>
+          <View pointerEvents="box-none" style={[styles.chatInset, styles.youtubeOverlayWrap]}>
             <Animated.View
               style={[
                 styles.youtubeFloatingContainer,
@@ -2611,40 +2609,42 @@ export function ChatScreen({
           onSave={writeChatFileContent}
         />
         <View testID="chat-composer" accessibilityElementsHidden={browserTyping} importantForAccessibility={browserTyping ? "no-hide-descendants" : "auto"}
-          style={[styles.chatComposer, browserTyping && { display: "none" }]}>
-          <View style={styles.connectionStatusArea}>
-            <View style={styles.chatScrollControls}>
-              <TouchableOpacity
-                style={styles.chatScrollControlButton}
-                onPress={scrollChatListToPreviousUser}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel="前のユーザーメッセージまでスクロール"
-              >
-                <Ionicons name="chevron-up" size={14} color={theme.colors.textMuted} />
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.chatScrollControlButton}
-                onPress={resumeChatAtBottom}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel="チャットの末尾までスクロール"
-              >
-                <Ionicons name="chevron-down" size={14} color={theme.colors.textMuted} />
-              </TouchableOpacity>
+          style={browserTyping && { display: "none" }}>
+          <View style={[styles.chatInset, styles.chatComposerDivider]}>
+            <View style={styles.connectionStatusArea}>
+              <View style={styles.chatScrollControls}>
+                <TouchableOpacity
+                  style={styles.chatScrollControlButton}
+                  onPress={scrollChatListToPreviousUser}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="前のユーザーメッセージまでスクロール"
+                >
+                  <Ionicons name="chevron-up" size={14} color={theme.colors.textMuted} />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.chatScrollControlButton}
+                  onPress={resumeChatAtBottom}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="チャットの末尾までスクロール"
+                >
+                  <Ionicons name="chevron-down" size={14} color={theme.colors.textMuted} />
+                </TouchableOpacity>
+              </View>
+              <RunnerWsConnectionStatus
+                turnState={replyLoadingForView ? "running" : selectedThreadStatusTypeForView}
+                dataSync={connectionDataSync}
+                selectedRoute={runnerRouteSelection.selectedRoute}
+                sessionBackendId={backendIdForView}
+                sessionId={selectedSessionIdForView}
+                sessionMaterialized={selectedSessionMaterializedForView}
+                onCopySessionHistoryReference={copySessionHistoryReference}
+              />
             </View>
-            <RunnerWsConnectionStatus
-              turnState={replyLoadingForView ? "running" : selectedThreadStatusTypeForView}
-              dataSync={connectionDataSync}
-              selectedRoute={runnerRouteSelection.selectedRoute}
-              sessionBackendId={backendIdForView}
-              sessionId={selectedSessionIdForView}
-              sessionMaterialized={selectedSessionMaterializedForView}
-              onCopySessionHistoryReference={copySessionHistoryReference}
-            />
           </View>
           {streamingStt.active || editingSttTranscript ? (
-            <Reanimated.View testID="streaming-stt-transition" entering={voicePanelFadeIn} exiting={voicePanelFadeOut}>
+            <Reanimated.View style={styles.chatInset} testID="streaming-stt-transition" entering={voicePanelFadeIn} exiting={voicePanelFadeOut}>
               <StreamingSttFooter
                 ref={streamingSttFooterRef}
                 transcript={transcriptForView}
@@ -2674,16 +2674,18 @@ export function ChatScreen({
               />
             </Reanimated.View>
           ) : (
-          <View>
-            {composerAttachments}
-            {replyRequest ? (
-              <View style={styles.chatActionRow}>
-                <TouchableOpacity style={[styles.chatPrimaryButton, replyDisabled && styles.buttonDisabled]}
-                  accessibilityRole="button" disabled={replyDisabled} onPress={() => void sendAnswer()}>
-                  <Text style={styles.chatButtonText}>{mediaDraft.images.length ? "回答には画像を添付できません" : "入力欄の回答を送信"}</Text>
-                </TouchableOpacity>
-              </View>
-            ) : null}
+          <>
+            <View style={styles.chatInset}>
+              {composerAttachments}
+              {replyRequest ? (
+                <View style={styles.chatActionRow}>
+                  <TouchableOpacity style={[styles.chatPrimaryButton, replyDisabled && styles.buttonDisabled]}
+                    accessibilityRole="button" disabled={replyDisabled} onPress={() => void sendAnswer()}>
+                    <Text style={styles.chatButtonText}>{mediaDraft.images.length ? "回答には画像を添付できません" : "入力欄の回答を送信"}</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : null}
+            </View>
             <View style={styles.chatComposerRow}>
               <ChatComposerInput
                 imageInput={imageInput}
@@ -2724,11 +2726,12 @@ export function ChatScreen({
                 />
               </TouchableOpacity>
             </View>
-          </View>
+          </>
           )}
         </View>
         <View accessibilityElementsHidden={browserTyping} importantForAccessibility={browserTyping ? "no-hide-descendants" : "auto"}
           style={[
+            styles.chatInset,
             styles.chatFooterSettingsRow,
             Platform.OS === "ios" && showComposerFullscreenToggleForView && { marginBottom: 8 },
             browserTyping && { display: "none" },
