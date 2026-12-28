@@ -261,17 +261,32 @@ test("a completion before the first listing preserves the initial six-session li
   }, { sessionsByDirectory: { "/work": sessions } });
 });
 
-test("an imported session board still ingests all newer sessions from a zero watermark", async () => {
+test("an imported directory board limits its first listing after a completion during an outage", async () => {
   const sessions = Array.from({ length: 8 }, (_, index) => candidate(index + 1));
-  await withHarness(async ({ register, ingest, service }) => {
+  await withHarness(async ({ register, ingest, service, snapshotMeta }) => {
     await register("/work");
+    const directory = { kind: "directory", directory: "/work", col: 4, row: 2 };
     await service.importBoard({ board: {
-      cards: [{ kind: "session", sessionId: "session-1", col: 4, row: 2 }],
+      cards: [directory],
+      excludedSessionIds: ["session-5"],
       ingestedUpdatedAtMs: 0,
     } });
-    const snapshot = await ingest.sweep();
-    assert.equal(snapshot.board.cards.length, 8);
-    assert.equal(snapshot.board.cards[0].col, 4);
+
+    snapshotMeta.partial = true;
+    const added = await ingest.onTurnCompleted({ ...candidate(1), directory: "/work" });
+    assert.deepEqual(added.board.cards, [
+      directory,
+      { kind: "session", sessionId: "session-1", backendId: "codex", directory: "/work", col: 0, row: 0 },
+    ]);
+    assert.equal(added.board.ingestedUpdatedAtMs, 0);
+
+    snapshotMeta.partial = false;
+    const recovered = await ingest.sweep();
+    assert.deepEqual(recovered.board.cards.slice(0, 2), added.board.cards);
+    assert.deepEqual(recovered.board.cards.slice(2).map((card) => card.sessionId),
+      ["session-8", "session-7", "session-6", "session-4", "session-3"]);
+    assert.deepEqual(recovered.board.excludedSessionIds, ["session-5"]);
+    assert.equal(recovered.board.ingestedUpdatedAtMs, Date.parse(candidate(8).updatedAt));
   }, { sessionsByDirectory: { "/work": sessions } });
 });
 

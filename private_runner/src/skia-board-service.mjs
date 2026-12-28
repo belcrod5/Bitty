@@ -373,7 +373,7 @@ export function createSkiaBoardService({
           updatedAt: String(candidate?.updatedAt || ""),
         }))
         .filter((candidate) => !!candidate.sessionId);
-      const nextBoard = ingestSkiaBoardSessions(store.board, candidates, { origin: store.origin, completedSession });
+      const nextBoard = ingestSkiaBoardSessions(store.board, candidates, completedSession);
       if (!nextBoard || nextBoard === store.board) return buildSnapshot();
       await commit({
         ...store,

@@ -484,7 +484,7 @@ export function tidySkiaBoardCards(
 }
 
 // 候補セッションをボードへ取り込む。変化がなければ同一参照を返す(永続化抑制)。
-export function ingestSkiaBoardSessions(state, candidates, { origin, completedSession } = {}) {
+export function ingestSkiaBoardSessions(state, candidates, completedSession) {
   if (!candidates.length && !completedSession) return state;
   state ??= emptySkiaBoardState();
   // Older cards did not persist their origin. Reconcile it from the authoritative
@@ -509,8 +509,7 @@ export function ingestSkiaBoardSessions(state, candidates, { origin, completedSe
   )));
   const excludedSessionIds = new Set(state.excludedSessionIds);
   // 一覧より先に完了通知でカードが配置されても、初回の一覧取り込みは最新6件に限る。
-  const initial = state.ingestedUpdatedAtMs === 0
-    && (origin === "ingest" || (!boardedSessionIds.size && !excludedSessionIds.size));
+  const initial = state.ingestedUpdatedAtMs === 0;
   const additions = (initial ? candidates.slice(0, INITIAL_BOARD_CARD_COUNT) : candidates)
     .filter((candidate) => (
       !boardedSessionIds.has(candidate.sessionId)
