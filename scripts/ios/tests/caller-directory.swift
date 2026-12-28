@@ -25,6 +25,7 @@ struct CallerDirectoryTests {
     precondition(empty == nil)
 
     try testAutomatic()
+    try testEdits()
     for (phone, label) in [
       ("", "abc"), ("000-1234-5678", "テスト"), ("09012345678", "  "), ("+1234567", "a"),
       ("+1234567890123456", "abc"), ("+1A2345678", "テスト"), ("+12025550143", "abc\nxyz"),
@@ -67,13 +68,17 @@ struct CallerDirectoryTests {
     precondition(plan.requests == ["query"] && plan.pending == 1)
     precondition(plan.lastResult == "直近の自動調査に失敗しました。")
     precondition(!plan.handled.contains("expired"))
-    precondition(plan.entries.map(\.label) == ["Bitty テスト", "テスト商店"])
+    precondition(plan.entries.map(\.label) == ["Bitty テスト", "不明", "テスト商店"])
+    precondition(plan.entries.first?.lookedUpAt == nil)
+    precondition(plan.entries.dropFirst().allSatisfy { $0.automatic == true && $0.lookedUpAt != nil })
     let decoded = try Entry.decode(JSONEncoder().encode(plan.entries))
     precondition(decoded == plan.entries)
     let next = batch.plan(entries: decoded, handled: plan.handled, contacts: [])
     precondition(next.entries == decoded && next.requests == ["query"] && next.lastResult == nil)
     let unknown = CallerLookupBatch(calls: batch.calls.filter { ["unknown", "nowSaved"].contains($0.id) })
-    precondition(unknown.plan(entries: [], handled: [], contacts: keys).lastResult == "直近の調査結果は発信元不明です。")
+    let result = unknown.plan(entries: [], handled: [], contacts: keys)
+    precondition(result.lastResult == "直近の調査結果は「不明」です。")
+    precondition(result.entries.map(\.phone) == ["0311112222"])
     let known = CallerLookupBatch(calls: batch.calls.filter { $0.id == "match" })
     precondition(known.plan(entries: [], handled: [], contacts: []).lastResult == "直近の調査結果は「テスト商店」です。")
     var consent = CallerConsent()
@@ -98,7 +103,38 @@ struct CallerDirectoryTests {
     precondition(items.count == 200 && items.first == old.first)
     let replacement = Entry(number: items.last!.number, label: "手動")
     items = Entry.adding(replacement, to: items)
-    precondition(items.count == 200 && items.last == replacement)
+    precondition(items.count == 200 && items.last?.label == replacement.label && items.last?.automatic != true)
     precondition(Set(items.map(\.number)).count == 200)
+  }
+
+  static func testEdits() throws {
+    typealias Entry = CallerDirectoryEntry
+    let old = Entry(number: 819012345678, label: "旧登録")
+    let unknown = Entry(number: 81311112222, label: "不明", automatic: true, lookedUpAt: 1000)
+    let entries = [unknown, old]
+    let renamed = try Entry.setting(phone: "03-1111-2222", name: " 田中さん ", expectedName: "不明",
+      renameOnly: true, in: entries)
+    precondition(renamed.count == 2 && renamed[1] == old)
+    precondition(renamed[0].label == "田中さん" && renamed[0].automatic == false && renamed[0].lookedUpAt == 1000)
+    precondition(Entry.adding(unknown, to: renamed) == renamed)
+    let editedOld = try Entry.setting(phone: old.phone, name: "更新", expectedName: old.label, renameOnly: true, in: entries)
+    precondition(editedOld[1].lookedUpAt == nil)
+    let checked = try Entry.setting(phone: unknown.phone, name: "テスト商店", expectedName: "不明",
+      renameOnly: false, in: entries)
+    precondition(checked.count == 2 && checked[0] == old && checked[1].label == "テスト商店")
+    precondition((checked[1].lookedUpAt ?? 0) > 1000)
+    let created = try Entry.setting(phone: old.phone, name: "不明", expectedName: "", renameOnly: false, in: [])
+    precondition(created.count == 1 && created[0].lookedUpAt != nil)
+    let legacy = try Entry.setting(phone: old.phone, name: "手動", expectedName: nil, renameOnly: false, in: created)
+    precondition(legacy.count == 1 && legacy[0].label == "手動")
+    for (snapshot, expected, renameOnly) in [
+      (renamed, "不明", true), (renamed, "不明", false), (renamed, "", false), ([], "不明", true),
+      ([], "", true), ([], "不明", false)
+    ] {
+      do {
+        _ = try Entry.setting(phone: unknown.phone, name: "上書き", expectedName: expected, renameOnly: renameOnly, in: snapshot)
+        fatalError("Unexpectedly applied a stale edit")
+      } catch {}
+    }
   }
 }

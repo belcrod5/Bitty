@@ -4,7 +4,7 @@ import { AppState, DeviceEventEmitter, Platform } from "react-native";
 
 export type AutomaticCallerStatus = {
   enabled: boolean;
-  entries: { phone: string; name: string }[];
+  entries: { phone: string; name: string; automatic?: boolean; lookedUpAt?: number }[];
   error: string;
   pending: number;
   lastResult?: string;
@@ -13,7 +13,9 @@ export type AutomaticCallerStatus = {
 type CallerDirectory = {
   getStatus(): Promise<"enabled" | "disabled" | "unknown">;
   openSettings(): Promise<void>;
-  setEntry(phone: string, name: string): Promise<void>;
+  // Omit for legacy callers, pass "" to create or the current name to recheck.
+  setEntry(phone: string, name: string, expectedName?: string): Promise<void>;
+  renameEntry(phone: string, previousName: string, name: string): Promise<void>;
   removeEntry(phone: string, name: string): Promise<void>;
   setAutomatic(enabled: boolean): Promise<void>;
   syncAutomatic(): Promise<void>;

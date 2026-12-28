@@ -22,6 +22,17 @@ let mockMediaDraft: ReturnType<typeof import("../hooks/useChatMediaDraft").useCh
 jest.mock("../hooks/useChatMediaDraft", () => ({ useChatMediaDraft: (...args: unknown[]) =>
   mockMediaDraft || jest.requireActual("../hooks/useChatMediaDraft").useChatMediaDraft(...args) }));
 
+const mockCallerStatus = jest.fn();
+const mockRenameCaller = jest.fn();
+const mockShowChatBottomToast = jest.fn();
+jest.mock("../../callerId/callerDirectory", () => ({
+  CALLER_SYNC_FINISHED: "BittyCallerSyncFinished",
+  callerDirectory: {
+    getAutomaticStatus: () => mockCallerStatus(),
+    renameEntry: (...args: unknown[]) => mockRenameCaller(...args),
+  },
+}));
+
 let mockImageResolver: ((url: string) => any) | undefined;
 const mockStartStreamingStt = jest.fn(async () => undefined);
 const mockStopStreamingStt = jest.fn();
@@ -524,7 +535,7 @@ jest.mock("../contexts/ConversationContext", () => ({
     markSessionRead: mockMarkSessionRead,
     markSessionReadManually: mockMarkSessionReadManually,
     markSessionUnread: mockMarkSessionUnread,
-    showChatBottomToast: jest.fn(),
+    showChatBottomToast: mockShowChatBottomToast,
     setTranscript: jest.fn(),
     sendReplyTranscript: mockSendReplyTranscript,
     sendReplyRequestForPanelWithTranscript: jest.fn(),
@@ -578,6 +589,39 @@ describe("ChatScreen voice input", () => {
 
   afterEach(() => {
     if (platformOSDescriptor) Object.defineProperty(Platform, "OS", platformOSDescriptor);
+  });
+
+  it("renames a recent unknown caller locally from the composer and keeps regular chat intact", async () => {
+    const phone = "09000000001";
+    mockCallerStatus.mockResolvedValueOnce({ enabled: true, entries: [
+      { phone, name: "不明", automatic: true, lookedUpAt: Date.now() },
+    ] });
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    const input = screen.getByTestId("chat-composer-input");
+    const send = screen.getByTestId("chat-composer-action");
+    await fireEvent.changeText(input, "さっきの電話、田中さんでした");
+    await fireEvent.press(send);
+    expect(mockRenameCaller).toHaveBeenCalledWith(phone, "不明", "田中さん");
+    expect(mockShowChatBottomToast).toHaveBeenCalledWith("assistant", expect.stringContaining("田中さん"));
+    expect(input.props.value).toBe("");
+    expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
+    expect(mockSendReplyTranscript).not.toHaveBeenCalled();
+    const message = "「さっきの電話、田中さんでした」を英訳して";
+    await fireEvent.changeText(input, message);
+    await fireEvent.press(send);
+    expect(mockCallerStatus).toHaveBeenCalledTimes(1);
+    expect(mockSendReplyTranscriptForPanel).toHaveBeenCalledWith("panel-a", message, undefined);
+    await screen.unmount();
+  });
+
+  it("does not interpret automatically transmitted speech as a caller rename", async () => {
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    mockSendReplyTranscriptForPanel.mockImplementationOnce(async (_, __, options) => { options?.onAccepted?.(); });
+    const text = "さっきの電話、田中さんでした";
+    await act(async () => { await mockStreamingSttOptions.current?.sendTranscript(text, jest.fn()); });
+    expect(mockCallerStatus).not.toHaveBeenCalled();
+    expect(mockSendReplyTranscriptForPanel).toHaveBeenCalledWith("panel-a", text, expect.anything());
+    await screen.unmount();
   });
 
   it.each(["inline", "fullscreen"])("%s camera sends the normalized image into the existing media draft", async (editor) => {

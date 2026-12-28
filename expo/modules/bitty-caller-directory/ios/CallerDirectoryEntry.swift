@@ -5,6 +5,7 @@ struct CallerDirectoryEntry: Codable, Equatable {
   let label: String
   // Old single-entry files contain manual registrations and have no source field.
   var automatic: Bool?
+  var lookedUpAt: Double?
 
   var phone: String {
     let digits = String(number)
@@ -36,10 +37,28 @@ struct CallerDirectoryEntry: Codable, Equatable {
   static func adding(_ entry: Self, to entries: [Self]) -> [Self] {
     if entry.automatic == true && entries.contains(where: { $0.number == entry.number }) { return entries }
     var result = entries.filter { $0.number != entry.number }
+    var entry = entry
+    entry.lookedUpAt = Date().timeIntervalSince1970 * 1000
     result.append(entry)
     if result.count > 200 {
       result.remove(at: result.firstIndex { $0.automatic == true } ?? 0)
     }
+    return result
+  }
+
+  static func setting(phone: String, name: String, expectedName: String?, renameOnly: Bool, in entries: [Self]) throws -> [Self] {
+    let stale = NSError(domain: "BittyCallerDirectory", code: 3,
+      userInfo: [NSLocalizedDescriptionKey: "登録内容が変わりました。最新の履歴を確認してください。"])
+    guard var entry = try parse(phone: phone, name: name) else { throw stale }
+    let index = entries.firstIndex { $0.number == entry.number }
+    // Older callers omit expectedName. An empty string requires a new number.
+    if let expectedName, (index.map { entries[$0].label } ?? "") != expectedName { throw stale }
+    if !renameOnly { return adding(entry, to: entries) }
+    guard let index else { throw stale }
+    entry.lookedUpAt = entries[index].lookedUpAt
+    entry.automatic = false
+    var result = entries
+    result[index] = entry
     return result
   }
 

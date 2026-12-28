@@ -39,13 +39,9 @@ struct CallerLookupBatch: Decodable {
         !plan.entries.contains(where: { $0.number == entry.number }) else { continue }
       switch call.state {
       case "done":
-        if entry.label == "不明" {
-          plan.lastResult = "直近の調査結果は発信元不明です。"
-        } else {
-          plan.lastResult = "直近の調査結果は「\(entry.label)」です。"
-          entry.automatic = true
-          plan.entries = CallerDirectoryEntry.adding(entry, to: plan.entries)
-        }
+        entry.automatic = true
+        plan.entries = CallerDirectoryEntry.adding(entry, to: plan.entries)
+        plan.lastResult = "直近の調査結果は「\(entry.label)」です。"
       case "new":
         plan.requests.append(call.id)
         plan.handled.remove(call.id)

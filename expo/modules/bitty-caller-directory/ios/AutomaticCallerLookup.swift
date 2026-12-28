@@ -38,7 +38,11 @@ actor AutomaticCallerLookup {
   }
 
   func status() throws -> [String: Any] {
-    let entries = try CallerDirectoryEntry.load().reversed().map { ["phone": $0.phone, "name": $0.label] }
+    let entries = try CallerDirectoryEntry.load().reversed().map { entry in
+      var item: [String: Any] = ["phone": entry.phone, "name": entry.label, "automatic": entry.automatic == true]
+      if let date = entry.lookedUpAt { item["lookedUpAt"] = date }
+      return item
+    }
     let enabled = consent.source != nil
     let matches = enabled && consent.source == BittyRunnerConnection.load()?.sessionIdentity
     var error = enabled && !matches ? sourceChanged.localizedDescription : message
@@ -50,7 +54,8 @@ actor AutomaticCallerLookup {
   }
 
   enum Change {
-    case set(CallerDirectoryEntry?)
+    case set(phone: String, name: String, expectedName: String?, renameOnly: Bool)
+    case clear
     case remove(phone: String, name: String)
   }
 
@@ -59,23 +64,28 @@ actor AutomaticCallerLookup {
     editing = true
     revision += 1
     defer { editing = false }
-    if case .set(nil) = change { await disable() }
+    if case .clear = change { await disable() }
     let status = try await extensionStatus()
     let previous = try CallerDirectoryEntry.load()
     let entries: [CallerDirectoryEntry]
     switch change {
-    case .set(let entry?):
-      guard status == .enabled else { throw directoryRequired }
-      entries = CallerDirectoryEntry.adding(entry, to: previous)
-    case .set(nil):
+    case .set(let phone, let name, let expectedName, let renameOnly):
+      guard renameOnly || status == .enabled else { throw directoryRequired }
+      entries = try CallerDirectoryEntry.setting(phone: phone, name: name, expectedName: expectedName,
+        renameOnly: renameOnly, in: previous)
+    case .clear:
       entries = []
     case .remove(let phone, let name):
       entries = previous.filter { $0.phone != phone || $0.label != name }
       guard entries != previous else { return }
     }
-    if status == .disabled { return try CallerDirectoryEntry.save(entries) }
-    guard status == .enabled else { throw directoryRequired }
-    try await replace(previous, with: entries)
+    if status == .disabled {
+      try CallerDirectoryEntry.save(entries)
+    } else {
+      guard status == .enabled else { throw directoryRequired }
+      try await replace(previous, with: entries)
+    }
+    lastResult = ""
   }
 
   private func replace(_ previous: [CallerDirectoryEntry], with entries: [CallerDirectoryEntry]) async throws {
