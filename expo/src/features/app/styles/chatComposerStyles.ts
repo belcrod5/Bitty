@@ -68,7 +68,7 @@ export function createChatComposerStyles(theme: VisualTheme) {
     flex: 1,
     minWidth: 0,
     marginHorizontal: 4,
-    borderRadius: 22,
+    borderRadius: 12,
     borderWidth: theme.borders.thin,
     borderColor: theme.colors.border,
     backgroundColor: theme.colors.surface,
@@ -154,6 +154,14 @@ export function createChatComposerStyles(theme: VisualTheme) {
   chatIconButton: {
     width: 40,
     height: 44,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  chatComposerActionButton: {
+    width: 42,
+    height: 42,
+    marginVertical: 1,
+    borderRadius: 12,
     alignItems: "center",
     justifyContent: "center",
   },

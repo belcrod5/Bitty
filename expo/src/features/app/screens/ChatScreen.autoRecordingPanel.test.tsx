@@ -1,7 +1,7 @@
 import { configureCloudflareAccessFetch } from "../utils/cloudflareAccessFetch";
 import React from "react";
 import { act, fireEvent, render, userEvent, waitFor, within } from "@testing-library/react-native";
-import { Alert, AppState, DeviceEventEmitter, NativeModules, Platform, ScrollView, StyleSheet, View, type LayoutChangeEvent } from "react-native";
+import { Alert, AppState, DeviceEventEmitter, Keyboard, NativeModules, Platform, ScrollView, StyleSheet, View, type LayoutChangeEvent } from "react-native";
 import { CHAT_FIND_CANCEL_EVENT, CHAT_FIND_REQUEST_EVENT, ChatScreen } from "./ChatScreen";
 import { CHAT_CONTENT_MAX_WIDTH } from "../styles/layoutConstants";
 import { VisualThemeProvider } from "../theme/VisualThemeContext";
@@ -638,17 +638,13 @@ describe("ChatScreen voice input", () => {
       await fireEvent(screen.getByTestId("chat-composer-input"), "focus");
       await fireEvent.press(screen.getByLabelText("入力欄を全画面表示"));
     }
-    const cameras = screen.getAllByLabelText("カメラで撮影して添付");
-    expect(cameras).toHaveLength(editor === "fullscreen" ? 2 : 1);
     if (editor === "fullscreen") expect(screen.getByTestId("composer-fullscreen-input")).toBeTruthy();
-    await act(async () => { fireEvent.press(cameras.at(-1)!); });
+    await act(async () => { fireEvent.press(screen.getByLabelText("カメラで撮影して添付")); });
     expect(paste).toHaveBeenCalledWith(image);
     mockMediaDraft!.images = [{ ...image, uploadId: "camera" }];
     let finishUpload!: () => void;
     paste.mockImplementationOnce(() => new Promise<void>((resolve) => { finishUpload = resolve; }));
-    const photos = screen.getAllByLabelText("写真を選択して添付");
-    expect(photos).toHaveLength(cameras.length);
-    await act(async () => { fireEvent.press(photos.at(-1)!); });
+    await act(async () => { fireEvent.press(screen.getByLabelText("写真を選択して添付")); });
     expect(paste).toHaveBeenCalledTimes(2);
     if (editor === "fullscreen") await fireEvent.press(screen.getByLabelText("全画面入力を閉じる"));
     expect(screen.getByTestId("chat-composer-action")).toBeDisabled();
@@ -1566,27 +1562,36 @@ describe("ChatScreen voice input", () => {
     await screen.unmount();
   });
 
-  it("reveals the inline tools without replacing the focused input and folds them on the next edit", async () => {
+  it("folds tools on focus and returns to a single line when the arrow dismisses the keyboard", async () => {
+    const dismiss = jest.spyOn(Keyboard, "dismiss");
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
     const input = screen.getByTestId("chat-composer-input");
     const tools = ["スラッシュコマンドを開く", "カメラで撮影して添付", "写真を選択して添付"];
     for (const label of tools) expect(screen.getByLabelText(label)).toBeVisible();
     await fireEvent(input, "focus");
-    await fireEvent.changeText(input, "あいうえお");
     for (const label of tools) expect(screen.queryByLabelText(label)).toBeNull();
-
-    await fireEvent.press(screen.getByLabelText("入力ツールを表示"));
-    for (const label of tools) expect(screen.getByLabelText(label)).toBeVisible();
-    expect(screen.getByTestId("chat-composer-input")).toBe(input);
-    expect(input.props.value).toBe("あいうえお");
-    expect(screen.getByLabelText("入力欄を全画面表示")).toBeVisible();
-    expect(screen.getByLabelText("送信")).toBeEnabled();
-
-    await fireEvent.changeText(input, "あいうえおか");
     expect(screen.getByLabelText("入力ツールを表示")).toBeVisible();
-    await fireEvent.changeText(input, "");
-    for (const label of tools) expect(screen.getByLabelText(label)).toBeVisible();
     expect(screen.getByLabelText("音声入力を開始")).toBeVisible();
+
+    const draft = "あいうえお\nかきくけこ";
+    await fireEvent.changeText(input, draft);
+    await fireEvent.press(screen.getByLabelText("入力ツールを表示"));
+    expect(dismiss).toHaveBeenCalledTimes(1);
+    dismiss.mockRestore();
+    await fireEvent(input, "blur");
+    for (const label of tools) expect(screen.getByLabelText(label)).toBeVisible();
+    expect(screen.queryByLabelText("入力欄を全画面表示")).toBeNull();
+    expect(input).toHaveStyle({ maxHeight: 42, color: "transparent" });
+    expect(screen.getByText("あいうえお かきくけこ").props.numberOfLines).toBe(1);
+    expect(input.props.value).toBe(draft);
+    expect(screen.getByLabelText("送信")).toHaveTextContent("caret-forward");
+
+    await fireEvent(input, "focus");
+    expect(input).toHaveStyle({ maxHeight: 160 });
+    expect(screen.queryByText("あいうえお かきくけこ")).toBeNull();
+    expect(input.props.value).toBe(draft);
+    await fireEvent.changeText(input, "");
+    expect(screen.getByLabelText("入力ツールを表示")).toBeVisible();
     await screen.unmount();
   });
 
