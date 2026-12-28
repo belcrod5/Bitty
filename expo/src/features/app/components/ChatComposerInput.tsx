@@ -2,7 +2,10 @@ import { useComposerImagePaste } from "../hooks/useComposerImagePaste";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { Ionicons } from "@expo/vector-icons";
 import {
+  Keyboard,
   Platform,
+  StyleSheet,
+  Text,
   TextInput,
   TouchableOpacity,
   View,
@@ -52,13 +55,14 @@ export function ChatComposerInput({
   const styles = useAppStyles();
   const { theme } = useVisualTheme();
   const latestValueRef = useRef(value);
-  const focusedRef = useRef(false);
+  const [focused, setFocused] = useState(false);
   const pendingSubmitRef = useRef(false);
   const submitInFlightRef = useRef(false);
   const handledSubmitRequestIdRef = useRef(submitRequestId);
 
-  const [toolsRevealed, setToolsRevealed] = useState(false);
-  const expanded = !value || toolsRevealed;
+  const expanded = !focused;
+  const preview = !focused && value ? value.replace(/[\r\n]+/g, " ") : "";
+  const inputStyle = [styles.chatInput, showFullscreenButton && styles.chatComposerInputWithExpandButton];
   const imageButtonsWidth = styles.chatIconButton.width * (Platform.OS === "ios" ? 2 : 1);
   const revealStyle = useAnimatedStyle(() => ({
     maxWidth: withTiming(expanded ? imageButtonsWidth : 0, { duration: 200 }),
@@ -67,19 +71,18 @@ export function ChatComposerInput({
 
   useEffect(() => {
     latestValueRef.current = value;
-    setToolsRevealed(false);
-  }, [value, imageInput.scope]);
+  }, [value]);
 
   useEffect(() => {
     if (handledSubmitRequestIdRef.current === submitRequestId) return;
     handledSubmitRequestIdRef.current = submitRequestId;
-    if (Platform.OS === "macos" && focusedRef.current) {
+    if (Platform.OS === "macos" && focused) {
       pendingSubmitRef.current = true;
       inputRef.current?.blur();
       return;
     }
     submit(latestValueRef.current);
-  }, [inputRef, onSubmit, submitRequestId]);
+  }, [focused, inputRef, onSubmit, submitRequestId]);
 
   const changeText = (next: string) => {
     latestValueRef.current = next;
@@ -108,7 +111,7 @@ export function ChatComposerInput({
         style={styles.chatIconButton}
         accessibilityRole="button"
         accessibilityLabel={expanded ? "スラッシュコマンドを開く" : "入力ツールを表示"}
-        onPress={expanded ? onOpenSlashCommands : () => setToolsRevealed(true)}
+        onPress={expanded ? onOpenSlashCommands : Keyboard.dismiss}
       >
         {expanded
           ? <Ionicons name="code-slash-outline" size={22} color={theme.colors.textSecondary} />
@@ -130,10 +133,7 @@ export function ChatComposerInput({
           {...pasteProps}
           testID="chat-composer-input"
           ref={inputRef}
-          style={[
-            styles.chatInput,
-            showFullscreenButton ? styles.chatComposerInputWithExpandButton : null,
-          ]}
+          style={[inputStyle, preview ? { maxHeight: styles.chatInput.minHeight, color: "transparent" } : null]}
           value={value}
           editable={editable}
           onChangeText={changeText}
@@ -144,24 +144,29 @@ export function ChatComposerInput({
           multiline
           textAlignVertical="top"
           onFocus={() => {
-            focusedRef.current = true;
+            setFocused(true);
             // blur経由の送信予約がonEndEditing未達で残留した場合に、後続の
             // 無関係な編集終了で誤送信しないよう、再フォーカス時に破棄する。
             pendingSubmitRef.current = false;
             onFocus();
           }}
           onBlur={() => {
-            focusedRef.current = false;
+            setFocused(false);
             onBlur();
           }}
           onEndEditing={(event: NativeSyntheticEvent<TextInputEndEditingEventData>) => {
-            focusedRef.current = false;
+            setFocused(false);
             changeText(event.nativeEvent.text);
             if (!pendingSubmitRef.current) return;
             pendingSubmitRef.current = false;
             submit(event.nativeEvent.text);
           }}
         />
+        {preview ? (
+          <Text pointerEvents="none" accessible={false} numberOfLines={1} style={[inputStyle, StyleSheet.absoluteFill]}>
+            {preview}
+          </Text>
+        ) : null}
         {showFullscreenButton ? (
           <TouchableOpacity
             style={styles.chatComposerExpandButton}

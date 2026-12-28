@@ -1348,18 +1348,19 @@ export function ChatScreen({
   };
   const composerAction = canStopLlmTurnForView
     ? {
-        icon: "stop" as const, color: theme.colors.controlDanger, label: "応答を停止",
+        icon: "stop" as const, label: "応答を停止",
         disabled: false, onPress: stopComposerTurn,
       }
     : hasComposerTextForView
       ? {
-          icon: "send" as const, color: theme.colors.accent, label: "送信",
+          icon: "caret-forward" as const, label: "送信",
           disabled: !canSendForView, onPress: () => void sendComposerText(),
         }
       : {
-          icon: "mic-outline" as const, color: theme.colors.textSecondary, label: "音声入力を開始",
+          icon: "mic-outline" as const, label: "音声入力を開始",
           disabled: replyLoadingForView, onPress: streamingStt.start,
         };
+  const showComposerMic = composerAction.icon === "mic-outline";
   const [editingSttTranscript, setEditingSttTranscript] = useState(false);
   const [voiceGlowVisible, setVoiceGlowVisible] = useState(streamingStt.active);
   useEffect(() => {
@@ -2695,11 +2696,19 @@ export function ChatScreen({
                 testID="chat-composer-action"
                 accessibilityRole="button"
                 accessibilityLabel={composerAction.label}
-                style={[styles.chatIconButton, composerAction.disabled && styles.buttonDisabled]}
+                style={[
+                  styles.chatComposerActionButton,
+                  !showComposerMic && { backgroundColor: theme.colors.textSecondary },
+                  composerAction.disabled && styles.buttonDisabled,
+                ]}
                 disabled={composerAction.disabled}
                 onPress={composerAction.onPress}
               >
-                <Ionicons name={composerAction.icon} size={24} color={composerAction.color} />
+                <Ionicons
+                  name={composerAction.icon}
+                  size={showComposerMic ? 24 : 18}
+                  color={showComposerMic ? theme.colors.textSecondary : theme.colors.textOnAccent}
+                />
               </TouchableOpacity>
             </View>
           </View>
