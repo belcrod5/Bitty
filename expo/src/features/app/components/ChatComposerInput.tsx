@@ -1,8 +1,9 @@
-import { useComposerImagePaste, type PastedImage } from "../hooks/useComposerImagePaste";
-import { useEffect, useRef, type RefObject } from "react";
+import { useComposerImagePaste } from "../hooks/useComposerImagePaste";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { Ionicons } from "@expo/vector-icons";
 import {
   Platform,
+  Text,
   TextInput,
   TouchableOpacity,
   View,
@@ -10,15 +11,17 @@ import {
   type TextInputEndEditingEventData,
   type TextInputSubmitEditingEventData,
 } from "react-native";
+import Reanimated, { useAnimatedStyle, withTiming } from "react-native-reanimated";
+import { ComposerImageButtons, type ComposerImageInput } from "./ComposerImageButtons";
 import { useAppStyles } from "../styles";
 import { useVisualTheme } from "../theme/VisualThemeContext";
 
 export const MACOS_CHAT_SUBMIT_KEY_EVENTS = [{ key: "Enter", metaKey: true }];
 
 type ChatComposerInputProps = {
-  pasteScope?: string;
-  onImagePaste?: (image: PastedImage) => void;
-  onImagePasteError?: (message: string) => void;
+  imageInput: ComposerImageInput;
+  onOpenSlashCommands: () => void;
+  fastModeActive: boolean;
   inputRef: RefObject<TextInput | null>;
   value: string;
   showFullscreenButton: boolean;
@@ -32,7 +35,9 @@ type ChatComposerInputProps = {
 };
 
 export function ChatComposerInput({
-  pasteScope, onImagePaste, onImagePasteError,
+  imageInput,
+  onOpenSlashCommands,
+  fastModeActive,
   inputRef,
   value,
   showFullscreenButton,
@@ -44,7 +49,7 @@ export function ChatComposerInput({
   onOpenFullscreen,
   editable = true,
 }: ChatComposerInputProps) {
-  const pasteProps = useComposerImagePaste(onImagePaste, onImagePasteError, pasteScope);
+  const pasteProps = useComposerImagePaste(imageInput.onImage, imageInput.onError, imageInput.scope);
   const styles = useAppStyles();
   const { theme } = useVisualTheme();
   const latestValueRef = useRef(value);
@@ -53,9 +58,18 @@ export function ChatComposerInput({
   const submitInFlightRef = useRef(false);
   const handledSubmitRequestIdRef = useRef(submitRequestId);
 
+  const [toolsRevealed, setToolsRevealed] = useState(false);
+  const expanded = !value || toolsRevealed;
+  const imageButtonsWidth = styles.chatIconButton.width * (Platform.OS === "ios" ? 2 : 1);
+  const revealStyle = useAnimatedStyle(() => ({
+    maxWidth: withTiming(expanded ? imageButtonsWidth : 0, { duration: 200 }),
+    opacity: withTiming(expanded ? 1 : 0, { duration: 160 }),
+  }));
+
   useEffect(() => {
     latestValueRef.current = value;
-  }, [value]);
+    setToolsRevealed(false);
+  }, [value, imageInput.scope]);
 
   useEffect(() => {
     if (handledSubmitRequestIdRef.current === submitRequestId) return;
@@ -90,53 +104,76 @@ export function ChatComposerInput({
   };
 
   return (
-    <View style={styles.chatComposerInputArea}>
-      <TextInput
-        {...pasteProps}
-        testID="chat-composer-input"
-        ref={inputRef}
-        style={[
-          styles.chatInput,
-          styles.chatComposerInput,
-          showFullscreenButton ? styles.chatComposerInputWithExpandButton : null,
-        ]}
-        value={value}
-        editable={editable}
-        onChangeText={changeText}
-        onSubmitEditing={Platform.OS === "macos" ? submit : undefined}
-        {...(Platform.OS === "macos" ? { submitKeyEvents: MACOS_CHAT_SUBMIT_KEY_EVENTS } : {})}
-        placeholder="メッセージを入力"
-        multiline
-        textAlignVertical="top"
-        onFocus={() => {
-          focusedRef.current = true;
-          // blur経由の送信予約がonEndEditing未達で残留した場合に、後続の
-          // 無関係な編集終了で誤送信しないよう、再フォーカス時に破棄する。
-          pendingSubmitRef.current = false;
-          onFocus();
-        }}
-        onBlur={() => {
-          focusedRef.current = false;
-          onBlur();
-        }}
-        onEndEditing={(event: NativeSyntheticEvent<TextInputEndEditingEventData>) => {
-          focusedRef.current = false;
-          changeText(event.nativeEvent.text);
-          if (!pendingSubmitRef.current) return;
-          pendingSubmitRef.current = false;
-          submit(event.nativeEvent.text);
-        }}
-      />
-      {showFullscreenButton ? (
-        <TouchableOpacity
-          style={styles.chatComposerExpandButton}
-          onPress={onOpenFullscreen}
-          accessibilityRole="button"
-          accessibilityLabel="入力欄を全画面表示"
-        >
-          <Ionicons name="expand-outline" size={16} color={theme.colors.textSecondary} />
-        </TouchableOpacity>
-      ) : null}
-    </View>
+    <>
+      <TouchableOpacity
+        style={styles.chatIconButton}
+        accessibilityRole="button"
+        accessibilityLabel={expanded ? "スラッシュコマンドを開く" : "入力ツールを表示"}
+        onPress={expanded ? onOpenSlashCommands : () => setToolsRevealed(true)}
+      >
+        {expanded
+          ? <Text style={styles.chatSlashIconText}>/</Text>
+          : <Ionicons name="chevron-forward" size={24} color={theme.colors.textSecondary} />}
+      </TouchableOpacity>
+      <Reanimated.View
+        style={[styles.chatComposerIconRow, revealStyle]}
+        pointerEvents={expanded ? "auto" : "none"}
+        accessibilityElementsHidden={!expanded}
+        importantForAccessibility={expanded ? "auto" : "no-hide-descendants"}
+      >
+        <ComposerImageButtons input={imageInput} style={styles.chatIconButton} />
+      </Reanimated.View>
+      <View
+        testID="chat-composer-input-wrapper"
+        style={[styles.chatComposerInputArea, fastModeActive && styles.chatInputWrapperFast]}
+      >
+        <TextInput
+          {...pasteProps}
+          testID="chat-composer-input"
+          ref={inputRef}
+          style={[
+            styles.chatInput,
+            showFullscreenButton ? styles.chatComposerInputWithExpandButton : null,
+          ]}
+          value={value}
+          editable={editable}
+          onChangeText={changeText}
+          onSubmitEditing={Platform.OS === "macos" ? submit : undefined}
+          {...(Platform.OS === "macos" ? { submitKeyEvents: MACOS_CHAT_SUBMIT_KEY_EVENTS } : {})}
+          placeholder="メッセージ"
+          placeholderTextColor={theme.colors.textMuted}
+          multiline
+          textAlignVertical="top"
+          onFocus={() => {
+            focusedRef.current = true;
+            // blur経由の送信予約がonEndEditing未達で残留した場合に、後続の
+            // 無関係な編集終了で誤送信しないよう、再フォーカス時に破棄する。
+            pendingSubmitRef.current = false;
+            onFocus();
+          }}
+          onBlur={() => {
+            focusedRef.current = false;
+            onBlur();
+          }}
+          onEndEditing={(event: NativeSyntheticEvent<TextInputEndEditingEventData>) => {
+            focusedRef.current = false;
+            changeText(event.nativeEvent.text);
+            if (!pendingSubmitRef.current) return;
+            pendingSubmitRef.current = false;
+            submit(event.nativeEvent.text);
+          }}
+        />
+        {showFullscreenButton ? (
+          <TouchableOpacity
+            style={styles.chatComposerExpandButton}
+            onPress={onOpenFullscreen}
+            accessibilityRole="button"
+            accessibilityLabel="入力欄を全画面表示"
+          >
+            <Ionicons name="expand-outline" size={16} color={theme.colors.textSecondary} />
+          </TouchableOpacity>
+        ) : null}
+      </View>
+    </>
   );
 }

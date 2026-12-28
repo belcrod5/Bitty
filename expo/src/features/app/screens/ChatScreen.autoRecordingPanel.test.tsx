@@ -1288,7 +1288,7 @@ describe("ChatScreen voice input", () => {
   it("passes the current panel ID from a panel runtime view", async () => {
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
 
-    await fireEvent.press(screen.getByText("mic"));
+    await fireEvent.press(screen.getByLabelText("音声入力を開始"));
 
     expect(mockStartStreamingStt).toHaveBeenCalledTimes(1);
     await fireEvent.press(screen.getByLabelText("チャットタイトルメニューを開く"));
@@ -1357,7 +1357,7 @@ describe("ChatScreen voice input", () => {
   it("keeps the no-argument behavior for a non-panel view", async () => {
     const screen = await render(<ChatScreen mode="mini_board_popup" />);
 
-    await fireEvent.press(screen.getByText("mic"));
+    await fireEvent.press(screen.getByLabelText("音声入力を開始"));
 
     expect(mockStartStreamingStt).toHaveBeenCalledTimes(1);
     await screen.unmount();
@@ -1566,11 +1566,35 @@ describe("ChatScreen voice input", () => {
     await screen.unmount();
   });
 
+  it("reveals the inline tools without replacing the focused input and folds them on the next edit", async () => {
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    const input = screen.getByTestId("chat-composer-input");
+    const tools = ["スラッシュコマンドを開く", "カメラで撮影して添付", "写真を選択して添付"];
+    for (const label of tools) expect(screen.getByLabelText(label)).toBeVisible();
+    await fireEvent(input, "focus");
+    await fireEvent.changeText(input, "あいうえお");
+    for (const label of tools) expect(screen.queryByLabelText(label)).toBeNull();
+
+    await fireEvent.press(screen.getByLabelText("入力ツールを表示"));
+    for (const label of tools) expect(screen.getByLabelText(label)).toBeVisible();
+    expect(screen.getByTestId("chat-composer-input")).toBe(input);
+    expect(input.props.value).toBe("あいうえお");
+    expect(screen.getByLabelText("入力欄を全画面表示")).toBeVisible();
+    expect(screen.getByLabelText("送信")).toBeEnabled();
+
+    await fireEvent.changeText(input, "あいうえおか");
+    expect(screen.getByLabelText("入力ツールを表示")).toBeVisible();
+    await fireEvent.changeText(input, "");
+    for (const label of tools) expect(screen.getByLabelText(label)).toBeVisible();
+    expect(screen.getByLabelText("音声入力を開始")).toBeVisible();
+    await screen.unmount();
+  });
+
   it("shows only send with an existing draft", async () => {
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
     await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "existing draft");
 
-    expect(screen.getByTestId("chat-composer-action")).toHaveTextContent("caret-forward");
+    expect(screen.getByLabelText("送信")).toBeEnabled();
     expect(mockStreamingSttOptions.current?.transcript).toBe("existing draft");
     expect(screen.queryByTestId("chat-composer-mic")).toBeNull();
     expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
@@ -1601,10 +1625,11 @@ describe("ChatScreen voice input", () => {
     mockRunnerUrl = "invalid";
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
 
-    await fireEvent.changeText(screen.getByPlaceholderText("メッセージを入力"), "hello");
+    const input = screen.getByTestId("chat-composer-input");
+    await fireEvent.changeText(input, "hello");
 
     expect(screen.getByTestId("chat-composer-action")).toBeDisabled();
-    await fireEvent(screen.getByPlaceholderText("メッセージを入力"), "submitEditing", {
+    await fireEvent(input, "submitEditing", {
       nativeEvent: { text: "hello" },
     });
     expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
@@ -1614,13 +1639,13 @@ describe("ChatScreen voice input", () => {
   it("submits the normal macOS composer only through its Command+Enter event", async () => {
     Object.defineProperty(Platform, "OS", { configurable: true, value: "macos" });
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
-    const input = screen.getByPlaceholderText("メッセージを入力");
+    const input = screen.getByTestId("chat-composer-input");
 
     await fireEvent.changeText(input, "hello");
-    expect(screen.getByPlaceholderText("メッセージを入力").props.submitKeyEvents).toEqual([
+    expect(input.props.submitKeyEvents).toEqual([
       { key: "Enter", metaKey: true },
     ]);
-    await fireEvent(screen.getByPlaceholderText("メッセージを入力"), "submitEditing", {
+    await fireEvent(input, "submitEditing", {
       nativeEvent: { text: "hello" },
     });
     expect(mockSendReplyTranscriptForPanel).toHaveBeenCalledTimes(1);
@@ -1848,7 +1873,7 @@ describe("ChatScreen voice input", () => {
   it("keeps the macOS fullscreen button mounted across input blur", async () => {
     Object.defineProperty(Platform, "OS", { configurable: true, value: "macos" });
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
-    const input = screen.getByPlaceholderText("メッセージを入力");
+    const input = screen.getByTestId("chat-composer-input");
 
     expect(screen.getByLabelText("入力欄を全画面表示")).toBeTruthy();
     await fireEvent(input, "focus");
@@ -1861,7 +1886,7 @@ describe("ChatScreen voice input", () => {
   it("keeps the fullscreen button focus-gated on non-macOS platforms", async () => {
     Object.defineProperty(Platform, "OS", { configurable: true, value: "ios" });
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
-    const input = screen.getByPlaceholderText("メッセージを入力");
+    const input = screen.getByTestId("chat-composer-input");
 
     expect(screen.queryByLabelText("入力欄を全画面表示")).toBeNull();
     await fireEvent(input, "focus");

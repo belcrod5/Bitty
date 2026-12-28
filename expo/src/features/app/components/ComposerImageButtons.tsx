@@ -112,13 +112,13 @@ export function ComposerImageButtons({ input, style }: { input: ComposerImageInp
     disabled,
   };
   return <>
-    <TouchableOpacity {...buttonProps} accessibilityLabel={Platform.OS === "macos" ? "画像ファイルを選択して添付" : "写真を選択して添付"}
-      onPress={() => void pick("photos")}>
-      <Ionicons name="images-outline" size={20} color={theme.colors.textSecondary} />
-    </TouchableOpacity>
     {Platform.OS === "ios" && <TouchableOpacity {...buttonProps} accessibilityLabel="カメラで撮影して添付"
       onPress={() => void pick("camera")}>
       <Ionicons name="camera-outline" size={20} color={theme.colors.textSecondary} />
     </TouchableOpacity>}
+    <TouchableOpacity {...buttonProps} accessibilityLabel={Platform.OS === "macos" ? "画像ファイルを選択して添付" : "写真を選択して添付"}
+      onPress={() => void pick("photos")}>
+      <Ionicons name="images-outline" size={20} color={theme.colors.textSecondary} />
+    </TouchableOpacity>
   </>;
 }

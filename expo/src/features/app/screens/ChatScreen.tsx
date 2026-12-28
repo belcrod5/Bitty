@@ -8,7 +8,7 @@ import { useChatUserInput } from "../hooks/useChatUserInput";
 import { UserInputForm } from "../components/UserInputForm";
 import { ReplyQuestions } from "../components/ReplyQuestions";
 import { ChatMediaImages } from "../components/ChatMediaImages";
-import { ComposerImageButtons, useComposerImageInput } from "../components/ComposerImageButtons";
+import { useComposerImageInput } from "../components/ComposerImageButtons";
 import { ComposerImageAttachment } from "../components/ComposerImageAttachment";
 import type { MediaSend } from "../../agent/media";
 import { getCloudflareAccessHeadersForUrl } from "../utils/cloudflareAccessFetch";
@@ -1244,6 +1244,11 @@ export function ChatScreen({
   // queued sends, retries and replies to agent questions use the regular path.
   const choosingCaller = useRef(false);
   const sendComposerText = async () => {
+    if (Platform.OS === "macos") {
+      setComposerSubmitRequestId((requestId) => requestId + 1);
+      return;
+    }
+    chatComposerInputRef.current?.blur();
     if (choosingCaller.current) return;
     const current = () => replyDraftRef.current.scope === replyDraftScope && replyDraftRef.current.text === transcriptForView;
     const rename = mediaDraft.images.length || mediaDraft.retryReady || mediaDraft.unknown || replyRequest
@@ -1327,6 +1332,34 @@ export function ChatScreen({
     ttsPlaybackActive: isTtsPlaybackActive,
     voiceInputDuringTtsAllowed,
   });
+  const stopComposerTurn = () => {
+    logSessionDiag("chat_stop_llm_pressed", {
+      panelId: String(panelId || "").trim() || undefined,
+      sessionId: isMiniBoardPopupMode
+        ? (String(panelSnapshot.selectedSessionId || "").trim() || undefined)
+        : undefined,
+      directory: isMiniBoardPopupMode
+        ? (String(panelSnapshot.selectedDirectoryPath || "").trim() || undefined)
+        : undefined,
+      route: isPanelRuntimeView ? "cancelReplyRequestForPanel" : "stopLlmTurn",
+    }, { throttleMs: 0 });
+    if (isPanelRuntimeView) cancelReplyRequestForPanel(panelId, selectedSessionIdForView);
+    else void stopLlmTurn();
+  };
+  const composerAction = canStopLlmTurnForView
+    ? {
+        icon: "stop" as const, color: theme.colors.controlDanger, label: "応答を停止",
+        disabled: false, onPress: stopComposerTurn,
+      }
+    : hasComposerTextForView
+      ? {
+          icon: "send" as const, color: theme.colors.accent, label: "送信",
+          disabled: !canSendForView, onPress: () => void sendComposerText(),
+        }
+      : {
+          icon: "mic-outline" as const, color: theme.colors.textSecondary, label: "音声入力を開始",
+          disabled: replyLoadingForView, onPress: streamingStt.start,
+        };
   const [editingSttTranscript, setEditingSttTranscript] = useState(false);
   const [voiceGlowVisible, setVoiceGlowVisible] = useState(streamingStt.active);
   useEffect(() => {
@@ -2628,20 +2661,20 @@ export function ChatScreen({
             </Reanimated.View>
           ) : (
           <View>
-          {composerAttachments}
-          {replyRequest ? (
-            <View style={styles.chatActionRow}>
-              <TouchableOpacity style={[styles.chatPrimaryButton, replyDisabled && styles.buttonDisabled]}
-                accessibilityRole="button" disabled={replyDisabled} onPress={() => void sendAnswer()}>
-                <Text style={styles.chatButtonText}>{mediaDraft.images.length ? "回答には画像を添付できません" : "入力欄の回答を送信"}</Text>
-              </TouchableOpacity>
-            </View>
-          ) : null}
-          <View testID="chat-composer-input-wrapper" style={[styles.chatInputWrapper, fastModeActive && styles.chatInputWrapperFast]}>
-            <ChatComposerInput
-                pasteScope={imageInput.scope}
-                onImagePaste={imageInput.onImage}
-                onImagePasteError={imageInput.onError}
+            {composerAttachments}
+            {replyRequest ? (
+              <View style={styles.chatActionRow}>
+                <TouchableOpacity style={[styles.chatPrimaryButton, replyDisabled && styles.buttonDisabled]}
+                  accessibilityRole="button" disabled={replyDisabled} onPress={() => void sendAnswer()}>
+                  <Text style={styles.chatButtonText}>{mediaDraft.images.length ? "回答には画像を添付できません" : "入力欄の回答を送信"}</Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
+            <View style={styles.chatComposerRow}>
+              <ChatComposerInput
+                imageInput={imageInput}
+                onOpenSlashCommands={openSlashCommandSelectForView}
+                fastModeActive={fastModeActive}
                 inputRef={chatComposerInputRef}
                 value={transcriptForView}
                 showFullscreenButton={showComposerFullscreenToggleForView}
@@ -2658,75 +2691,17 @@ export function ChatScreen({
                 submitRequestId={composerSubmitRequestId}
                 onOpenFullscreen={openComposerFullscreenForView}
               />
-            <View style={styles.chatComposerIconRow}>
-              {(() => {
-                const shouldStopLlmTurn = canStopLlmTurnForView;
-                const showSendAction = !shouldStopLlmTurn && hasComposerTextForView;
-                const disabled = shouldStopLlmTurn
-                    ? false
-                    : showSendAction
-                      ? !canSendForView
-                      : replyLoadingForView;
-                const iconName = shouldStopLlmTurn
-                  ? "stop"
-                  : (showSendAction ? "caret-forward" : "mic");
-                const onPress = () => {
-                  if (shouldStopLlmTurn) {
-                    logSessionDiag("chat_stop_llm_pressed", {
-                      panelId: String(panelId || "").trim() || undefined,
-                      sessionId: isMiniBoardPopupMode
-                        ? (String(panelSnapshot.selectedSessionId || "").trim() || undefined)
-                        : undefined,
-                      directory: isMiniBoardPopupMode
-                        ? (String(panelSnapshot.selectedDirectoryPath || "").trim() || undefined)
-                        : undefined,
-                      route: isPanelRuntimeView ? "cancelReplyRequestForPanel" : "stopLlmTurn",
-                    }, { throttleMs: 0 });
-                    if (isPanelRuntimeView) {
-                      cancelReplyRequestForPanel(panelId, selectedSessionIdForView);
-                      return;
-                    }
-                    void stopLlmTurn();
-                    return;
-                  }
-                  if (showSendAction) {
-                    if (Platform.OS === "macos") {
-                      setComposerSubmitRequestId((requestId) => requestId + 1);
-                      return;
-                    }
-                    chatComposerInputRef.current?.blur();
-                    void sendComposerText();
-                    return;
-                  }
-                  streamingStt.start();
-                };
-                return (
-                  <>
-                    <ComposerImageButtons
-                      input={imageInput}
-                      style={[styles.chatIconButton, styles.chatSlashIconButton]}
-                    />
-                    <TouchableOpacity
-                      style={[styles.chatIconButton, styles.chatSlashIconButton]}
-                      onPress={openSlashCommandSelectForView}
-                      accessibilityRole="button"
-                      accessibilityLabel="スラッシュコマンドを開く"
-                    >
-                      <Text style={styles.chatSlashIconText}>/</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[styles.chatIconButton, styles.chatRecordIconButton, disabled && styles.buttonDisabled]}
-                      onPress={onPress}
-                      disabled={disabled}
-                      testID="chat-composer-action"
-                    >
-                      <Ionicons name={iconName as keyof typeof Ionicons.glyphMap} size={18} color={theme.colors.textOnAccent} />
-                    </TouchableOpacity>
-                  </>
-                );
-              })()}
+              <TouchableOpacity
+                testID="chat-composer-action"
+                accessibilityRole="button"
+                accessibilityLabel={composerAction.label}
+                style={[styles.chatIconButton, composerAction.disabled && styles.buttonDisabled]}
+                disabled={composerAction.disabled}
+                onPress={composerAction.onPress}
+              >
+                <Ionicons name={composerAction.icon} size={24} color={composerAction.color} />
+              </TouchableOpacity>
             </View>
-          </View>
           </View>
           )}
         </View>
