@@ -359,6 +359,25 @@ test("one failed upload stops a waiting send and remains retryable across other 
   await hook.unmount();
 });
 
+test("reverting to the previous caption while its replacement is saving syncs the final edit", async () => {
+  const hook = await renderComposer("revert");
+  await attach(hook);
+  jest.useFakeTimers();
+  const request = mockRequest.getMockImplementation()!;
+  let finish!: () => void;
+  mockRequest.mockImplementation(async (connection, path, body) => {
+    if (body?.text === "replacement") await new Promise<void>((resolve) => { finish = resolve; });
+    return request(connection, path, body);
+  });
+  await act(async () => hook.result.current.draft.changeText("replacement"));
+  await act(async () => { jest.advanceTimersByTime(600); });
+  await act(async () => hook.result.current.draft.changeText("caption"));
+  await act(async () => { jest.advanceTimersByTime(600); });
+  await act(async () => { finish(); });
+  expect(mockRemote.get("revert").text).toBe("caption");
+  await hook.unmount();
+});
+
 test("queue admission keeps the sent manifest pending until native consumption", async () => {
   const hook = await renderComposer(); await attach(hook);
   let send!: MediaSend;

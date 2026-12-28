@@ -280,10 +280,11 @@ export function useChatMediaDraft(options: MediaConnection & {
     const binding = currentBinding();
     if (!binding || binding.local.operationId || state.busy || state.preparing) return;
     binding.local.text = options.text;
-    if (!binding.local.managed || binding.local.attachments.some((entry) => !entry.image)
-      || binding.savedText === options.text) return;
+    if (!binding.local.managed || binding.local.attachments.some((entry) => !entry.image)) return;
     const timer = setTimeout(() => {
-      void enqueue(binding, () => save(binding)).catch((error) => publish(binding, String(error.message || error)));
+      void enqueue(binding, async () => {
+        if (binding.savedText !== binding.local.text) await save(binding);
+      }).catch((error) => publish(binding, String(error.message || error)));
     }, 600);
     return () => clearTimeout(timer);
   }, [options.text, state.managed, state.busy, state.preparing]);
