@@ -61,11 +61,13 @@ export function createChatComposerStyles(theme: VisualTheme) {
     color: theme.colors.controlTextPrimary,
     fontSize: theme.typography.input.fontSize,
     paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingTop: 12,
+    paddingBottom: 8,
   },
   chatComposerInputArea: {
     flex: 1,
     minWidth: 0,
+    marginHorizontal: 4,
     borderRadius: 22,
     borderWidth: theme.borders.thin,
     borderColor: theme.colors.border,
@@ -154,14 +156,6 @@ export function createChatComposerStyles(theme: VisualTheme) {
     height: 44,
     alignItems: "center",
     justifyContent: "center",
-  },
-  chatToolsButton: {
-    width: 28,
-  },
-  chatSlashIconText: {
-    marginLeft: 8,
-    color: theme.colors.textSecondary,
-    fontSize: 24,
   },
   chatActionRow: {
     flexDirection: "row",

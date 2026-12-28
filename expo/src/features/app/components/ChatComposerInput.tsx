@@ -3,7 +3,6 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { Ionicons } from "@expo/vector-icons";
 import {
   Platform,
-  Text,
   TextInput,
   TouchableOpacity,
   View,
@@ -106,13 +105,13 @@ export function ChatComposerInput({
   return (
     <>
       <TouchableOpacity
-        style={[styles.chatIconButton, styles.chatToolsButton]}
+        style={styles.chatIconButton}
         accessibilityRole="button"
         accessibilityLabel={expanded ? "スラッシュコマンドを開く" : "入力ツールを表示"}
         onPress={expanded ? onOpenSlashCommands : () => setToolsRevealed(true)}
       >
         {expanded
-          ? <Text style={styles.chatSlashIconText}>/</Text>
+          ? <Ionicons name="code-slash-outline" size={22} color={theme.colors.textSecondary} />
           : <Ionicons name="chevron-forward" size={24} color={theme.colors.textSecondary} />}
       </TouchableOpacity>
       <Reanimated.View

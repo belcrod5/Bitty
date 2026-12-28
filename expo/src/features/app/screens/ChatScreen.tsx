@@ -2706,7 +2706,11 @@ export function ChatScreen({
           )}
         </View>
         <View accessibilityElementsHidden={browserTyping} importantForAccessibility={browserTyping ? "no-hide-descendants" : "auto"}
-          style={[styles.chatFooterSettingsRow, browserTyping && { display: "none" }]}>
+          style={[
+            styles.chatFooterSettingsRow,
+            Platform.OS === "ios" && showComposerFullscreenToggleForView && { marginBottom: 8 },
+            browserTyping && { display: "none" },
+          ]}>
           <View style={styles.chatFooterSettingsInline}>
             <View ref={modelSelectTriggerRef} collapsable={false}>
               <TouchableOpacity
