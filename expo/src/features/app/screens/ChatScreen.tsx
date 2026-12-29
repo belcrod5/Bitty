@@ -469,7 +469,7 @@ export function ChatScreen({
     const sessionId = String(params.sessionId || "").trim();
     const directory = String(params.directory || "").trim();
     if (!sessionId || !directory) return;
-    const diagnosticCycleId = `chat-subagent-${Date.now().toString(36)}`;
+    const diagnosticCycleId = `chat-history-${Date.now().toString(36)}`;
     void hydratePanelFromSessionHistory({
       panelId,
       backendId: params.backendId,
@@ -480,14 +480,14 @@ export function ChatScreen({
     }).then((result) => {
       if (result === "superseded") return;
       if (result === "failed") {
-        showChatBottomToast("assistant", "サブエージェントのセッションを読み込めませんでした。");
+        showChatBottomToast("assistant", "セッションを読み込めませんでした。");
         return;
       }
       markSessionRead(sessionId, params.source, directory, params.backendId);
     }).catch((error) => {
       showChatBottomToast(
         "assistant",
-        `サブエージェントのセッション読込に失敗しました: ${error instanceof Error ? error.message : String(error)}`
+        `セッション読込に失敗しました: ${error instanceof Error ? error.message : String(error)}`
       );
     });
   }, [
@@ -498,6 +498,15 @@ export function ChatScreen({
     panelId,
     showChatBottomToast,
   ]);
+  function reloadSessionForView() {
+    if (!isPanelRuntimeView) return reloadSelectedSession();
+    openSessionHistoryEntryForView({
+      backendId: backendIdForView,
+      sessionId: selectedSessionIdForView,
+      directory: selectedDirectoryPathForView,
+      source: "all",
+    });
+  }
   const gitChangedFiles = useDirectoryGitChangedFiles(selectedDirectoryPathForView);
   const startNewSessionForView = useCallback(() => {
     if (isPanelRuntimeView) {
@@ -2387,6 +2396,12 @@ export function ChatScreen({
         {activeYouTubeQueuePositionLabel ? (
           <Text style={[styles.chatInset, styles.chatYouTubeQueueHint]}>YouTube キュー: {activeYouTubeQueuePositionLabel}</Text>
         ) : null}
+        {isPanelRuntimeView && !panelHydrating && panelSnapshot.historyVerified === false ? (
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="セッションを再読み込み"
+            style={[styles.chatSessionRestoreReloadButton, { alignSelf: "center" }]} onPress={reloadSessionForView}>
+            <Text style={styles.chatSessionRestoreReloadButtonText}>同期に失敗しました。タップして再読み込み</Text>
+          </TouchableOpacity>
+        ) : null}
         <View
           ref={chatContentRef}
           style={[styles.chatInset, styles.chatScroll]}
@@ -2536,7 +2551,7 @@ export function ChatScreen({
               <Text style={styles.chatSessionRestoreText}>セッションを復元中...</Text>
               <TouchableOpacity
                 style={styles.chatSessionRestoreReloadButton}
-                onPress={reloadSelectedSession}
+                onPress={reloadSessionForView}
                 accessibilityRole="button"
                 accessibilityLabel="セッションを再読み込み"
               >

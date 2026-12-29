@@ -83,6 +83,7 @@ export function useOpenSessionHistoryPopup(options: {
     const current = visible.current;
     const alreadyVisible = current?.backendId === backendId && current.selectedSessionId === sessionId;
     const refreshing = alreadyVisible && !current.isHydrating && current.historyVerified !== false;
+    const closeOnFailure = !refreshing && params.source !== "notification";
     // 先に届いたタップで表示中なら、ボードからキュー済みの後続タップは無視する。
     // 同じチャットへの新しい通知やリンクは表示を保ったまま内容を更新する。
     if (alreadyVisible && params.origin === "skia_board") return false;
@@ -113,14 +114,14 @@ export function useOpenSessionHistoryPopup(options: {
       if (params.signal?.aborted || result === "superseded") return false;
       if (result === "failed") {
         showToast("assistant", "セッションをポップアップに読み込めませんでした。");
-        if (!refreshing) requestClose({ clearHighlight: true });
+        if (closeOnFailure) requestClose({ clearHighlight: true });
         return false;
       }
       markRead(sessionId, params.source, directory, backendId);
       return true;
     } catch (error) {
       showToast("assistant", `セッション読込に失敗しました: ${error instanceof Error ? error.message : String(error)}`);
-      if (!refreshing) requestClose({ clearHighlight: true });
+      if (closeOnFailure) requestClose({ clearHighlight: true });
       return false;
     }
   }, [

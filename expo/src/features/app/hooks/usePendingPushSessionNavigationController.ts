@@ -1,8 +1,7 @@
 import { useEffect, useRef } from "react";
 import { AppState } from "react-native";
 import {
-  clearPendingPushSessionTarget,
-  getPendingPushSessionTarget,
+  takePendingPushSessionTarget,
   subscribePendingPushSessionTarget,
 } from "../utils/pushApprovalNotifications";
 import type { PendingPushSessionNavigationControllerArgs } from "./usePendingPushSessionNavigationController.contract";
@@ -13,14 +12,13 @@ export function usePendingPushSessionNavigationController({
   closeDrawer,
   openSessionHistoryPopup,
 }: PendingPushSessionNavigationControllerArgs) {
-  const navigationInFlightRef = useRef(false);
   const navigatePendingRef = useRef<() => void>(() => {});
 
   navigatePendingRef.current = () => {
-    if (!settingsLoaded || AppState.currentState !== "active" || navigationInFlightRef.current) return;
-    const target = getPendingPushSessionTarget();
+    if (!settingsLoaded || AppState.currentState !== "active") return;
+    // 履歴の再取得は表示中のパネルが担当する。復帰時に古い通知で開き直さない。
+    const target = takePendingPushSessionTarget();
     if (!target) return;
-    navigationInFlightRef.current = true;
     closeDrawer();
     void openSessionHistoryPopup({
       ...(target.backendId ? { backendId: target.backendId } : {}),
@@ -28,14 +26,8 @@ export function usePendingPushSessionNavigationController({
       source: "notification",
       directory: target.directory || normalizedLlmDirectoryForRequest(),
       origin: "drawer",
-    }).then((opened) => {
-      if (opened) clearPendingPushSessionTarget(target);
     }).catch(() => {
-      // Keep the intent so a later foreground transition can retry it.
-    }).finally(() => {
-      navigationInFlightRef.current = false;
-      const current = getPendingPushSessionTarget();
-      if (current && current.sequence !== target.sequence) navigatePendingRef.current();
+      // A navigation failure must not replay this tap over a later selection.
     });
   };
 

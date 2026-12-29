@@ -503,6 +503,23 @@ describe("useReadyDrivenResumeSyncController", () => {
     expect(args.markSessionReadAsync).not.toHaveBeenCalled();
   });
 
+  it("does not mark a failed popup read just because its live observer resumes", async () => {
+    const args = baseArgs({
+      drawerSessionPopupPanelId: "popup",
+      codexRelayObserverRef: { current: { threadId: "session-3", close: jest.fn() } },
+      panelRuntimeEntriesByIdRef: { current: {
+        popup: { snapshot: {
+          selectedSessionId: "session-3", selectedDirectoryPath: "/repo", historyVerified: false,
+        } as PanelRuntimeSnapshot },
+      } },
+    });
+    const manager = args.runnerWebSocketManager as unknown as FakeRunnerWebSocketManager;
+    await renderHook(() => useReadyDrivenResumeSyncController(args));
+    await act(async () => manager.setState("ready", 1));
+    await advance(READY_DEBOUNCE_MS);
+    expect(args.markSessionReadAsync).not.toHaveBeenCalled();
+  });
+
   it("marks an actually visible popup read when its live observer resumes", async () => {
     const args = baseArgs({
       drawerSessionPopupPanelId: "drawer_session_popup",
