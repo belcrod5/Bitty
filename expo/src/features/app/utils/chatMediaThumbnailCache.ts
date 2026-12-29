@@ -9,11 +9,11 @@ const MAX_THUMBNAIL_BYTES = 512 * 1024;
 type Entry = { size: number; accessed: number; ready: boolean };
 const entries = new Map<string, Entry>();
 const readers = new Map<string, number>();
-const pending = new Map<string, Promise<string>>();
+const pending = new Map<string, { controller: AbortController; promise: Promise<Entry> }>();
 let loaded: Promise<void> | undefined;
 let io: Promise<unknown> = Promise.resolve();
 let activeDownloads = 0;
-const waiting: (() => void)[] = [];
+const waiting = new Map<string, { start: () => void; cancel: () => void }>();
 const directory = () => `${FileSystem.cacheDirectory}chat-media-thumbnails/`;
 
 function serial<T>(task: () => Promise<T>): Promise<T> {
@@ -46,31 +46,74 @@ async function ensureLoaded() {
       await FileSystem.makeDirectoryAsync(root, { intermediates: true });
     }
     await saveIndex();
-  });
+  }).catch((error) => { loaded = undefined; throw error; });
   return loaded;
 }
 
-export async function acquireChatThumbnail(connection: MediaConnection, identity: MediaIdentity, image: MediaImage) {
+export async function acquireChatThumbnail(connection: MediaConnection, identity: MediaIdentity, image: MediaImage, signal?: AbortSignal) {
   const key = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256,
     JSON.stringify([identity.storeId, identity.subjectId, image.mediaId, "thumbnail", image.revision]));
   await ensureLoaded();
+  // Do not join a cancelled download or race its cleanup of this same cache path.
+  const previous = pending.get(key);
+  if (previous?.controller.signal.aborted) await previous.promise.catch(() => {});
+  if (signal?.aborted) throw new Error("Thumbnail request cancelled");
   const path = `${directory()}${key}`;
   readers.set(key, (readers.get(key) || 0) + 1);
-  const release = () => { const next = (readers.get(key) || 1) - 1; if (next > 0) readers.set(key, next); else readers.delete(key); };
-  try {
-    const info = entries.get(key)?.ready ? await FileSystem.getInfoAsync(path) : null;
-    if (info?.exists) {
-      entries.get(key)!.accessed = Date.now();
-      return { uri: path, release };
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    signal?.removeEventListener("abort", release);
+    const next = (readers.get(key) || 1) - 1;
+    if (next > 0) readers.set(key, next);
+    else {
+      readers.delete(key);
+      pending.get(key)?.controller.abort();
+      waiting.get(key)?.cancel();
     }
+  };
+  signal?.addEventListener("abort", release);
+  const lease = (entry: Entry) => ({
+    uri: path, release,
+    invalidate() {
+      // An old view may report a decode failure after another view repaired this file.
+      if (entries.get(key) !== entry) return;
+      entry.ready = false;
+      void serial(async () => {
+        if (entries.get(key) !== entry) return;
+        await FileSystem.deleteAsync(path, { idempotent: true });
+        entries.delete(key);
+        await saveIndex();
+      }).catch(() => {});
+    },
+  });
+  try {
+    const cached = entries.get(key);
+    if (cached?.ready && (await FileSystem.getInfoAsync(path)).exists && cached.ready) {
+      cached.accessed = Date.now();
+      return lease(cached);
+    }
+    if (signal?.aborted) throw new Error("Thumbnail request cancelled");
     let task = pending.get(key);
     if (!task) {
       if (pending.size >= 24) throw new Error("Thumbnail download queue is full");
-      task = (async () => {
-        if (activeDownloads >= 2) await new Promise<void>((resolve) => waiting.push(resolve));
+      const controller = new AbortController();
+      const promise = (async () => {
+        if (activeDownloads >= 2) await new Promise<void>((resolve, reject) => {
+          waiting.set(key, {
+            start() { waiting.delete(key); resolve(); },
+            cancel() {
+              waiting.delete(key);
+              pending.delete(key);
+              reject(new Error("Thumbnail request cancelled"));
+            },
+          });
+        });
         else activeDownloads += 1;
         try {
           await serial(async () => {
+            if (controller.signal.aborted) throw new Error("Thumbnail request cancelled");
             let bytes = [...entries.values()].reduce((total, entry) => total + entry.size, 0);
             for (const [candidate, entry] of [...entries].sort((a, b) => a[1].accessed - b[1].accessed)) {
               if (entries.size < MAX_FILES && bytes + MAX_THUMBNAIL_BYTES <= MAX_BYTES) break;
@@ -84,23 +127,26 @@ export async function acquireChatThumbnail(connection: MediaConnection, identity
             entries.set(key, { size: MAX_THUMBNAIL_BYTES, accessed: Date.now(), ready: false });
             await saveIndex();
           });
-          const byteSize = await downloadChatThumbnail(connection, image.mediaId, path, MAX_THUMBNAIL_BYTES);
+          if (controller.signal.aborted) throw new Error("Thumbnail request cancelled");
+          const byteSize = await downloadChatThumbnail(connection, image.mediaId, path, MAX_THUMBNAIL_BYTES, controller.signal);
+          const entry = { size: byteSize, accessed: Date.now(), ready: true };
           await serial(async () => {
-            entries.set(key, { size: byteSize, accessed: Date.now(), ready: true });
+            entries.set(key, entry);
             await saveIndex();
           });
-          return path;
+          return entry;
         } catch (error) {
           await serial(async () => { entries.delete(key); await FileSystem.deleteAsync(path, { idempotent: true }); await saveIndex(); });
           throw error;
         } finally {
-          const next = waiting.shift();
-          if (next) next(); else activeDownloads -= 1;
+          const next = waiting.values().next().value;
+          if (next) next.start(); else activeDownloads -= 1;
         }
       })();
+      task = { controller, promise };
       pending.set(key, task);
-      void task.finally(() => pending.delete(key)).catch(() => {});
+      void promise.finally(() => { if (pending.get(key) === task) pending.delete(key); }).catch(() => {});
     }
-    return { uri: await task, release };
+    return lease(await task.promise);
   } catch (error) { release(); throw error; }
 }

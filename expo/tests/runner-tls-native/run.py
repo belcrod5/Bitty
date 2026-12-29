@@ -67,7 +67,7 @@ extendedKeyUsage=serverAuth
 #define RCTUIImage NativeTestImage
 """)
     subprocess.run(["xcrun", "clang", "-fobjc-arc", "-fblocks", "-Wno-deprecated-declarations",
-                    "-framework", "Foundation", "-framework", "Security", "-framework", "AVFoundation",
+                    "-framework", "Network", "-framework", "Foundation", "-framework", "Security", "-framework", "AVFoundation",
                     "-framework", "AppKit", "-framework", "UniformTypeIdentifiers", "-framework", "CoreMedia", "-I", str(SOURCE), "-I", str(work),
                     str(HERE / "Harness.m"), str(SOURCE / "BittyRunnerTLS.m"),
                     str(SOURCE / "BittyRunnerMediaLoader.m"), str(SOURCE / "BittyRunnerSocket.m"),
@@ -88,6 +88,10 @@ extendedKeyUsage=serverAuth
         server.terminate()
         server.wait(timeout=5)
     counts = json.loads((work / "counts.json").read_text())
+    assert counts["imageDetached"] == 2, "Only the original request and the new reader should run"
+    assert counts["imageOffline"] == 4, "Expected one original request and three retries across reconnects"
+    assert counts["imageRetries"] == 2, "Expected one image request and one shared retry"
+    assert counts["imageForbidden"] == 1, "Forbidden images must not be retried"
     assert counts["imageAuthenticated"] > 0, "Production image downloader never received authenticated image"
     assert counts["publicImage"] > 0, "Header-free image downloader did not use paired transport"
     assert counts["imageMissing"] == 0, "Image downloader omitted its Authorization header"

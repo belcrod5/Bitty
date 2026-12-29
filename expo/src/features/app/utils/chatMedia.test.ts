@@ -1,7 +1,7 @@
 const mockWrite = jest.fn();
 jest.mock("expo-file-system", () => ({ File: jest.fn().mockImplementation(() => ({ create: jest.fn(), write: mockWrite })) }));
 jest.mock("./cloudflareAccessFetch", () => ({ getCloudflareAccessHeadersForUrl: () => ({ "CF-Access-Client-Id": "access" }) }));
-import { downloadChatThumbnail, uploadChatImage } from "./chatMedia";
+import { downloadChatThumbnail, requestChatMedia, uploadChatImage } from "./chatMedia";
 
 class Transfer {
   static last: Transfer;
@@ -100,4 +100,34 @@ test("thumbnail uses its own endpoint and bounded binary file write, never origi
   Transfer.last.onload?.();
   await expect(result).resolves.toBe(3);
   expect(mockWrite).toHaveBeenCalledWith(new Uint8Array([1, 2, 3]));
+});
+
+test.each(["", "/drafts?backendId=codex&scopeId=s", "/snapshot"])("truncated media read %s is rejected", async (path) => {
+  global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200, json: async () => { throw new SyntaxError("truncated"); } });
+  await expect(requestChatMedia(connection, path, path === "/snapshot" ? { itemIds: ["item"] } : undefined)).rejects.toThrow("truncated");
+});
+
+test("a draft write retains its existing empty response handling", async () => {
+  global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200, json: async () => { throw new SyntaxError("empty"); } });
+  await expect(requestChatMedia(connection, "/drafts", { text: "text" })).resolves.toEqual({});
+  expect(global.fetch).toHaveBeenCalledTimes(1);
+});
+
+test("viewport cancellation propagates to the in-flight snapshot fetch", async () => {
+  const viewport = new AbortController();
+  global.fetch = jest.fn().mockImplementation((_url, { signal }) => new Promise((_resolve, reject) => {
+    signal.addEventListener("abort", () => reject(new Error("aborted")));
+  }));
+  const read = requestChatMedia(connection, "/snapshot", { itemIds: ["one"] }, viewport.signal);
+  viewport.abort();
+  await expect(read).rejects.toThrow("aborted");
+});
+
+test("cancelling a running thumbnail aborts its XHR without writing partial bytes", async () => {
+  const controller = new AbortController();
+  const read = downloadChatThumbnail(connection, "image", "file:///cache/thumbnail", 100, controller.signal);
+  controller.abort();
+  await expect(read).rejects.toThrow("中断");
+  expect(Transfer.last.abort).toHaveBeenCalledTimes(1);
+  expect(mockWrite).not.toHaveBeenCalled();
 });

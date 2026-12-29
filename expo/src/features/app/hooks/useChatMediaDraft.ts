@@ -8,6 +8,7 @@ import { mediaScopeKey, parseMediaImages, type MediaImage, type MediaSend } from
 import type { RunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketManager";
 import { requestChatMedia, uploadChatImage, type MediaConnection, type MediaDraftSnapshot, type MediaServer } from "../utils/chatMedia";
 import type { PastedImage } from "./useComposerImagePaste";
+import { createChatMediaRetry } from "../utils/chatMediaRetry";
 import { chatMediaDraftFiles } from "../utils/chatMediaDraftFiles";
 import { chatMediaLocalImagePath } from "../utils/chatMediaLocalPaths";
 
@@ -56,6 +57,7 @@ export function useChatMediaDraft(options: MediaConnection & {
     });
   const latest = useRef(options); latest.current = options;
   const bindingRef = useRef<Binding | null>(null);
+  const [retryInitialization, setRetryInitialization] = useState<() => void>();
   const initializationError = useRef("");
   const edits = useRef(0);
   const consumerId = useRef(Symbol("composer"));
@@ -72,6 +74,11 @@ export function useChatMediaDraft(options: MediaConnection & {
   const publish = (binding: Binding, error?: string) => {
     if (error !== undefined) binding.error = error;
     for (const listener of binding.consumers.values()) listener();
+  };
+  const editDraft = (binding: Binding, text: string) => {
+    if (text !== binding.local.text) binding.preparing?.cancel();
+    binding.local.text = text;
+    if (binding.local.managed) void persist(binding).catch((error) => publish(binding, String(error.message || error)));
   };
   const enqueue = <T,>(binding: Binding, task: () => Promise<T>): Promise<T> => {
     const result = binding.queue.then(task);
@@ -136,14 +143,18 @@ export function useChatMediaDraft(options: MediaConnection & {
     const startEdits = edits.current;
     bindingRef.current = null;
     initializationError.current = "";
+    setRetryInitialization(undefined);
     setState(emptyDraft);
     if (!options.runnerUrl || !options.runnerToken || !options.scopeId || !options.manager || generation === null) return;
     const connection = { runnerUrl: options.runnerUrl, runnerToken: options.runnerToken };
-    const initializing = (async () => {
+    let readingServer = true;
+    const initialize = async () => {
+      setRetryInitialization(undefined);
       const [server, status] = await Promise.all([
         requestChatMedia<MediaServer>(connection, ""), getAgentBackendStatus(options.manager!, options.backendId),
       ]);
-      if (cancelled || !server.storeId || !server.subjectId) return;
+      if (cancelled) return;
+      if (!server.storeId || !server.subjectId) throw new Error("Missing media identity");
       const digest = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, mediaScopeKey(server, options.backendId, options.scopeId));
       const directory = `${FileSystem.documentDirectory}chat-media-drafts/${digest}/`;
       const file = `${directory}draft.json`;
@@ -153,6 +164,8 @@ export function useChatMediaDraft(options: MediaConnection & {
       if (cancelled) return;
       const snapshot = await requestChatMedia<MediaDraftSnapshot>(connection,
         `/drafts?backendId=${encodeURIComponent(options.backendId)}&scopeId=${encodeURIComponent(options.scopeId)}`);
+      if (!snapshot.storeId || !snapshot.subjectId) throw new Error("Missing draft identity");
+      readingServer = false;
       let cached: LocalDraft | null = null;
       let localDraftFound = false;
       // legacy move replaces the destination in two operations. Recover a
@@ -213,7 +226,7 @@ export function useChatMediaDraft(options: MediaConnection & {
       binding.generation = generation;
       binding.connection = connection;
       binding.inputSupported = status?.capabilities?.mediaReferences?.version === 1 && status.capabilities.mediaReferences.input === true;
-      if (!activeBindings.has(registryKey) && edits.current !== startEdits) binding.local.text = latest.current.text;
+      if (edits.current !== startEdits) editDraft(binding, latest.current.text);
       activeBindings.set(registryKey, binding);
       binding.alive = true;
       binding.consumers.set(consumerId.current, () => {
@@ -234,8 +247,8 @@ export function useChatMediaDraft(options: MediaConnection & {
           publish(binding, "画像の保存が中断されました。再試行してください。");
         } else void retry().catch(() => {});
       }
-
-    })().catch((error) => {
+    };
+    const onError = (error: unknown) => {
       if (cancelled) return;
       // Keep text-only compatibility while reporting the actual initialization
       // failure if the user tries to paste an image.
@@ -247,9 +260,18 @@ export function useChatMediaDraft(options: MediaConnection & {
         : status === 401 || status === 403
           ? "画像の保存先への接続認証を確認してください。"
           : "画像の準備に失敗しました。接続を確認してチャットを開き直してください。";
-    });
+      if (readingServer && status !== 401 && status !== 403 && status !== 404) {
+        directoryLease?.release();
+        directoryLease = undefined;
+        recovery.failed(error);
+      }
+    };
+    const recovery = createChatMediaRetry(() => { initializing = initialize().catch(onError); },
+      (retry) => setRetryInitialization(() => retry));
+    let initializing = initialize().catch(onError);
     return () => {
       cancelled = true;
+      recovery.reset();
       const binding = bindingRef.current;
       if (binding) {
         binding.consumers.delete(consumerId.current);
@@ -269,10 +291,8 @@ export function useChatMediaDraft(options: MediaConnection & {
     latest.current.setText(text);
     const binding = currentBinding();
     if (binding) {
-      if (text !== binding.local.text) binding.preparing?.cancel();
-      binding.local.text = text;
+      editDraft(binding, text);
       if (binding.local.managed) publish(binding);
-      if (binding.local.managed) void persist(binding).catch((error) => publish(binding, String(error.message || error)));
     }
   }, []);
   // CAS updates are debounced; local text is persisted immediately before upload/send.
@@ -634,7 +654,7 @@ export function useChatMediaDraft(options: MediaConnection & {
     ? { storeId: binding.server.storeId, subjectId: binding.server.subjectId } : undefined;
   const selectionLimit = binding && state.supported && !state.busy && !state.preparing && !binding.local.operationId
     ? Math.max(0, binding.server.maxImages - state.images.length) : 0;
-  return { ...state, identity, selectionLimit, conflict: Boolean(binding?.local.conflict), retryReady: Boolean(binding?.local.operationRetryAllowed),
+  return { ...state, identity, retryInitialization, selectionLimit, conflict: Boolean(binding?.local.conflict), retryReady: Boolean(binding?.local.operationRetryAllowed),
     pendingItemId: binding?.local.operationId && !binding.local.operationRetryAllowed ? `media-operation:${binding.local.operationId}` : undefined,
     pending: Boolean(binding?.local.operationId && binding.local.admitted),
     paste, remove, prepare, cancelSend, commandAccepted, admitted, accepted, sendFinished, retry, resolveConflict, changeText };
