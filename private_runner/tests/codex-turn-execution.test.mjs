@@ -194,11 +194,18 @@ test("Codex goal commands use only the active turn's text and client, once per t
     await turn;
     return first;
   }
-  for (const text of ["resume", "> /goal clear", "example /goal pause", "/goalkeeper", "/goal resume\nquoted"]) {
+  for (const text of [
+    "resume", "> /goal clear", "example /goal pause", "/goalkeeper", "/goal resume\nquoted",
+    "ゴールを再開してもいい？", "ゴールを再開しないで", "「ゴールを再開して」", "ゴールを再開してと伝えて",
+    "他のチャットのゴールを再開して", "ゴールを再開して\n例です", "ゴールの再開方法を教えて",
+    "スキルで /goal resume を実行しないで", "ゴールを「」に変更して", "ゴールを削除して再開して",
+    "目標をクリアしてください。", "/goal resumeしないで", "/goal clearって何？", "/goal pause?",
+  ]) {
     assert.equal((await command(text)).status, "goal_command_required");
   }
   const extra = [{ type: "image", localRef: "/tmp/demo" }];
   assert.equal((await command("/goal clear", { extra })).status, "goal_command_required");
+  assert.equal((await command("ゴールを再開して", { extra })).status, "goal_command_required");
   for (const text of ["/goal resume now", "/goal pause please", "/goal clear other", "/goal " + "x".repeat(4001)]) {
     assert.equal((await command(text)).status, "invalid_goal");
   }
@@ -206,7 +213,7 @@ test("Codex goal commands use only the active turn's text and client, once per t
   assert.equal((await command("/goal")).goal, null);
   assert.equal((await command("/goal expired", { expire: true })).status, "context_expired");
   assert.equal((await command("/goal resume")).status, "goal_not_found");
-  assert.equal((await command("/goal Finish Tests")).goal.objective, "Finish Tests");
+  assert.equal((await command("/goal resumeXYZ Tests")).goal.objective, "resumeXYZ Tests");
   assert.equal((await command("/goal overwrite")).status, "goal_exists");
   assert.equal((await command("/goal pause")).goal.status, "paused");
   assert.match((await command("/goal edit")).usage, /goal edit/);
@@ -216,9 +223,32 @@ test("Codex goal commands use only the active turn's text and client, once per t
   assert.equal((await command("/goal clear")).cleared, true);
   assert.equal(calls.filter(({ method }) => method === "thread/goal/set").length, 4);
   assert.equal(calls.filter(({ method }) => method === "thread/goal/clear").length, 1);
+  for (const objective of ["clear-cache", "resume.txt"]) {
+    assert.equal((await command(`/goal ${objective}`)).goal.objective, objective);
+    await command("/goal clear");
+  }
+  assert.equal((await command("目標を「Run CLI tests」に設定して")).goal.objective, "Run CLI tests");
+  assert.equal((await command("ゴールを一時停止して")).goal.status, "paused");
+  assert.equal((await command("今のゴールを確認して")).goal.status, "paused");
+  assert.equal((await command("ゴールの状況を教えて")).action, "get");
+  for (const objective of ["使用", "実行", "して"]) {
+    assert.equal((await command(`/goal edit ${objective}`)).goal.objective, objective);
+  }
+  assert.deepEqual((await command("目標を「CI を通す」に変更してください。")).goal,
+    { threadId, status: "paused", objective: "CI を通す" });
+  for (const text of [
+    "ゴールを再開して", "ゴールを再開", "目標を再開してください。", "スキルを使ってゴールを再開して",
+    "ゴールの再開をお願いします", "このチャットのゴールを再開して", "ゴールを再開してくださいよ",
+    "スキルを使って、 ゴール を 再開して！", "/goal resume を使って", "スキルで /goal resume を実行して", "/goal resumeして",
+  ]) {
+    assert.equal((await command(text)).goal.status, "active", text);
+    assert.deepEqual(calls.at(-1).params, { threadId, status: "active" });
+  }
+  assert.equal((await command("ゴールを解除して")).cleared, true);
+  const beforeFailure = calls.length;
   fail = true;
   assert.equal((await command("/goal test")).status, "goal_operation_failed");
-  assert.equal(calls.filter(({ method }) => method === "thread/goal/set").length, 5);
+  assert.deepEqual(calls.slice(beforeFailure).map(({ method }) => method), ["thread/goal/get", "thread/goal/set"]);
 });
 
 const questionParams = {
