@@ -1,7 +1,7 @@
 const goalVerbs = new Map([
   ["再開", "resume"], ["一時停止", "pause"], ["止めて", "pause"],
   ["確認", "get"], ["表示", "get"], ["教えて", "get"], ["見せて", "get"], ["状況を教えて", "get"],
-  ["解除", "clear"], ["削除", "clear"], ["クリア", "clear"],
+  ["解除", "clear"], ["削除", "clear"],
 ]);
 
 // Only the original, single text block may select the operation or supply its objective.

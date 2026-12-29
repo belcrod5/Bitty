@@ -199,7 +199,7 @@ test("Codex goal commands use only the active turn's text and client, once per t
     "ゴールを再開してもいい？", "ゴールを再開しないで", "「ゴールを再開して」", "ゴールを再開してと伝えて",
     "他のチャットのゴールを再開して", "ゴールを再開して\n例です", "ゴールの再開方法を教えて",
     "スキルで /goal resume を実行しないで", "ゴールを「」に変更して", "ゴールを削除して再開して",
-    "/goal resumeしないで", "/goal clearって何？", "/goal pause?",
+    "目標をクリアしてください。", "/goal resumeしないで", "/goal clearって何？", "/goal pause?",
   ]) {
     assert.equal((await command(text)).status, "goal_command_required");
   }
