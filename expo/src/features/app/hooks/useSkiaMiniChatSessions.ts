@@ -24,6 +24,7 @@ import { usePanelRuntimeStore } from "../contexts/PanelRuntimeStoreContext";
 import { useSkiaBoard } from "../contexts/SkiaBoardContext";
 import type { LlmSessionHistoryEntry, LlmSessionSource } from "./useLlmSessionExplorer";
 import { formatLlmSessionDisplayTitle, isLlmSessionUnread } from "../utils/llmSession";
+import { sessionPreviewKey, type CachedSessionPreview } from "../utils/sessionMessagesCache";
 import { runnerSessionValue, runnerSessionKey } from "../utils/runnerClientState";
 import type { SessionActivity } from "../utils/statusIcons";
 
@@ -127,7 +128,7 @@ export function useSkiaMiniChatSessions() {
     sessionMarkerColorsById,
     ensureRegisteredDirectorySessions,
   } = useConversation();
-  const { clearPanelSnapshot, hydratePanelFromSessionHistory } = usePanelRuntimeController();
+  const { clearPanelSnapshot, hydratePanelFromSessionHistory, sessionPreviews } = usePanelRuntimeController();
   const {
     state: boardState,
     moveCard: moveBoardCard,
@@ -149,6 +150,8 @@ export function useSkiaMiniChatSessions() {
   // 直近まで割当があったパネルの記録。割当が外れたパネルのsnapshotだけを破棄する。
   const assignedPanelIdsRef = useRef<Set<string>>(new Set());
   const hydrationGenerationRef = useRef(0);
+  const hydrationQueue = useRef<Array<() => Promise<void>>>([]);
+  const activeWorkers = useRef(0);
   const [hydratingPanelCount, setHydratingPanelCount] = useState(0);
   const [panelHydrationErrorCount, setPanelHydrationErrorCount] = useState(0);
   const [nowMs, setNowMs] = useState(Date.now());
@@ -160,6 +163,7 @@ export function useSkiaMiniChatSessions() {
     const timer = setInterval(() => setNowMs(Date.now()), 60_000);
     return () => {
       hydrationGenerationRef.current += 1;
+      hydrationQueue.current = [];
       clearInterval(timer);
       // previewパネルの全クリアは廃止(再入場時の全量再取得の原因)。
       // snapshotは共有ストアに保持し、再入場時はdecidePanelHydrationの
@@ -178,6 +182,26 @@ export function useSkiaMiniChatSessions() {
   // (directory/backendId)を使ってランナーのサマリAPIから直接表示情報を取得する。
   // これにより「配置済みなのに読み込みウィンドウ外で非表示」が構造的に消える(設計書 Step 3)。
   const { runnerUrl, runnerToken } = useChatScreen();
+  // 認証済みの履歴索引から表示だけを復元する。割当や最新取得には使用しない。
+  const [previews, setPreviews] = useState<{
+    owner: typeof sessionPreviews;
+    byId: Map<string, CachedSessionPreview>;
+  }>();
+  useEffect(() => {
+    if (!sessionPreviews) {
+      setPreviews(undefined);
+      return;
+    }
+    let active = true;
+    void sessionPreviews.read().then((rows) => {
+      if (active) setPreviews({
+        owner: sessionPreviews,
+        byId: new Map(rows.map((row) => [runnerSessionKey(row.backendId, row.sessionId), row])),
+      });
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [sessionPreviews]);
+  const [missingSessions, setMissingSessions] = useState(new Set<string>());
   const missingSummaryKey = useMemo(() => {
     const byOrigin = new Map<string, { directory: string; backendId: string; sessionIds: string[] }>();
     const pendingOrigins = new Set<string>();
@@ -221,6 +245,7 @@ export function useSkiaMiniChatSessions() {
     if (summaryScopeRef.current !== scope) {
       summaryScopeRef.current = scope;
       setSummaryCandidates([]);
+      setMissingSessions(new Set());
     }
     const requestKey = JSON.stringify([scope, missingSummaryKey]);
     // A sync cycle can finish while the same request is in flight. Keep that response valid.
@@ -244,6 +269,7 @@ export function useSkiaMiniChatSessions() {
     void (async () => {
       try {
         const collected: SummaryCandidate[] = [];
+        const missing = new Set<string>();
         const retainedOrigins = new Set(pendingOrigins);
         // Pending and failed origins keep their previous summaries; only successful reads replace them.
         for (const [directory, backendId, sessionIds] of groups) {
@@ -262,6 +288,10 @@ export function useSkiaMiniChatSessions() {
               error
             );
             continue;
+          }
+          const found = new Set(summaries.map((row) => row.sessionId));
+          for (const id of sessionIds) {
+            if (!found.has(id)) missing.add(sessionPreviewKey({ directory, backendId, sessionId: id }));
           }
           for (const summary of summaries) {
             collected.push({
@@ -286,6 +316,7 @@ export function useSkiaMiniChatSessions() {
           }
         }
         if (summaryFetchGenerationRef.current !== generation) return;
+        if (missing.size) setMissingSessions((current) => new Set([...current, ...missing]));
         setSummaryCandidates((current) => [
           ...current.filter((candidate) => retainedOrigins.has(JSON.stringify([candidate.directory, candidate.backendId]))),
           ...collected,
@@ -314,15 +345,28 @@ export function useSkiaMiniChatSessions() {
         card,
         candidate,
         panelId: skiaMiniChatPanelId(card.sessionId),
-        title: formatLlmSessionDisplayTitle(
-          runnerSessionValue(sessionTitleOverridesById, candidate.backendId, candidate.sessionId)
-          || candidate.agentDisplayName
-          || candidate.firstUserMessage
-          || candidate.sessionId
-        ),
+        display: {
+          sessionId: candidate.sessionId,
+          backendId: candidate.backendId,
+          directory: candidate.directory,
+          directoryName: candidate.directoryDisplayName,
+          updatedAt: candidate.updatedAt,
+          unread: isLlmSessionUnread(candidate),
+          title: formatLlmSessionDisplayTitle(
+            runnerSessionValue(sessionTitleOverridesById, candidate.backendId, candidate.sessionId)
+            || candidate.agentDisplayName
+            || candidate.firstUserMessage
+            || candidate.sessionId
+          ),
+        },
       }];
     });
   }, [boardState, sessionCandidates, sessionTitleOverridesById, summaryCandidates]);
+
+  useEffect(() => {
+    if (!sessionPreviews || previews?.owner !== sessionPreviews) return;
+    sessionPreviews.update(assignedSessions.map(({ display }) => display), missingSessions);
+  }, [assignedSessions, missingSessions, previews, sessionPreviews]);
 
   const { getPreview, revision: runtimeRevision } = usePanelRuntimeStore(
     assignedSessions.map(({ panelId }) => panelId)
@@ -338,6 +382,7 @@ export function useSkiaMiniChatSessions() {
     assignedSessions.map(({ candidate }) => ({ backendId: candidate.backendId, nativeSessionId: candidate.sessionId })));
 
   useEffect(() => {
+    hydrationQueue.current = [];
     const generation = hydrationGenerationRef.current + 1;
     hydrationGenerationRef.current = generation;
     // 割当が外れたパネルだけsnapshotを破棄する(スナップショットのリーク防止)。
@@ -356,24 +401,25 @@ export function useSkiaMiniChatSessions() {
     }
     // パネル単位で「割当変化 or updatedAt前進」だけをhydrate対象にする。
     // ライブ応答中や鮮度十分なsnapshotを持つパネルは再取得しない。
-    const hydrateTargets = assignedSessions
-      .filter(({ candidate, panelId }) => decidePanelHydration({
-        panelId,
-        candidate,
-        lastRequested: lastRequestedHydrationByPanelRef.current[panelId] || null,
-        snapshot: getPreviewRef.current(panelId),
-      }).action === "hydrate");
+    const needsHistory = ({ candidate, panelId }: typeof assignedSessions[number]) => decidePanelHydration({
+      panelId,
+      candidate,
+      lastRequested: lastRequestedHydrationByPanelRef.current[panelId] || null,
+      snapshot: getPreviewRef.current(panelId),
+    }).action === "hydrate";
+    const hydrateTargets = assignedSessions.filter(needsHistory);
     if (hydrateTargets.length <= 0) {
       setHydratingPanelCount(0);
       return;
     }
     setHydratingPanelCount(hydrateTargets.length);
     setPanelHydrationErrorCount(0);
-    void Promise.all(hydrateTargets.map(async ({ candidate, panelId, title }) => {
-      // 発行記録は失敗時も残し、同じupdatedAtのままでのホットリトライを防ぐ。
-      lastRequestedHydrationByPanelRef.current[panelId] =
-        buildPanelHydrationRequestMark(panelId, candidate);
+    // Keep background previews from filling the history queue ahead of a foreground popup.
+    hydrationQueue.current = hydrateTargets.map((target) => async () => {
+      const { candidate, panelId, display } = target;
       try {
+        if (!needsHistory(target)) return; // A queued session may have started streaming.
+        lastRequestedHydrationByPanelRef.current[panelId] = buildPanelHydrationRequestMark(panelId, candidate);
         const result = await hydratePanelFromSessionHistoryRef.current({
           panelId,
           backendId: candidate.backendId,
@@ -381,7 +427,8 @@ export function useSkiaMiniChatSessions() {
           directory: candidate.directory,
           source: candidate.source,
           directoryDisplayName: candidate.directoryDisplayName,
-          title,
+          title: display.title,
+          previewOnly: true,
           updatedAt: candidate.updatedAt,
           modelRef: candidate.modelRef,
           reasoningEffort: candidate.reasoningEffort,
@@ -401,10 +448,16 @@ export function useSkiaMiniChatSessions() {
           setHydratingPanelCount((count) => Math.max(0, count - 1));
         }
       }
-    })).then(() => {
-      if (hydrationGenerationRef.current !== generation) return;
-      setHydratingPanelCount(0);
     });
+    const run = async () => {
+      activeWorkers.current++;
+      try {
+        while (hydrationQueue.current.length) await hydrationQueue.current.shift()!();
+      } finally {
+        activeWorkers.current--;
+      }
+    };
+    while (activeWorkers.current < 5 && hydrationQueue.current.length) void run();
   }, [assignedSessions]);
 
   // 再構築時、内容が変わっていないカードは前回のオブジェクト(と配列)を使い回す。
@@ -417,11 +470,19 @@ export function useSkiaMiniChatSessions() {
   const sessions = useMemo<SkiaMiniChatSession[]>(() => {
     const previous = sessionReuseRef.current;
     const nextByCardId = new Map<string, SkiaMiniChatSession>();
-    const list = assignedSessions.map(({ card, candidate, panelId, title }) => {
+    const assignments = new Map(assignedSessions.map((assignment) => [assignment.card, assignment]));
+    const list = (boardState?.cards || []).flatMap((card) => {
+      if (card.kind !== "session") return [];
+      const assignment = assignments.get(card);
+      const sessionKey = runnerSessionKey(assignment?.candidate.backendId || card.backendId, card.sessionId);
+      const saved = previews?.owner === sessionPreviews ? previews?.byId.get(sessionKey) : undefined;
+      const preview = saved && saved.directory === card.directory && !missingSessions.has(sessionPreviewKey(saved)) ? saved : undefined;
+      const candidate = assignment?.display ?? preview;
+      if (!candidate) return [];
+      const panelId = skiaMiniChatPanelId(card.sessionId);
       const snapshot = getPreview(panelId);
-      const sessionKey = runnerSessionKey(candidate.backendId, candidate.sessionId);
       const count = childCounts.counts.get(sessionKey);
-      const holdsSession = snapshot.selectedSessionId === candidate.sessionId;
+      const holdsSession = !!assignment && snapshot.selectedSessionId === candidate.sessionId;
       const isResponding = holdsSession && snapshot.isResponding;
       const runtimeActivityTrail = holdsSession ? snapshot.runtimeActivityTrail || [] : [];
       const built: SkiaMiniChatSession = {
@@ -431,14 +492,14 @@ export function useSkiaMiniChatSessions() {
         panelId,
         sessionId: candidate.sessionId,
         directory: candidate.directory,
-        source: candidate.source,
-        title,
-        directoryName: candidate.directoryDisplayName,
-        lastMessageContent: holdsSession
+        source: assignment?.candidate.source ?? "unknown",
+        title: candidate.title,
+        directoryName: candidate.directoryName,
+        lastMessageContent: holdsSession && (snapshot.lastMessageContent || !snapshot.isHydrating)
           ? String(snapshot.lastMessageContent || "メッセージなし").replace(/\s+/g, " ").trim()
-          : "",
+          : preview?.lastMessageContent || "",
         updatedAtLabel: formatSkiaMiniChatUpdatedAt(candidate.updatedAt, nowMs),
-        unread: isLlmSessionUnread(candidate),
+        unread: candidate.unread,
         needsAttention: Boolean(card.attentionId),
         isResponding,
         waitingForUserInput: pendingUserInput?.has(sessionKey) ?? false,
@@ -466,6 +527,10 @@ export function useSkiaMiniChatSessions() {
     return result;
   }, [
     assignedSessions,
+    boardState,
+    missingSessions,
+    previews,
+    sessionPreviews,
     childCounts,
     pendingUserInput,
     getPreview,

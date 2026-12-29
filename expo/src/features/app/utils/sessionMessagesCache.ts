@@ -33,7 +33,39 @@ export type CachedSessionMessages = {
   trimmed: boolean;
 };
 
+// A bounded display hint. Never an input to sync, paging, or live state.
+export type CachedSessionPreview = {
+  backendId: string;
+  sessionId: string;
+  directory: string;
+  directoryName: string;
+  title: string;
+  updatedAt: string;
+  unread: boolean;
+  lastMessageContent: string;
+};
+
+export function sessionMessageCacheKey(backendId: string, sessionId: string) {
+  return backendId === "codex" ? sessionId : `${backendId.replace(/[^A-Za-z0-9._-]/g, "_")}--${sessionId}`;
+}
+
+export function sessionPreviewKey({ directory, backendId, sessionId }: Pick<CachedSessionPreview, "directory" | "backendId" | "sessionId">) {
+  return JSON.stringify([directory, backendId, sessionId]);
+}
+
+export function isValidSessionPreview(cacheKey: string, preview: CachedSessionPreview) {
+  return typeof preview.unread === "boolean"
+    && typeof preview.sessionId === "string" && typeof preview.backendId === "string"
+    && sessionMessageCacheKey(preview.backendId, preview.sessionId) === cacheKey
+    && typeof preview.directory === "string" && preview.directory.length <= 1024
+    && typeof preview.directoryName === "string" && preview.directoryName.length <= 128
+    && typeof preview.title === "string" && preview.title.length <= 400
+    && typeof preview.updatedAt === "string" && preview.updatedAt.length <= 64
+    && typeof preview.lastMessageContent === "string" && preview.lastMessageContent.length <= 180;
+}
+
 export type SessionCacheIndexEntry = {
+  preview?: CachedSessionPreview;
   bytes: number;
   lastAccessAtMs: number;
   updatedAtMs: number;
@@ -259,7 +291,9 @@ export function parseSessionCacheIndex(text: string): SessionCacheIndex | null {
   for (const [sessionId, entryRaw] of Object.entries(sessionsRaw)) {
     if (!isCacheSafeSessionId(sessionId)) continue;
     const entry = entryRaw && typeof entryRaw === "object" ? entryRaw as Record<string, unknown> : {};
+    const preview = entry.preview as CachedSessionPreview | undefined;
     sessions[sessionId] = {
+      ...(preview && isValidSessionPreview(sessionId, preview) ? { preview } : {}),
       bytes: Math.max(0, Number(entry.bytes) || 0),
       lastAccessAtMs: Math.max(0, Number(entry.lastAccessAtMs) || 0),
       updatedAtMs: Math.max(0, Number(entry.updatedAtMs) || 0),
