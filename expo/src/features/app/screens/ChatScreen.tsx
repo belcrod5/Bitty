@@ -2496,6 +2496,12 @@ export function ChatScreen({
               )}
             />
           )}
+          {mediaSnapshot.retry || mediaDraft.retryInitialization ? (
+            <TouchableOpacity accessibilityRole="button" onPress={mediaSnapshot.retry ?? mediaDraft.retryInitialization}
+              style={{ position: "absolute", bottom: 0, alignSelf: "center", paddingHorizontal: 8, backgroundColor: theme.colors.surface }}>
+              <Text style={styles.chatEmpty}>画像情報を取得できませんでした。タップして再読み込み</Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
         {llmSessionRestoreLoadingForView ? (
           <View pointerEvents="auto" style={[styles.chatInset, styles.chatSessionRestoreOverlay]}>

@@ -1,10 +1,12 @@
 diff --git a/node_modules/react-native-enriched-markdown/ReactNativeEnrichedMarkdown.podspec b/node_modules/react-native-enriched-markdown/ReactNativeEnrichedMarkdown.podspec
-index e191da8..6c22ae9 100644
+index e191da8..f508092 100644
 --- a/node_modules/react-native-enriched-markdown/ReactNativeEnrichedMarkdown.podspec
 +++ b/node_modules/react-native-enriched-markdown/ReactNativeEnrichedMarkdown.podspec
-@@ -14,7 +14,8 @@ Pod::Spec.new do |s|
+@@ -13,8 +13,10 @@ Pod::Spec.new do |s|
+   s.platforms    = { :ios => min_ios_version_supported, :osx => '14.0' }
    s.source       = { :git => "https://github.com/software-mansion-labs/react-native-enriched-markdown.git", :tag => "#{s.version}" }
  
++  s.frameworks = "Network"
    s.source_files = "ios/**/*.{h,m,mm,cpp}", "cpp/md4c/*.{c,h}", "cpp/parser/*.{hpp,cpp}"
 -  s.private_header_files = "ios/**/*.h"
 +  s.public_header_files = "ios/utils/ENRMImageDownloaderSession.h"
@@ -620,18 +622,28 @@ index d638126..e64291d 100644
        ) { span -> reportImageSpan(span) }
    }
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/spans/ImageSpan.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/spans/ImageSpan.kt
-index 7e71c04..362eeb5 100644
+index 7e71c04..eab53bc 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/spans/ImageSpan.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/spans/ImageSpan.kt
-@@ -18,6 +18,7 @@ import androidx.core.graphics.withSave
+@@ -9,6 +9,7 @@ import android.graphics.Path
+ import android.graphics.drawable.Drawable
+ import android.os.Build
+ import android.text.Spannable
++import android.text.Spanned
+ import android.util.Log
+ import android.widget.TextView
+ import androidx.core.graphics.createBitmap
+@@ -18,7 +19,8 @@ import androidx.core.graphics.withSave
  import com.swmansion.enriched.markdown.styles.StyleConfig
  import com.swmansion.enriched.markdown.utils.text.ImageCache
  import com.swmansion.enriched.markdown.utils.text.ImageDownloader
+-import java.lang.ref.WeakReference
 +import com.swmansion.enriched.markdown.utils.text.ResolvedImageSource
- import java.lang.ref.WeakReference
++import java.util.WeakHashMap
  import java.util.concurrent.Executors
  import android.text.style.ImageSpan as AndroidImageSpan
-@@ -26,6 +27,7 @@ import android.text.style.LineHeightSpan as AndroidLineHeightSpan
+ import android.text.style.LineHeightSpan as AndroidLineHeightSpan
+@@ -26,6 +28,7 @@ import android.text.style.LineHeightSpan as AndroidLineHeightSpan
  class ImageSpan(
    private val context: Context,
    val imageUrl: String,
@@ -639,7 +651,7 @@ index 7e71c04..362eeb5 100644
    styleConfig: StyleConfig,
    val isInline: Boolean = false,
    val altText: String = "",
-@@ -35,6 +37,7 @@ class ImageSpan(
+@@ -35,33 +38,44 @@ class ImageSpan(
      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ALIGN_CENTER else ALIGN_BASELINE,
    ),
    AndroidLineHeightSpan {
@@ -647,15 +659,31 @@ index 7e71c04..362eeb5 100644
    private var loadedDrawable: Drawable? = null
    private val height: Int = if (isInline) styleConfig.inlineImageStyle.size.toInt() else styleConfig.imageStyle.height.toInt()
    private val borderRadiusPx: Int = (styleConfig.imageStyle.borderRadius * context.resources.displayMetrics.density).toInt()
-@@ -48,20 +51,21 @@ class ImageSpan(
+ 
+   private var cachedWidth: Int = 0
+-  private var viewRef: WeakReference<TextView>? = null
++  private val views = WeakHashMap<TextView, Unit>()
++  private var deferredAttempt = 0
++  private val resume = Runnable { if (deferredAttempt > 0 && isDisplayed()) loadImage() }
+   private var sourceDrawable: Drawable? = null
+ 
+   init {
+     loadImage()
    }
  
++  private fun isDisplayed(): Boolean = views.keys.any { view ->
++    view.isAttachedToWindow && view.isShown && ((view.text as? Spanned)?.getSpanStart(this) ?: -1) >= 0
++  }
++
    private fun loadImage() {
 -    if (imageUrl.startsWith("http")) {
 -      ImageDownloader.download(context, imageUrl) { bitmap ->
 +    val requestSource = source ?: return
 +    if (requestSource.uri.startsWith("http")) {
-+      ImageDownloader.download(context, requestSource) { bitmap ->
++      val attempt = deferredAttempt
++      deferredAttempt = 0
++      ImageDownloader.download(context, requestSource, attempt, ::isDisplayed, resume) { bitmap, deferred ->
++        deferredAttempt = deferred
          if (bitmap != null) {
            sourceDrawable = bitmap.toDrawable(context.resources)
            wrapAndAssignDrawable()
@@ -674,8 +702,13 @@ index 7e71c04..362eeb5 100644
            sourceDrawable = bitmap.toDrawable(context.resources)
            wrapAndAssignDrawable()
          }
-@@ -81,7 +85,7 @@ class ImageSpan(
-         available.coerceAtLeast(0)
+@@ -77,11 +91,10 @@ class ImageSpan(
+       if (isInline) {
+         height
+       } else {
+-        val available = viewRef?.get()?.let { getAvailableWidth(it) } ?: cachedWidth
+-        available.coerceAtLeast(0)
++        cachedWidth.coerceAtLeast(0)
        }
  
 -    val cachedBitmap = ImageCache.getProcessed(imageUrl, targetWidth, height, borderRadiusPx)
@@ -683,7 +716,7 @@ index 7e71c04..362eeb5 100644
      if (cachedBitmap != null) {
        loadedDrawable =
          cachedBitmap.toDrawable(context.resources).apply {
-@@ -95,7 +99,7 @@ class ImageSpan(
+@@ -95,14 +108,17 @@ class ImageSpan(
            targetHeight = height,
            borderRadius = borderRadiusPx,
            isBlockImage = !isInline,
@@ -692,6 +725,34 @@ index 7e71c04..362eeb5 100644
          )
      }
      requestReflow()
+   }
+ 
+   private fun requestReflow() {
+-    val view = viewRef?.get() ?: return
++    views.keys.toList().forEach { requestReflow(it) }
++  }
++
++  private fun requestReflow(view: TextView) {
+     val text = view.text
+     if (text is Spannable) {
+       val start = text.getSpanStart(this)
+@@ -117,7 +133,7 @@ class ImageSpan(
+   }
+ 
+   fun registerTextView(view: TextView) {
+-    viewRef = WeakReference(view)
++    views[view] = Unit
+     if (!isInline) {
+       val availableWidth = getAvailableWidth(view)
+       if (availableWidth > 0) {
+@@ -185,6 +201,7 @@ class ImageSpan(
+     bottom: Int,
+     paint: Paint,
+   ) {
++    if (deferredAttempt > 0 && !ImageDownloader.isWaiting(resume)) resume.run()
+     val drawable = getDrawable()
+     canvas.withSave {
+       if (isInline) {
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/common/MarkdownViewManagerUtils.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/common/MarkdownViewManagerUtils.kt
 index 9f3152d..6c8d08e 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/common/MarkdownViewManagerUtils.kt
@@ -766,42 +827,114 @@ index 0120d3f..7ec2e77 100644
      return RenderedSegment.Text(
        styledText = renderer.renderDocument(documentWrapper, onLinkPress, onLinkLongPress),
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/ImageDownloader.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/ImageDownloader.kt
-index cca83ec..40ebcb5 100644
+index cca83ec..9cf299d 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/ImageDownloader.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/ImageDownloader.kt
-@@ -25,6 +25,7 @@ object ImageDownloader {
+@@ -3,6 +3,8 @@ package com.swmansion.enriched.markdown.utils.text
+ import android.content.Context
+ import android.graphics.Bitmap
+ import android.graphics.BitmapFactory
++import android.net.ConnectivityManager
++import android.net.Network
+ import android.os.Handler
+ import android.os.Looper
+ import android.util.Log
+@@ -12,8 +14,13 @@ import okhttp3.Callback
+ import okhttp3.OkHttpClient
+ import okhttp3.Request
+ import okhttp3.Response
++import java.io.EOFException
+ import java.io.File
+ import java.io.IOException
++import java.net.SocketException
++import java.net.SocketTimeoutException
++import java.net.UnknownHostException
++import java.util.WeakHashMap
+ import java.util.concurrent.TimeUnit
+ 
+ object ImageDownloader {
+@@ -21,13 +28,48 @@ object ImageDownloader {
+   private const val DISK_CACHE_SIZE = 100L * 1024 * 1024
+   private const val TIMEOUT = 15L
+ 
++  private val retryDelaysMs = longArrayOf(1000, 3000, 10000)
++  private val retryStatuses = setOf(408, 429, 500, 502, 503, 504, 520, 522, 524)
+   private val mainHandler = Handler(Looper.getMainLooper())
  
    @Volatile
    private var client: OkHttpClient? = null
 +  private var authenticatedClient: OkHttpClient? = null
    private var maxTargetWidth: Int = 0
  
-   private val inFlight = HashMap<String, MutableList<(Bitmap?) -> Unit>>()
-@@ -49,25 +50,32 @@ object ImageDownloader {
+-  private val inFlight = HashMap<String, MutableList<(Bitmap?) -> Unit>>()
++  private class Reader(val active: () -> Boolean, val resume: Runnable, val complete: (Bitmap?, Int) -> Unit)
++  private val inFlight = HashMap<String, MutableList<Reader>>()
++
++  // Main queue only. Hold no spans or Activity references during an outage.
++  private val waiting = WeakHashMap<Runnable, Unit>()
++  private var listening = false
++
++  fun isWaiting(resume: Runnable) = waiting.containsKey(resume)
++
++  private fun waitIfOffline(context: Context, readers: List<Reader>): Boolean {
++    val manager = context.applicationContext.getSystemService(ConnectivityManager::class.java) ?: return false
++    try {
++      if (manager.activeNetwork != null) return false
++      if (!listening) {
++        // Registration also reports an already-available default network.
++        manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
++          override fun onAvailable(network: Network) {
++            mainHandler.post {
++              if (waiting.isEmpty()) return@post
++              val resumes = waiting.keys.toList()
++              waiting.clear()
++              resumes.forEach { it.run() }
++            }
++          }
++        })
++        listening = true
++      }
++    } catch (_: RuntimeException) {
++      return false // If monitoring fails, fall back to the bounded transport retries.
++    }
++    readers.forEach { waiting[it.resume] = Unit }
++    return true
++  }
+ 
+   private fun getClient(context: Context): OkHttpClient =
+     client ?: synchronized(this) {
+@@ -49,26 +91,59 @@ object ImageDownloader {
  
    fun download(
      context: Context,
 -    url: String,
+-    callback: (Bitmap?) -> Unit,
 +    source: ResolvedImageSource,
-     callback: (Bitmap?) -> Unit,
++    initialAttempt: Int,
++    active: () -> Boolean,
++    resume: Runnable,
++    callback: (Bitmap?, Int) -> Unit,
    ) {
 -    ImageCache.getOriginal(url)?.let {
+-      callback(it)
 +    val url = source.uri
 +    val key = source.cacheKey
 +    ImageCache.getOriginal(key)?.let {
-       callback(it)
++      callback(it, 0)
        return
      }
  
++    val reader = Reader(active, resume, callback)
      synchronized(inFlight) {
 -      val existing = inFlight[url]
 +      val existing = inFlight[key]
        if (existing != null) {
-         existing.add(callback)
+-        existing.add(callback)
++        existing.add(reader)
          return
        }
 -      inFlight[url] = mutableListOf(callback)
-+      inFlight[key] = mutableListOf(callback)
++      inFlight[key] = mutableListOf(reader)
      }
  
 -    val request = Request.Builder().url(url).build()
@@ -812,19 +945,48 @@ index cca83ec..40ebcb5 100644
 +      authenticatedClient ?: getClient(context).newBuilder().cache(null)
 +        .followRedirects(false).followSslRedirects(false).build().also { authenticatedClient = it }
 +    }
-+    client.newCall(builder.build()).enqueue(
++    val call = client.newCall(builder.build())
++    val handler =
        object : Callback {
++        private var attempt = initialAttempt
++
++        private fun retry(call: Call): Boolean {
++          if (call.isCanceled() || attempt >= retryDelaysMs.size) return false
++          return mainHandler.postDelayed({ start(call.clone()) }, retryDelaysMs[attempt++])
++        }
++
++        fun start(call: Call) {
++          if (attempt > 0) {
++            synchronized(inFlight) {
++              val readers = inFlight[key] ?: return
++              if (readers.none { it.active() } || waitIfOffline(context, readers)) {
++                inFlight.remove(key)
++                readers.forEach { it.complete(null, attempt) }
++                return
++              }
++            }
++          }
++          call.enqueue(this)
++        }
++
          override fun onResponse(
            call: Call,
-@@ -76,6 +84,7 @@ object ImageDownloader {
+           response: Response,
+@@ -76,8 +151,13 @@ object ImageDownloader {
            val bitmap =
              response.use {
                try {
++                if (it.code in retryStatuses && retry(call)) return
 +                if (!it.isSuccessful) return@use null
                  val bytes = it.body?.bytes() ?: return@use null
                  decodeDownsampled(bytes, maxTargetWidth)
++              } catch (e: IOException) {
++                onFailure(call, e)
++                return
                } catch (_: OutOfMemoryError) {
-@@ -87,8 +96,8 @@ object ImageDownloader {
+                 Log.e(TAG, "OOM decoding image: $url")
+                 null
+@@ -87,19 +167,21 @@ object ImageDownloader {
                }
              }
  
@@ -835,15 +997,31 @@ index cca83ec..40ebcb5 100644
          }
  
          override fun onFailure(
-@@ -96,7 +105,7 @@ object ImageDownloader {
+           call: Call,
            e: IOException,
          ) {
++          if ((e is SocketException || e is SocketTimeoutException || e is UnknownHostException || e is EOFException) &&
++            retry(call)) return
            Log.e(TAG, "Failed to download image: $url", e)
 -          dispatchCallbacks(url, null)
 +          dispatchCallbacks(key, null)
          }
-       },
-     )
+-      },
+-    )
++      }
++    handler.start(call)
+   }
+ 
+   private fun decodeDownsampled(
+@@ -150,7 +232,7 @@ object ImageDownloader {
+   ) {
+     val callbacks = synchronized(inFlight) { inFlight.remove(url) } ?: return
+     mainHandler.post {
+-      callbacks.forEach { it(bitmap) }
++      callbacks.forEach { it.complete(bitmap, 0) }
+     }
+   }
+ }
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/ResolvedImageSource.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/ResolvedImageSource.kt
 new file mode 100644
 index 0000000..b331271
@@ -859,6 +1037,26 @@ index 0000000..b331271
 +    headers.toSortedMap().forEach { (name, value) -> put(JSONArray().put(name).put(value)) }
 +  }).toString()
 +}
+diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/views/TableContainerView.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/views/TableContainerView.kt
+index a9c6f6d..a90a65e 100644
+--- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/views/TableContainerView.kt
++++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/views/TableContainerView.kt
+@@ -21,6 +21,7 @@ import android.widget.HorizontalScrollView
+ import com.swmansion.enriched.markdown.parser.MarkdownASTNode
+ import com.swmansion.enriched.markdown.parser.MarkdownASTNode.NodeType
+ import com.swmansion.enriched.markdown.renderer.Renderer
++import com.swmansion.enriched.markdown.spans.ImageSpan
+ import com.swmansion.enriched.markdown.styles.StyleConfig
+ import com.swmansion.enriched.markdown.styles.TableStyle
+ import com.swmansion.enriched.markdown.utils.common.layout.isLayoutRTL
+@@ -193,6 +194,7 @@ class TableContainerView(
+     val cellTextView =
+       CellTextView(context).apply {
+         text = data.attributedText
++        data.attributedText.getSpans(0, text.length, ImageSpan::class.java).forEach { it.registerTextView(this) }
+         textSize = tableStyle.fontSize / resources.displayMetrics.scaledDensity
+         typeface = if (data.isHeader) styleConfig.tableHeaderTypeface else styleConfig.tableTypeface
+         setTextColor(if (data.isHeader) tableStyle.headerTextColor else tableStyle.color)
 diff --git a/node_modules/react-native-enriched-markdown/ios/EnrichedMarkdown.mm b/node_modules/react-native-enriched-markdown/ios/EnrichedMarkdown.mm
 index 9227b78..ca4ad9e 100644
 --- a/node_modules/react-native-enriched-markdown/ios/EnrichedMarkdown.mm
@@ -1076,10 +1274,10 @@ index 140bb92..e21d6b0 100644
  + (NSCache<NSString *, RCTUIImage *> *)originalImageCache;
  + (NSCache<NSString *, RCTUIImage *> *)processedImageCache;
 diff --git a/node_modules/react-native-enriched-markdown/ios/attachments/ENRMImageAttachment.m b/node_modules/react-native-enriched-markdown/ios/attachments/ENRMImageAttachment.m
-index 68aecf1..9e7119b 100644
+index 68aecf1..8afdbe7 100644
 --- a/node_modules/react-native-enriched-markdown/ios/attachments/ENRMImageAttachment.m
 +++ b/node_modules/react-native-enriched-markdown/ios/attachments/ENRMImageAttachment.m
-@@ -17,11 +17,12 @@ static inline NSUInteger ENRMImageByteCost(RCTUIImage *image)
+@@ -17,12 +17,14 @@ static inline NSUInteger ENRMImageByteCost(RCTUIImage *image)
  
  static NSCache<NSString *, RCTUIImage *> *_originalImageCache;
  static NSCache<NSString *, RCTUIImage *> *_processedImageCache;
@@ -1091,9 +1289,11 @@ index 68aecf1..9e7119b 100644
 +@property (nonatomic, copy) NSDictionary *source;
 +@property (nonatomic, copy) NSString *resourceKey;
  @property (nonatomic, assign) BOOL isInline;
++@property (nonatomic, assign) NSUInteger deferredAttempt;
  @property (nonatomic, assign) CGFloat cachedHeight;
  @property (nonatomic, assign) CGFloat cachedBorderRadius;
-@@ -57,35 +58,22 @@ @implementation ENRMImageAttachment
+ @property (nonatomic, weak) NSTextContainer *textContainer;
+@@ -57,35 +59,22 @@ @implementation ENRMImageAttachment
    return _processedImageCache;
  }
  
@@ -1103,13 +1303,8 @@ index 68aecf1..9e7119b 100644
 -  static dispatch_once_t onceToken;
 -  dispatch_once(&onceToken, ^{ _attachmentRegistry = [NSMapTable strongToWeakObjectsMapTable]; });
 -  return _attachmentRegistry;
-+  NSDictionary *requestSource = source ?: @{@"uri": imageURL, @"headers": @{}};
-+  NSString *resourceKey = [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:requestSource
-+      options:NSJSONWritingSortedKeys error:nil] encoding:NSUTF8StringEncoding];
-+  // Each occurrence has its own layout and redraw target. Only share the cached bitmaps.
-+  return [[self alloc] initWithImageURL:imageURL source:requestSource resourceKey:resourceKey config:config isInline:isInline];
- }
- 
+-}
+-
 -+ (instancetype)attachmentForURL:(NSString *)imageURL config:(StyleConfig *)config isInline:(BOOL)isInline
 -{
 -  NSString *key = [NSString stringWithFormat:@"%@_%d", imageURL, isInline];
@@ -1120,8 +1315,13 @@ index 68aecf1..9e7119b 100644
 -  ENRMImageAttachment *attachment = [[self alloc] initWithImageURL:imageURL config:config isInline:isInline];
 -  [[self attachmentRegistry] setObject:attachment forKey:key];
 -  return attachment;
--}
--
++  NSDictionary *requestSource = source ?: @{@"uri": imageURL, @"headers": @{}};
++  NSString *resourceKey = [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:requestSource
++      options:NSJSONWritingSortedKeys error:nil] encoding:NSUTF8StringEncoding];
++  // Each occurrence has its own layout and redraw target. Only share the cached bitmaps.
++  return [[self alloc] initWithImageURL:imageURL source:requestSource resourceKey:resourceKey config:config isInline:isInline];
+ }
+ 
 -+ (void)clearAttachmentRegistry
 -{
 -  [[self attachmentRegistry] removeAllObjects];
@@ -1138,9 +1338,13 @@ index 68aecf1..9e7119b 100644
      _isInline = isInline;
  
      _cachedHeight = isInline ? [config inlineImageSize] : [config imageHeight];
-@@ -133,8 +121,8 @@ - (RCTUIImage *)imageForBounds:(CGRect)imageBounds
+@@ -131,10 +120,12 @@ - (RCTUIImage *)imageForBounds:(CGRect)imageBounds
+                  textContainer:(NSTextContainer *)textContainer
+                 characterIndex:(NSUInteger)characterIndex
  {
++  if (self.textContainer != textContainer) self.textView = nil;
    self.textContainer = textContainer;
++  if (self.deferredAttempt) [self resumeAfterConnection:nil];
  
 -  if (self.originalImage && imageBounds.size.width > 0) {
 -    self.bounds = imageBounds;
@@ -1149,7 +1353,7 @@ index 68aecf1..9e7119b 100644
      [self processAndApplyImage:self.originalImage withTargetWidth:imageBounds.size.width];
    }
  
-@@ -147,14 +135,9 @@ - (void)handleLoadedImage:(RCTUIImage *)image
+@@ -147,14 +138,9 @@ - (void)handleLoadedImage:(RCTUIImage *)image
      return;
  
    self.originalImage = image;
@@ -1166,7 +1370,7 @@ index 68aecf1..9e7119b 100644
  }
  
  - (void)processAndApplyImage:(RCTUIImage *)image withTargetWidth:(CGFloat)targetWidth
-@@ -162,11 +145,12 @@ - (void)processAndApplyImage:(RCTUIImage *)image withTargetWidth:(CGFloat)target
+@@ -162,11 +148,12 @@ - (void)processAndApplyImage:(RCTUIImage *)image withTargetWidth:(CGFloat)target
    if (targetWidth <= 0)
      return;
  
@@ -1180,7 +1384,7 @@ index 68aecf1..9e7119b 100644
  
    RCTUIImage *cachedProcessed = [[ENRMImageAttachment processedImageCache] objectForKey:processedKey];
  
-@@ -196,12 +180,12 @@ - (void)processAndApplyImage:(RCTUIImage *)image withTargetWidth:(CGFloat)target
+@@ -196,12 +183,12 @@ - (void)processAndApplyImage:(RCTUIImage *)image withTargetWidth:(CGFloat)target
      }
  
      dispatch_async(dispatch_get_main_queue(), ^{
@@ -1195,7 +1399,7 @@ index 68aecf1..9e7119b 100644
        }
        [strongSelf refreshDisplay];
      });
-@@ -218,16 +202,9 @@ - (RCTUIImage *)createScaledImage:(RCTUIImage *)image
+@@ -218,16 +205,9 @@ - (RCTUIImage *)createScaledImage:(RCTUIImage *)image
    if (sourceWidth <= 0 || sourceHeight <= 0)
      return nil;
  
@@ -1215,15 +1419,48 @@ index 68aecf1..9e7119b 100644
  
    CGRect drawingRect =
        CGRectMake((targetWidth - drawingWidth) / 2.0, (targetHeight - drawingHeight) / 2.0, drawingWidth, drawingHeight);
-@@ -250,7 +227,7 @@ - (void)startDownloadingImage
+@@ -244,14 +224,39 @@ - (RCTUIImage *)createScaledImage:(RCTUIImage *)image
+   }];
+ }
+ 
++- (BOOL)isDisplayed
++{
++  ENRMPlatformTextView *view = [self fetchAssociatedTextView];
++  return view.window && !view.hidden && [self findAttachmentRangeInText:view.textStorage].location != NSNotFound;
++}
++
++- (void)resumeAfterConnection:(NSNotification *)notification
++{
++  if (!self.deferredAttempt || [ENRMImageDownloader isOffline] || ![self isDisplayed]) return;
++  [[NSNotificationCenter defaultCenter] removeObserver:self name:ENRMImageNetworkAvailable object:nil];
++  [self startDownloadingImage];
++}
++
+ - (void)startDownloadingImage
+ {
+   if (self.imageURL.length == 0)
      return;
  
    __weak typeof(self) weakSelf = self;
 -  [[ENRMImageDownloader shared] downloadURL:self.imageURL
-+  [[ENRMImageDownloader shared] downloadSource:self.source cacheKey:self.resourceKey
-                                  completion:^(RCTUIImage *image) { [weakSelf handleLoadedImage:image]; }];
+-                                 completion:^(RCTUIImage *image) { [weakSelf handleLoadedImage:image]; }];
++  NSUInteger attempt = self.deferredAttempt;
++  self.deferredAttempt = 0;
++  [[ENRMImageDownloader shared] downloadSource:self.source cacheKey:self.resourceKey attempt:attempt
++      active:^BOOL { return [weakSelf isDisplayed]; }
++      completion:^(RCTUIImage *image, NSUInteger deferred) {
++        ENRMImageAttachment *attachment = weakSelf;
++        if (!attachment) return;
++        attachment.deferredAttempt = deferred;
++        if (deferred) {
++          [[NSNotificationCenter defaultCenter] addObserver:attachment selector:@selector(resumeAfterConnection:)
++              name:ENRMImageNetworkAvailable object:nil];
++        }
++        [attachment handleLoadedImage:image];
++      }];
  }
  
+ - (void)refreshDisplay
 diff --git a/node_modules/react-native-enriched-markdown/ios/generated/ReactCodegen/EnrichedMarkdownTextSpec/EventEmitters.cpp b/node_modules/react-native-enriched-markdown/ios/generated/ReactCodegen/EnrichedMarkdownTextSpec/EventEmitters.cpp
 index ea444f1..ed2ac85 100644
 --- a/node_modules/react-native-enriched-markdown/ios/generated/ReactCodegen/EnrichedMarkdownTextSpec/EventEmitters.cpp
@@ -1502,28 +1739,40 @@ index ec06911..6b065a9 100644
    NSUInteger startIndex = output.length;
  
 diff --git a/node_modules/react-native-enriched-markdown/ios/utils/ENRMImageDownloader.h b/node_modules/react-native-enriched-markdown/ios/utils/ENRMImageDownloader.h
-index 557939d..967d23d 100644
+index 557939d..e305f30 100644
 --- a/node_modules/react-native-enriched-markdown/ios/utils/ENRMImageDownloader.h
 +++ b/node_modules/react-native-enriched-markdown/ios/utils/ENRMImageDownloader.h
-@@ -9,7 +9,7 @@ typedef void (^ENRMImageDownloadCompletion)(RCTUIImage *_Nullable image);
+@@ -3,13 +3,16 @@
+ 
+ NS_ASSUME_NONNULL_BEGIN
+ 
+-typedef void (^ENRMImageDownloadCompletion)(RCTUIImage *_Nullable image);
++extern NSNotificationName const ENRMImageNetworkAvailable;
++typedef void (^ENRMImageDownloadCompletion)(RCTUIImage *_Nullable image, NSUInteger deferredAttempt);
+ 
+ @interface ENRMImageDownloader : NSObject
  
  + (instancetype)shared;
  
 -- (void)downloadURL:(NSString *)url completion:(ENRMImageDownloadCompletion)completion;
-+- (void)downloadSource:(NSDictionary *)source cacheKey:(NSString *)cacheKey completion:(ENRMImageDownloadCompletion)completion;
+++ (BOOL)isOffline;
++- (void)downloadSource:(NSDictionary *)source cacheKey:(NSString *)cacheKey attempt:(NSUInteger)attempt
++                active:(BOOL (^)(void))active completion:(ENRMImageDownloadCompletion)completion;
  
  @end
  
 diff --git a/node_modules/react-native-enriched-markdown/ios/utils/ENRMImageDownloader.m b/node_modules/react-native-enriched-markdown/ios/utils/ENRMImageDownloader.m
-index 720d864..ea3f4c3 100644
+index 720d864..7c1a4f5 100644
 --- a/node_modules/react-native-enriched-markdown/ios/utils/ENRMImageDownloader.m
 +++ b/node_modules/react-native-enriched-markdown/ios/utils/ENRMImageDownloader.m
-@@ -1,7 +1,27 @@
+@@ -1,6 +1,28 @@
  #import "ENRMImageDownloader.h"
 +#import "ENRMImageDownloaderSession.h"
  #import "ENRMImageAttachment.h"
  #include <TargetConditionals.h>
- 
++#import <Network/Network.h>
++NSNotificationName const ENRMImageNetworkAvailable = @"ENRMImageNetworkAvailable";
++
 +NSNotificationName const ENRMImageDownloadDiagnosticNotification = @"ENRMImageDownloadDiagnostic";
 +
 +static void reportImageDownload(NSString *stage, NSURLRequest *request, NSURLResponse *response,
@@ -1542,24 +1791,69 @@ index 720d864..ea3f4c3 100644
 +{
 +  imageSessionConfigurationHandler = [handler copy];
 +}
-+
+ 
  static const NSUInteger kDiskCacheMemoryCapacity = 10 * 1024 * 1024;
  static const NSUInteger kDiskCacheDiskCapacity = 100 * 1024 * 1024;
- 
-@@ -13,8 +33,12 @@ static inline NSUInteger ENRMImageByteCost(RCTUIImage *image)
+@@ -13,9 +35,22 @@ static inline NSUInteger ENRMImageByteCost(RCTUIImage *image)
    return CGImageGetBytesPerRow(cgImage) * CGImageGetHeight(cgImage);
  }
  
++static BOOL offline;
++
++@interface ENRMImageReader : NSObject
++@property (nonatomic, copy) BOOL (^active)(void);
++@property (nonatomic, copy) ENRMImageDownloadCompletion completion;
++@end
++@implementation ENRMImageReader
++@end
++
 +@interface ENRMImageDownloader () <NSURLSessionTaskDelegate>
 +@end
 +
  @implementation ENRMImageDownloader {
    NSURLSession *_session;
+-  NSMutableDictionary<NSString *, NSMutableArray<ENRMImageDownloadCompletion> *> *_inFlightRequests;
 +  NSURLSession *_authenticatedSession;
-   NSMutableDictionary<NSString *, NSMutableArray<ENRMImageDownloadCompletion> *> *_inFlightRequests;
++  NSMutableDictionary<NSString *, NSMutableArray<ENRMImageReader *> *> *_inFlightRequests;
  }
  
-@@ -37,53 +61,75 @@ - (instancetype)init
+ + (instancetype)shared
+@@ -26,10 +61,34 @@ + (instancetype)shared
+   return instance;
+ }
+ 
+++ (void)setOffline:(BOOL)value
++{
++  BOOL restored = offline && !value;
++  offline = value;
++  if (restored) [[NSNotificationCenter defaultCenter] postNotificationName:ENRMImageNetworkAvailable object:nil];
++}
++
+++ (BOOL)isOffline { return offline; }
++
+++ (void)startMonitoring
++{
++  static nw_path_monitor_t monitor;
++  static dispatch_once_t once;
++  dispatch_once(&once, ^{
++    monitor = nw_path_monitor_create();
++    nw_path_monitor_set_queue(monitor, dispatch_get_main_queue());
++    nw_path_monitor_set_update_handler(monitor, ^(nw_path_t path) {
++      [ENRMImageDownloader setOffline:nw_path_get_status(path) == nw_path_status_unsatisfied];
++    });
++    nw_path_monitor_start(monitor);
++  });
++}
++
+ - (instancetype)init
+ {
+   self = [super init];
+   if (self) {
++    [self.class startMonitoring];
+     NSURLSessionConfiguration *config = [NSURLSessionConfiguration defaultSessionConfiguration];
+     config.URLCache = [[NSURLCache alloc] initWithMemoryCapacity:kDiskCacheMemoryCapacity
+                                                     diskCapacity:kDiskCacheDiskCapacity
+@@ -37,59 +96,124 @@ - (instancetype)init
      config.requestCachePolicy = NSURLRequestReturnCacheDataElseLoad;
      config.timeoutIntervalForRequest = 15;
      config.timeoutIntervalForResource = 30;
@@ -1581,56 +1875,89 @@ index 720d864..ea3f4c3 100644
 +- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
 +    willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
 +    completionHandler:(void (^)(NSURLRequest *_Nullable))completionHandler
- {
++{
 +  // Authenticated resources are direct requests; never forward caller headers through redirects.
 +  completionHandler(nil);
 +}
 +
-+- (void)downloadSource:(NSDictionary *)source cacheKey:(NSString *)cacheKey completion:(ENRMImageDownloadCompletion)completion
-+{
++- (void)downloadSource:(NSDictionary *)source cacheKey:(NSString *)cacheKey attempt:(NSUInteger)attempt
++                active:(BOOL (^)(void))active completion:(ENRMImageDownloadCompletion)completion
+ {
 +  NSString *url = source[@"uri"];
    if (url.length == 0) {
-     completion(nil);
+-    completion(nil);
++    completion(nil, 0);
      return;
    }
  
 -  RCTUIImage *cached = [[ENRMImageAttachment originalImageCache] objectForKey:url];
 +  NSURL *nsURL = [NSURL URLWithString:url];
-+  if (!nsURL) { completion(nil); return; }
++  if (!nsURL) { completion(nil, 0); return; }
 +  NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:nsURL];
 +  NSDictionary *headers = source[@"headers"] ?: @{};
 +  for (NSString *name in headers) [request setValue:headers[name] forHTTPHeaderField:name];
 +  RCTUIImage *cached = [[ENRMImageAttachment originalImageCache] objectForKey:cacheKey];
    if (cached) {
+-    completion(cached);
 +    reportImageDownload(@"image-cache", request, nil, nil);
-     completion(cached);
++    completion(cached, 0);
      return;
    }
  
++  ENRMImageReader *reader = [ENRMImageReader new];
++  reader.active = active;
++  reader.completion = completion;
    @synchronized(_inFlightRequests) {
 -    NSMutableArray *existing = _inFlightRequests[url];
 +    NSMutableArray *existing = _inFlightRequests[cacheKey];
      if (existing) {
-       [existing addObject:completion];
+-      [existing addObject:completion];
++      [existing addObject:reader];
        return;
      }
 -    _inFlightRequests[url] = [NSMutableArray arrayWithObject:completion];
--  }
--
++    _inFlightRequests[cacheKey] = [NSMutableArray arrayWithObject:reader];
+   }
+ 
 -  NSURL *nsURL = [NSURL URLWithString:url];
 -  if (!nsURL) {
 -    [self dispatchCallbacksForURL:url image:nil];
 -    return;
-+    _inFlightRequests[cacheKey] = [NSMutableArray arrayWithObject:completion];
-   }
+-  }
++  [self fetchRequest:request session:(headers.count ? _authenticatedSession : _session) cacheKey:cacheKey attempt:attempt];
++}
  
 -  [[_session dataTaskWithURL:nsURL
++- (void)fetchRequest:(NSURLRequest *)request session:(NSURLSession *)session cacheKey:(NSString *)cacheKey attempt:(NSUInteger)attempt
++{
++  if (attempt > 0) {
++    // A recycled cell must not keep retries alive for a former image.
++    @synchronized(_inFlightRequests) {
++      BOOL wanted = NO;
++      for (ENRMImageReader *reader in _inFlightRequests[cacheKey]) {
++        if (reader.active()) { wanted = YES; break; }
++      }
++      if (!wanted || [self.class isOffline]) {
++        [self dispatchCallbacksForURL:cacheKey image:nil deferred:attempt];
++        return;
++      }
++    }
++  }
 +  reportImageDownload(@"image-request", request, nil, nil);
-+  NSURLSession *session = headers.count ? _authenticatedSession : _session;
 +  [[session dataTaskWithRequest:request
             completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-+             BOOL success = ![response isKindOfClass:[NSHTTPURLResponse class]] ||
-+               (((NSHTTPURLResponse *)response).statusCode >= 200 && ((NSHTTPURLResponse *)response).statusCode < 300);
++             NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
++             BOOL success = !status || (status >= 200 && status < 300);
++             BOOL transient = error ? [error.domain isEqual:NSURLErrorDomain] &&
++               (error.code == NSURLErrorTimedOut || error.code == NSURLErrorNetworkConnectionLost ||
++                error.code == NSURLErrorNotConnectedToInternet || error.code == NSURLErrorCannotConnectToHost ||
++                error.code == NSURLErrorCannotFindHost || error.code == NSURLErrorDNSLookupFailed)
++               : [@[@408, @429, @500, @502, @503, @504, @520, @522, @524] containsObject:@(status)];
++             if (transient) {
++               reportImageDownload(@"image-response", request, response, error);
++               [self scheduleRetry:request session:session cacheKey:cacheKey attempt:attempt];
++               return;
++             }
  #if !TARGET_OS_OSX
 -             RCTUIImage *image = (data && !error) ? [RCTUIImage imageWithData:data] : nil;
 +             RCTUIImage *image = (data && !error && success) ? [RCTUIImage imageWithData:data] : nil;
@@ -1646,10 +1973,47 @@ index 720d864..ea3f4c3 100644
               }
  
 -             [self dispatchCallbacksForURL:url image:image];
-+             [self dispatchCallbacksForURL:cacheKey image:image];
++             [self dispatchCallbacksForURL:cacheKey image:image deferred:0];
             }] resume];
  }
  
+-- (void)dispatchCallbacksForURL:(NSString *)url image:(RCTUIImage *_Nullable)image
++- (void)scheduleRetry:(NSURLRequest *)request session:(NSURLSession *)session cacheKey:(NSString *)key attempt:(NSUInteger)attempt
++{
++  static const int64_t delays[] = {1, 3, 10};
++  if (attempt >= sizeof(delays) / sizeof(delays[0])) {
++    [self dispatchCallbacksForURL:key image:nil deferred:0];
++    return;
++  }
++  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delays[attempt] * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
++    [self fetchRequest:request session:session cacheKey:key attempt:attempt + 1];
++  });
++}
++
++- (void)dispatchCallbacksForURL:(NSString *)url image:(RCTUIImage *_Nullable)image deferred:(NSUInteger)deferred
+ {
+-  NSArray<ENRMImageDownloadCompletion> *callbacks;
++  NSArray<ENRMImageReader *> *callbacks;
+   @synchronized(_inFlightRequests) {
+     callbacks = [_inFlightRequests[url] copy];
+     [_inFlightRequests removeObjectForKey:url];
+@@ -98,11 +222,11 @@ - (void)dispatchCallbacksForURL:(NSString *)url image:(RCTUIImage *_Nullable)ima
+   if (!callbacks)
+     return;
+ 
+-  dispatch_async(dispatch_get_main_queue(), ^{
+-    for (ENRMImageDownloadCompletion cb in callbacks) {
+-      cb(image);
+-    }
+-  });
++  dispatch_block_t finish = ^{
++    for (ENRMImageReader *reader in callbacks) reader.completion(image, deferred);
++  };
++  if (deferred) finish(); // Deferred retries run on the main queue.
++  else dispatch_async(dispatch_get_main_queue(), finish);
+ }
+ 
+ @end
 diff --git a/node_modules/react-native-enriched-markdown/ios/utils/ENRMImageDownloaderSession.h b/node_modules/react-native-enriched-markdown/ios/utils/ENRMImageDownloaderSession.h
 new file mode 100644
 index 0000000..a1868bd

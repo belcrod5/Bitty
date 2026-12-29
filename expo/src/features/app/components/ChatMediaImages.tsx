@@ -23,12 +23,12 @@ function ChatMediaImage({ image, identity, connection, active }: { image: MediaI
   }, [scope, image.status, active, connection.runnerUrl, connection.runnerToken]);
   const original = identity ? { uri: mediaUrl(connection, `/${encodeURIComponent(image.mediaId)}?variant=original`), headers: mediaHeaders(connection) } : null;
   return <>
-    <Pressable accessibilityRole="button" accessibilityLabel="画像を拡大" disabled={!original || image.status !== "ready"}
-      onPress={() => setExpanded(true)} style={[styles.frame, { backgroundColor: theme.colors.surfaceSubtle,
+    <Pressable accessibilityRole="button" accessibilityLabel={thumbnail?.retry ? "タップして再読み込み" : "画像を拡大"} disabled={!original || image.status !== "ready"}
+      onPress={thumbnail?.retry ?? (() => setExpanded(true))} style={[styles.frame, { backgroundColor: theme.colors.surfaceSubtle,
         aspectRatio: image.width > 0 && image.height > 0 ? Math.max(0.35, Math.min(3, image.width / image.height)) : 1.5 }]}>
-      {thumbnail
-        ? <Image source={{ uri: thumbnail }} style={StyleSheet.absoluteFill} resizeMode="contain" />
-        : <Text style={{ color: theme.colors.textSecondary }}>{image.status === "importing" ? "画像を保存中…" : image.status === "unavailable" ? "画像を取得できません" : "画像"}</Text>}
+      {thumbnail?.uri
+        ? <Image accessibilityLabel="画像プレビュー" source={{ uri: thumbnail.uri }} onError={thumbnail.onError} style={StyleSheet.absoluteFill} resizeMode="contain" />
+        : <Text style={{ color: theme.colors.textSecondary }}>{thumbnail?.retry ? "タップして再読み込み" : image.status === "importing" ? "画像を保存中…" : image.status === "unavailable" ? "画像を取得できません" : "画像"}</Text>}
     </Pressable>
     {expanded && original ? <ImageViewer source={original} onRequestClose={() => setExpanded(false)} /> : null}
   </>;

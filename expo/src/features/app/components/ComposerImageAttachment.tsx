@@ -15,11 +15,14 @@ export function ComposerImageAttachment({ uri, image, identity, connection, labe
   const localScope = JSON.stringify([connection.runnerUrl, connection.runnerToken,
     identity?.storeId, identity?.subjectId, uri, image?.mediaId, image?.revision]);
   const localUri = identity && uri?.startsWith("file://") && failedLocalScope !== localScope ? uri : undefined;
-  const remoteUri = useChatThumbnail(connection, identity, image, !localUri);
-  const previewUri = localUri || remoteUri;
+  const remote = useChatThumbnail(connection, identity, image, !localUri);
+  const previewUri = localUri || remote?.uri;
   return <View style={[styles.frame, { backgroundColor: theme.colors.surfaceSubtle, borderColor: theme.colors.border }]}>
     {previewUri ? <Image accessibilityLabel={label} source={{ uri: previewUri }} style={styles.image}
-      resizeMode="contain" resizeMethod="resize" onError={() => { if (localUri) setFailedLocalScope(localScope); }} />
+      resizeMode="contain" resizeMethod="resize" onError={() => { if (localUri) setFailedLocalScope(localScope); else remote?.onError?.(); }} />
+      : remote?.retry ? <TouchableOpacity accessibilityRole="button" onPress={remote.retry}>
+          <Text style={{ color: theme.colors.primaryAction }}>再読み込み</Text>
+        </TouchableOpacity>
       : <Text style={{ color: theme.colors.textSecondary }}>{label}</Text>}
     <TouchableOpacity accessibilityLabel={`${label} を取り除く`} disabled={disabled} onPress={onRemove}
       hitSlop={6} style={[styles.remove, { backgroundColor: theme.colors.surface, opacity: disabled ? 0.5 : 1 }]}>

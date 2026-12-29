@@ -18,6 +18,7 @@ let mockExpired = false;
 let mockCopyFailure = false;
 let mockOperationWriteFailure = false;
 let mockDraftFiles: ReturnType<typeof createChatMediaDraftFiles>;
+jest.mock("../networkState");
 jest.mock("../utils/chatMediaDraftFiles", () => {
   const actual = jest.requireActual("../utils/chatMediaDraftFiles");
   return Object.defineProperty({ ...actual }, "chatMediaDraftFiles", {
@@ -817,4 +818,54 @@ test.each(["traversal", "foreign scope", "duplicate original", "duplicate upload
   expect(mockFiles.get(saved.file)).toBe(serialized);
   expect(mockUpload).not.toHaveBeenCalled();
   await hook.unmount();
+});
+
+test("a transient media initialization failure recovers without discarding text edited during backoff", async () => {
+  jest.useFakeTimers();
+  mockRequest.mockRejectedValueOnce({ status: 503 });
+  mockRemote.set("retry-init", { draftId: "remote", revision: 1, text: "earlier text", images: [] });
+  const hook = await renderHook(() => {
+    const [text, setText] = useState("");
+    const draft = useChatMediaDraft({ runnerUrl: "https://runner", runnerToken: "token",
+      backendId: "codex", scopeId: "retry-init", text, setText, manager });
+    return { draft, text };
+  });
+  expect(hook.result.current.draft.identity).toBeUndefined();
+  await act(() => hook.result.current.draft.changeText("typed meanwhile"));
+  await act(() => jest.advanceTimersByTimeAsync(1000));
+  expect(hook.result.current.draft.identity).toEqual(identity);
+  expect(hook.result.current.text).toBe("typed meanwhile");
+  expect(mockUpload).not.toHaveBeenCalled();
+  await hook.unmount();
+});
+
+test("an edit made during reconnect cancels a waiting send in another panel sharing the draft", async () => {
+  let complete!: () => void;
+  mockUpload.mockImplementationOnce(() => new Promise((resolve) => {
+    complete = () => resolve({ ...identity, image: descriptor });
+  }));
+  const first = await renderComposer("retry-shared");
+  await attach(first);
+  let sending!: Promise<MediaSend | null | undefined>;
+  await act(async () => { sending = first.result.current.draft.prepare("caption"); });
+  expect(first.result.current.draft.preparing).toBe(true);
+  jest.useFakeTimers();
+  mockRequest.mockRejectedValueOnce({ status: 503 });
+  const second = await renderHook(() => {
+    const [text, setText] = useState("");
+    const draft = useChatMediaDraft({ runnerUrl: "https://runner", runnerToken: "token",
+      backendId: "codex", scopeId: "retry-shared", text, setText, manager });
+    return { draft, text };
+  });
+  await act(() => second.result.current.draft.changeText("new caption"));
+  await act(() => jest.advanceTimersByTimeAsync(1000));
+  expect(second.result.current.draft.identity).toEqual(identity);
+  expect(second.result.current.text).toBe("new caption");
+  expect(first.result.current.text).toBe("new caption");
+  expect(first.result.current.draft.preparing).toBe(false);
+  await expect(sending).resolves.toBeNull();
+  await act(async () => complete());
+  expect(mockRemote.get("retry-shared")).toMatchObject({ text: "new caption", mediaIds: ["image1"] });
+  expect(mockUpload).toHaveBeenCalledTimes(1);
+  await first.unmount(); await second.unmount();
 });

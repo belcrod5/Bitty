@@ -49,18 +49,43 @@ static TestMediaLoading *mediaRequest(NSString *origin, NSString *path, NSIntege
   loading.contentInformationRequest = [TestMediaInfo new];
   return loading;
 }
-static BOOL waitUntil(BOOL (^done)(void)) {
-  NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:6];
+static BOOL waitFor(NSTimeInterval timeout, BOOL (^done)(void)) {
+  NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
   while (!done() && deadline.timeIntervalSinceNow > 0) [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
   return done();
 }
+static BOOL waitUntil(BOOL (^done)(void)) { return waitFor(6, done); }
+
+@interface ENRMImageDownloader (TestNetwork)
++ (void)setOffline:(BOOL)value;
+@end
+
+// Toggle the same connection state used by the production path monitor.
+@interface RetryReader : NSObject
+@property (nonatomic, strong) NSDictionary *source;
+@property (nonatomic) NSUInteger attempt;
+@property (nonatomic) BOOL done;
+@end
+@implementation RetryReader
+- (void)resume:(NSNotification *)note {
+  [[ENRMImageDownloader shared] downloadSource:self.source cacheKey:@"offline" attempt:self.attempt
+      active:^BOOL { return YES; } completion:^(RCTUIImage *image, NSUInteger deferred) {
+        if (!deferred) { self.done = YES; return; }
+        NSCAssert(deferred == self.attempt + 1, @"Retry budget must survive a connection change");
+        self.attempt = deferred;
+        [ENRMImageDownloader setOffline:NO];
+      }];
+  [ENRMImageDownloader setOffline:YES];
+}
+@end
+
 static RCTUIImage *downloadImage(ENRMImageDownloader *downloader, NSString *origin, NSString *path, BOOL authenticated) {
   __block BOOL done = NO;
   __block RCTUIImage *image;
   NSDictionary *source = @{@"uri":[origin stringByAppendingString:path],
     @"headers":authenticated ? @{@"Authorization":@"Bearer temporary-native-test-only"} : @{}};
   // Different trust scenarios must exercise TLS, not an earlier successful cache entry.
-  [downloader downloadSource:source cacheKey:NSUUID.UUID.UUIDString completion:^(RCTUIImage *value) {
+  [downloader downloadSource:source cacheKey:NSUUID.UUID.UUIDString attempt:0 active:^BOOL { return YES; } completion:^(RCTUIImage *value, NSUInteger deferred) {
     image = value;
     done = YES;
   }];
@@ -178,6 +203,33 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
   ENRMImageDownloader *imageDownloader = [ENRMImageDownloader shared];
   check(downloadImage(imageDownloader, origin, @"/image.png", YES) != nil,
       @"Production Markdown image downloader authenticates paired TLS and decodes image");
+  NSDictionary *retrySource = @{@"uri":[origin stringByAppendingString:@"/files/media?retry"],
+      @"headers":@{@"Authorization":@"Bearer temporary-native-test-only"}};
+
+  __block int decoded = 0;
+  __block int deferredCount = 0;
+  for (int i = 0; i < 2; i++) {
+    [imageDownloader downloadSource:retrySource cacheKey:@"shared-retry" attempt:0 active:^BOOL { return i == 1; }
+        completion:^(RCTUIImage *image, NSUInteger deferred) {
+      if (image) decoded++;
+    }];
+  }
+  NSDictionary *detached = @{@"uri":[origin stringByAppendingString:@"/files/media?detached"]};
+  [imageDownloader downloadSource:detached cacheKey:@"detached" attempt:0 active:^BOOL { return NO; }
+      completion:^(RCTUIImage *image, NSUInteger deferred) { if (!image && deferred) deferredCount++; }];
+  check(waitUntil(^BOOL { return decoded == 2 && deferredCount == 1; }),
+      @"Retry after 503 requires at least one attached Markdown reader");
+  [imageDownloader downloadSource:detached cacheKey:@"detached" attempt:0 active:^BOOL { return YES; }
+      completion:^(RCTUIImage *image, NSUInteger deferred) { if (image) decoded++; }];
+  check(waitUntil(^BOOL { return decoded == 3; }), @"A new reader can load a deferred image");
+  RetryReader *reader = [RetryReader new];
+  reader.source = @{@"uri":[origin stringByAppendingString:@"/files/media?offline"]};
+  [[NSNotificationCenter defaultCenter] addObserver:reader selector:@selector(resume:) name:ENRMImageNetworkAvailable object:nil];
+  [reader resume:nil];
+  check(waitFor(20, ^BOOL { return reader.done; }) && reader.attempt == 3,
+      @"Repeated network recovery resumes Markdown downloads without resetting the three-retry limit");
+  [[NSNotificationCenter defaultCenter] removeObserver:reader];
+  [ENRMImageDownloader setOffline:NO];
   check(downloadImage(imageDownloader, origin, @"/public-image.png", NO) != nil,
       @"Production header-free Markdown image session uses paired TLS too");
   check(downloadImage(imageDownloader, origin, @"/files/media?path=sensitive-path&token=sensitive-query", YES) != nil,
