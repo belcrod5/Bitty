@@ -42,7 +42,7 @@ export function applyPanelHydrationStart(params: {
   // 一覧全体がスケルトンへ置換され(ChatScreenのshowMessagesSkeletonForView)、WSフラップの
   // たびに「画面リロード」に見えてしまう。会話が本当に空(初回hydrate相当)のとき、または
   // 別セッションへの切替時は従来どおりisHydratingを立ててスケルトンを出す。
-  const isSilentRehydrate = isSameSession && base.historyVerified !== false && (
+  const isSilentRehydrate = isSameSession && !base.isHydrating && base.historyVerified !== false && (
     base.conversationMessages.length > 0 ||
     runtimeConversationMessageCount > 0
   );
@@ -254,7 +254,7 @@ export function applyPanelHydrationSnapshot(params: {
     return {
       ...params.entries,
       [params.panelId]: {
-        ...current,
+        sessionId: current.sessionId,
         snapshot: { ...current.snapshot, isHydrating: false },
       },
     };

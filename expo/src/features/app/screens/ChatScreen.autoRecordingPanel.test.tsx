@@ -869,11 +869,61 @@ describe("ChatScreen voice input", () => {
       expect(screen.getByTestId("chat-composer-action")).toBeEnabled();
       expect(screen.getAllByLabelText("セッションを未読にする")[0]).toBeEnabled();
       expect(mockAcknowledgeAttention).toHaveBeenCalledWith("codex", "session-1");
-      mockLegendListProps.current?.onStartReached?.();
+      expect(mockLoadOlderSessionHistory).toHaveBeenCalledTimes(1);
+      await screen.rerender(chat());
       expect(mockLoadOlderSessionHistory).toHaveBeenCalledTimes(1);
     } finally {
       AppState.currentState = previous;
     }
+  });
+
+  it("keeps a failed preview read-only and discards its deferred paging request even after a successful retry", async () => {
+    const previous = AppState.currentState;
+    AppState.currentState = "active";
+    mockPanelHydrating = true;
+    mockHistoryVerified = false;
+    const chat = () => <ChatScreen panelId="panel-a" />;
+    try {
+      const screen = await render(chat());
+      await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "pending");
+      mockLegendListProps.current?.onTouchStart();
+      mockLegendListProps.current?.onStartReached();
+      mockPanelHydrating = false;
+      await screen.rerender(chat());
+      expect(mockRunnerWsConnectionStatusProps.current?.dataSync.status).toBe("error");
+      expect(screen.getByTestId("chat-composer-action")).toBeDisabled();
+      expect(mockAcknowledgeAttention).not.toHaveBeenCalled();
+      expect(mockLoadOlderSessionHistory).not.toHaveBeenCalled();
+
+      mockPanelHydrating = true;
+      await screen.rerender(chat());
+      mockPanelHydrating = false;
+      mockHistoryVerified = true;
+      await screen.rerender(chat());
+      expect(screen.getByTestId("chat-composer-action")).toBeEnabled();
+      expect(mockLoadOlderSessionHistory).not.toHaveBeenCalled();
+    } finally {
+      AppState.currentState = previous;
+    }
+  });
+
+  it.each(["scroll", "switch", "hide"])("discards a deferred history request after %s", async (action) => {
+    mockPanelHydrating = true;
+    mockHistoryVerified = false;
+    const chat = (visible = true) => <ChatScreen panelId="panel-a" visible={visible} />;
+    const screen = await render(chat());
+    mockLegendListProps.current?.onTouchStart();
+    mockLegendListProps.current?.onStartReached();
+    expect(mockLoadOlderSessionHistory).not.toHaveBeenCalled();
+    if (action === "scroll") mockLegendListProps.current?.onScroll({ nativeEvent: {
+      contentOffset: { y: 200 }, contentSize: { height: 2000 }, layoutMeasurement: { height: 500 },
+    } });
+    if (action === "switch") mockPanelBackendId = "claude";
+    if (action === "hide") await screen.rerender(chat(false));
+    mockPanelHydrating = false;
+    mockHistoryVerified = true;
+    await screen.rerender(chat());
+    expect(mockLoadOlderSessionHistory).not.toHaveBeenCalled();
   });
 
   it("starts bottom settling when a delayed popup skeleton reveals the list", async () => {

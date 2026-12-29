@@ -144,6 +144,7 @@ function isPanelScopedChatView(mode: ChatScreenMode, panelIdRaw: unknown) {
 }
 
 const CHAT_ESTIMATED_ITEM_SIZE = 120;
+const HISTORY_START_THRESHOLD = 0.1;
 const CHAT_INITIAL_SCROLL_SETTLE_MS = 350;
 const CHAT_BOTTOM_SETTLE_RETRY_DELAYS_MS = [96, 220] as const;
 const CHAT_BOTTOM_RESUME_THRESHOLD_PX = 4;
@@ -450,7 +451,7 @@ export function ChatScreen({
   const { scheduledThreadIds } = useCodexSchedules();
   const hasScheduledExecution = backendIdForView === "codex" && scheduledThreadIds.has(selectedSessionIdForView);
   const sessionNoteForView = runnerSessionValue(sessionNotesById, backendIdForView, selectedSessionIdForView) || "";
-  const noteIdentity = JSON.stringify([runnerClientStateScopeId, backendIdForView, selectedSessionIdForView]);
+  const chatIdentity = JSON.stringify([runnerClientStateScopeId, backendIdForView, selectedSessionIdForView]);
   const selectedSessionMaterializedForView = isPanelSnapshotView
     ? panelSnapshot.sessionMaterialized !== false
     : selectedLlmSessionMaterialized;
@@ -518,7 +519,7 @@ export function ChatScreen({
   useEffect(() => {
     setDirectoryMenuOpen(false);
     setDirectoryMenuMode("actions");
-  }, [noteIdentity]);
+  }, [chatIdentity]);
   const [directoryRenameInput, setDirectoryRenameInput] = useState("");
   const [directorySessionTitleInput, setDirectorySessionTitleInput] = useState("");
   const [popupComposerFullscreenOpen, setPopupComposerFullscreenOpen] = useState(false);
@@ -554,20 +555,34 @@ export function ChatScreen({
   });
   const previousMessageCountRef = useRef(0);
   const previousLastMessageIdRef = useRef("");
+  const pendingOlderHistoryRef = useRef(false);
   const requestOlderSessionHistory = useCallback(() => {
     if (
       !didInitialScrollRef.current
       || initialSettlingRef.current
       || !chatAutoScrollPausedRef.current
+      || !visible
       || !selectedSessionIdForView
       || !selectedDirectoryPathForView
     ) return;
+    pendingOlderHistoryRef.current = previewingHistory;
+    if (historyPending) return;
     void loadOlderSessionHistory({
       backendId: backendIdForView,
       sessionId: selectedSessionIdForView,
       directory: selectedDirectoryPathForView,
     });
-  }, [backendIdForView, loadOlderSessionHistory, selectedDirectoryPathForView, selectedSessionIdForView]);
+  }, [backendIdForView, historyPending, loadOlderSessionHistory, previewingHistory, selectedDirectoryPathForView,
+    selectedSessionIdForView, visible]);
+  // LegendList won't emit a second start event while the user stays at the top.
+  useEffect(() => {
+    pendingOlderHistoryRef.current = false;
+  }, [chatIdentity, panelId, visible]);
+  useEffect(() => {
+    if (previewingHistory || !pendingOlderHistoryRef.current) return;
+    pendingOlderHistoryRef.current = false;
+    if (!historyPending) requestOlderSessionHistory();
+  }, [historyPending, previewingHistory, requestOlderSessionHistory]);
   const retryOlderSessionHistory = useCallback(() => {
     if (!selectedSessionIdForView || !selectedDirectoryPathForView) return;
     void loadOlderSessionHistory({
@@ -600,7 +615,7 @@ export function ChatScreen({
     setText: setPanelTranscript, setDraft: setComposerDraft,
   });
   const setTranscriptForView = mediaDraft.changeText;
-  const replyDraftScope = JSON.stringify([runnerClientStateScopeId, backendIdForView, selectedSessionIdForView]);
+  const replyDraftScope = chatIdentity;
   const replyDraftRef = useRef({ scope: replyDraftScope, text: transcriptForView, changeText: setTranscriptForView });
   replyDraftRef.current = { scope: replyDraftScope, text: transcriptForView, changeText: setTranscriptForView };
   const [composerSubmitRequestId, setComposerSubmitRequestId] = useState(0);
@@ -705,7 +720,9 @@ export function ChatScreen({
         lastUpdatedAtMs,
       };
     }
-    const restoreError = isPanelSnapshotView ? "" : String(llmSessionRestoreError || "").trim();
+    const restoreError = isPanelSnapshotView
+      ? (panelSnapshot.historyVerified === false ? "セッションの同期に失敗しました" : "")
+      : String(llmSessionRestoreError || "").trim();
     if (restoreError) {
       return {
         status: "error",
@@ -771,6 +788,7 @@ export function ChatScreen({
     llmSessionRestoreError,
     llmSessionRestoreLoadingForView,
     previewingHistory,
+    panelSnapshot.historyVerified,
     panelSnapshot.selectedSessionId,
     selectedLlmSessionId,
   ]);
@@ -1076,6 +1094,7 @@ export function ChatScreen({
     const offsetY = Number(event?.nativeEvent?.contentOffset?.y || 0);
     const contentHeight = Number(event?.nativeEvent?.contentSize?.height || 0);
     const viewportHeight = Number(event?.nativeEvent?.layoutMeasurement?.height || 0);
+    if (offsetY > viewportHeight * HISTORY_START_THRESHOLD) pendingOlderHistoryRef.current = false;
     const distanceToBottom = Math.max(0, contentHeight - (offsetY + viewportHeight));
     chatScrollDiagnosticRef.current.contentHeight = contentHeight;
     chatScrollDiagnosticRef.current.viewportHeight = viewportHeight;
@@ -2391,8 +2410,8 @@ export function ChatScreen({
                 : renderConversationMessage({ item, index: messageIndexById.get(item.id) ?? 0 })}
               keyExtractor={(message) => message.id}
               maintainVisibleContentPosition
-              onStartReached={historyPending ? undefined : requestOlderSessionHistory}
-              onStartReachedThreshold={0.1}
+              onStartReached={requestOlderSessionHistory}
+              onStartReachedThreshold={HISTORY_START_THRESHOLD}
               estimatedItemSize={CHAT_ESTIMATED_ITEM_SIZE}
               estimatedListSize={estimatedChatListSize}
               extraData={chatListExtraData}
@@ -2927,7 +2946,7 @@ export function ChatScreen({
                 </View>
               {directoryMenuMode === "edit_note" ? (
                 <SessionNoteEditor
-                  key={noteIdentity}
+                  key={chatIdentity}
                   note={sessionNoteForView}
                   onSave={(note, expectedNote) => saveSessionNote(backendIdForView, selectedSessionIdForView, note, expectedNote, runnerClientStateScopeId)}
                   onClose={() => {

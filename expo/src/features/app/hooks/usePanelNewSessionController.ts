@@ -7,6 +7,13 @@ import { parseLlmDirectory } from "../utils/settingsParsers";
 export type PanelRuntimeEntry = {
   sessionId?: string;
   snapshot: PanelRuntimeSnapshot;
+  historyPreview?: {
+    scopeId: string;
+    backendId: string;
+    sessionId: string;
+    conversationMessages: ConversationMessage[];
+    inheritedConversationMessages: ConversationMessage[];
+  };
 };
 
 type PanelRuntimeSnapshotPatch = Partial<Omit<PanelRuntimeSnapshot, "conversationMessages">> & {
