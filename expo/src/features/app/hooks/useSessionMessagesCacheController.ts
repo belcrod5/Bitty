@@ -688,21 +688,26 @@ export function useSessionMessagesCacheController(options: {
     sessionPreviews: initial.controller.sessionPreviews,
     async fetchRunnerSessionMessagesCached(sessionId, directory, readOptions) {
       let current = initial;
+      let ownerScope = initial.cacheScope;
       // 復帰時はWS再接続と所有者の確認で順にキャッシュが切り替わる。
       // 古い結果は破棄し、まだ開こうとしているパネルだけ現行の接続で読み直す。
       for (let attempt = 0; ; attempt++) {
+        if (current.cacheScope === null && verification.current && readOptions?.isCurrentHydration) {
+          await verification.current;
+          if (!readOptions.isCurrentHydration()) throw makeCodedError("stale_cache_scope", "Panel dismissed");
+          if (active.current?.connection === current.connection) current = active.current;
+        }
+        // A request can learn its owner after startup. Never retry it as another or unverified owner.
+        ownerScope ??= current.cacheScope;
+        if (ownerScope && current.cacheScope !== ownerScope) {
+          throw makeCodedError("stale_cache_scope", "History owner changed");
+        }
         try {
-          if (current.cacheScope === null && verification.current && readOptions?.isCurrentHydration) {
-            await verification.current;
-            if (!readOptions.isCurrentHydration()) throw makeCodedError("stale_cache_scope", "Panel dismissed");
-            if (active.current?.connection === current.connection) current = active.current;
-          }
           return await current.controller.fetchRunnerSessionMessagesCached(sessionId, directory, readOptions);
         } catch (error) {
           const next = active.current;
           if (errorCode(error) !== "stale_cache_scope" || attempt >= 2 || !readOptions?.isCurrentHydration?.()
-            || !next || next === current || next.runner !== initial.runner
-            || (initial.cacheScope && next.cacheScope && initial.cacheScope !== next.cacheScope)) throw error;
+            || !next || next === current || next.runner !== initial.runner) throw error;
           current = next;
         }
       }

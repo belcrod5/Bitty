@@ -850,6 +850,48 @@ describe("session history across Runner reconnection", () => {
     await expect(request).resolves.toMatchObject({ messages: [cachedRow, freshRow] });
   });
 
+  it.each([
+    { verified: true, reconnect: "B" },
+    { verified: false, reconnect: "B" },
+    { verified: true, reconnect: "timeout" },
+    { verified: true, reconnect: "A" },
+  ])("binds retries to the first verified owner (initially verified=$verified, reconnect=$reconnect)", async ({ verified, reconnect }) => {
+    jest.useFakeTimers();
+    const seed = makeController(jest.fn().mockResolvedValue(makeResult({ messages: [row("b", "owner B")] })),
+      { cacheScope: JSON.stringify(["store", "B"]) });
+    await seed.fetchRunnerSessionMessagesCached(SESSION_ID, "/workspace");
+    await seed.flushPendingWrites();
+
+    const pending = deferred<RunnerSessionMessagesResult>();
+    const fetch = jest.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(makeResult());
+    const { result, verify, snapshot, rerender } = await setup(fetch);
+    const verifyA = () => verify.resolve({ storeId: "store", subjectId: "A" });
+    if (verified) await act(async () => verifyA());
+    const onCached = jest.fn();
+    const request = result.current.fetchRunnerSessionMessagesCached(SESSION_ID, "/workspace", {
+      backendId: "codex", isCurrentHydration: () => true, onCached,
+    }).catch((error) => error);
+    if (!verified) await act(async () => verifyA());
+    await jest.advanceTimersByTimeAsync(0);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const next = deferred<{ storeId: string; subjectId: string }>();
+    (requestChatMedia as jest.Mock).mockReturnValue(next.promise);
+    snapshot.generation++;
+    await rerender("token");
+    await act(async () => pending.resolve(makeResult()));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    if (reconnect === "timeout") await jest.advanceTimersByTimeAsync(310);
+    else await act(async () => next.resolve({ storeId: "store", subjectId: reconnect }));
+    expect(onCached).not.toHaveBeenCalled();
+    if (reconnect === "A") {
+      expect(fetch).toHaveBeenCalledTimes(2);
+      await expect(request).resolves.toEqual(makeResult());
+    } else {
+      expect(fetch).toHaveBeenCalledTimes(1);
+      await expect(request).resolves.toMatchObject({ code: "stale_cache_scope" });
+    }
+  });
+
   it("continues directly to the server when owner verification stalls", async () => {
     jest.useFakeTimers();
     try {
