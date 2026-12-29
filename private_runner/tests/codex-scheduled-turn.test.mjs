@@ -1,12 +1,51 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { createAgentService } from "../src/agent/agent-service.mjs";
 import { createScheduledCodexTurnStarter } from "../src/codex-scheduled-turn.mjs";
+import { operationStore, sessionStore, status } from "./agent-service-fixtures.mjs";
 
 function deferred() {
   let resolve;
   return { promise: new Promise((done) => { resolve = done; }), resolve };
 }
+
+test("scheduled panel alerts belong only to the running turn in a new or resumed session", async () => {
+  const ref = { backendId: "codex", nativeSessionId: "scheduled" };
+  const ready = status();
+  ready.capabilities.action.policyProfiles = [{ id: "codex-on-request" }];
+  let request, gate;
+  const agentService = createAgentService({
+    operationStore: operationStore(), sessionStore: sessionStore(),
+    resolveCanonicalCwd: async (cwd) => cwd, workspaceAdmission: { assertAllowed: async () => {} },
+    backends: [{
+      backendId: "codex", getStatus: async () => ready, resolveSessionCwd: async () => "/work",
+      async startTurn(turn) {
+        request = turn;
+        if (!turn.sessionRef) await turn.resolveSession(ref);
+        turn.emit("turn.started", { nativeTurnId: turn.clientOperationId });
+        await gate.promise;
+        return { outcome: "completed" };
+      },
+    }],
+  });
+  const start = createScheduledCodexTurnStarter({ agentService, subjectId: "owner" });
+  let previous;
+  for (const threadId of ["", ref.nativeSessionId]) {
+    gate = deferred();
+    const settled = deferred();
+    await start({ threadId, cwd: "/work", inputText: "check", clientOperationId: threadId || "new", onSettled: settled.resolve });
+    const context = request.trustedInstructions.match(/controlContext: (ctx_[a-f0-9-]+)/)?.[1];
+    assert.ok(context);
+    assert.notEqual(context, previous);
+    assert.deepEqual(agentService.sessionForActiveTurn(context, "owner"), ref);
+    assert.equal(agentService.sessionForActiveTurn(context, "other"), null);
+    gate.resolve();
+    await settled.promise;
+    assert.equal(agentService.sessionForActiveTurn(context, "owner"), null);
+    previous = context;
+  }
+});
 
 test("scheduled turns resume the requested session and subscribe only to dynamic tools", async () => {
   const completion = deferred();
