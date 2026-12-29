@@ -830,7 +830,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
   });
   // /session-messages のメモリ+ファイルキャッシュ。キャッシュがあれば sinceCursor 差分
   // 取得に置き換わる。olderページング(cursor指定)は素通しで従来どおりサーバーへ。
-  const { fetchRunnerSessionMessagesCached } = useSessionMessagesCacheController({
+  const { fetchRunnerSessionMessagesCached, sessionPreviews } = useSessionMessagesCacheController({
     runnerUrl, runnerToken, manager: runnerWebSocketManager,
     fetchSessionMessages: fetchRunnerSessionMessages,
     onSessionDiagLog: handleSessionDiagLog,
@@ -5430,6 +5430,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     sessionId: string;
     directory: string;
     source?: LlmSessionSource;
+    previewOnly?: boolean;
     directoryDisplayName?: string;
     diagnosticCycleId?: string;
     title?: string;
@@ -5513,9 +5514,8 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       let cached: ReturnType<typeof restoreMessages> | undefined;
       const fetched = await fetchRunnerSessionMessagesCached(sessionId, directory, {
         backendId,
-        isCurrentHydration: panelId === DRAWER_SESSION_POPUP_PANEL_ID || runtimeAtHydrationStart?.isResponding
-          ? isCurrentHydration : undefined,
-        onCached: (messages) => {
+        isCurrentHydration,
+        onCached: params.previewOnly ? undefined : (messages) => {
           if (!isCurrentHydration()) return;
           const preview = restoreMessages(messages);
           cached = preview;
@@ -5810,6 +5810,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
   }, [getConversationRuntimeRevision, getPanelRuntimePreview, panelRuntimeEntriesById, resolvePanelSnapshotForDisplay,
     runnerClientStateScopeId, subscribeConversationRuntime]);
   const panelRuntimeControllerContextValue = useMemo<PanelRuntimeControllerContextValue>(() => ({
+    sessionPreviews,
     clearPanelSnapshot,
     copyPanelSnapshot,
     setPanelAutoSpeechOpen,
@@ -5817,6 +5818,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     updatePanelSettings,
     hydratePanelFromSessionHistory,
   }), [
+    sessionPreviews,
     clearPanelSnapshot,
     copyPanelSnapshot,
     hydratePanelFromSessionHistory,

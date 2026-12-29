@@ -58,7 +58,7 @@ jest.mock("expo-crypto", () => ({
   CryptoDigestAlgorithm: { SHA256: "sha256" },
   digestStringAsync: async (_algorithm: string, input: string) => input,
 }));
-import { parseSessionCacheFile } from "../utils/sessionMessagesCache";
+import { parseSessionCacheFile, sessionPreviewKey } from "../utils/sessionMessagesCache";
 
 const CACHE_DIR = "file:///cache/session-messages-cache/";
 const SESSION_ID = "0198a2b4-1111-7ccc-8ddd-eeeeffff0000";
@@ -746,6 +746,55 @@ describe("verified owner cache boundary", () => {
     expect(mockFiles.get(`${CACHE_DIR}owner-b/${SESSION_ID}.jsonl`)).toContain("new owner");
   });
 
+  it("keeps the tail in the owner index and updates title and unread without fetching history", async () => {
+    const fetch = jest.fn().mockResolvedValueOnce(makeResult({
+      messages: [row("a", "title"), row("b", "x".repeat(1024) + "tail"), row("c", "inherited", { inheritedFromParent: true })],
+    })).mockResolvedValueOnce(makeResult());
+    const controller = makeController(fetch, { cacheScope: "owner-a" });
+    const preview = { sessionId: SESSION_ID, backendId: "claude", directory: "/workspace",
+      directoryName: "Workspace", title: "old", unread: true, updatedAt: "2026-08-07" };
+    await controller.sessionPreviews!.read();
+    controller.sessionPreviews!.update([preview], new Set());
+    await controller.fetchRunnerSessionMessagesCached(SESSION_ID, "/workspace", { backendId: "claude" });
+    await controller.flushPendingWrites();
+    await controller.fetchRunnerSessionMessagesCached(SESSION_ID, "/workspace", { backendId: "claude" });
+    await controller.flushPendingWrites();
+    expect(fetch).toHaveBeenLastCalledWith(SESSION_ID, "/workspace", { backendId: "claude", sinceCursor: "cursor-1" });
+    controller.sessionPreviews!.update([{ ...preview, title: "new", unread: false }], new Set());
+    await controller.flushPendingWrites();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(makeController(fetch, { cacheScope: null }).sessionPreviews).toBeUndefined();
+    await expect(makeController(fetch, { cacheScope: "owner-b" }).sessionPreviews!.read()).resolves.toEqual([]);
+    const reader = makeController(fetch, { cacheScope: "owner-a" });
+    await expect(reader.sessionPreviews!.read()).resolves.toEqual([{
+      ...preview, title: "new", unread: false, lastMessageContent: "x".repeat(176) + "tail",
+    }]);
+    const path = CACHE_DIR + "owner-a/index.json";
+    const index = JSON.parse(mockFiles.get(path)!);
+    index.sessions["claude--" + SESSION_ID].preview.sessionId = "other";
+    mockFiles.set(path, JSON.stringify(index));
+    await expect(makeController(fetch, { cacheScope: "owner-a" }).sessionPreviews!.read()).resolves.toEqual([]);
+  });
+
+  it("forgets confirmed missing previews across restarts only for the matching backend and path", async () => {
+    const fetch = jest.fn().mockResolvedValue(makeResult({ messages: [row("a", "message")] }));
+    const controller = makeController(fetch, { cacheScope: "owner" });
+    const preview = { sessionId: SESSION_ID, backendId: "codex", directory: "/workspace",
+      directoryName: "Workspace", title: "old", unread: false, updatedAt: "2026-08-07" };
+    await controller.fetchRunnerSessionMessagesCached(SESSION_ID, "/workspace");
+    const cache = controller.sessionPreviews!;
+    cache.update([preview], new Set());
+    cache.update([], new Set([sessionPreviewKey({ ...preview, backendId: "claude" }),
+      sessionPreviewKey({ ...preview, directory: "/other" })]));
+    await expect(cache.read()).resolves.toHaveLength(1);
+    cache.update([{ ...preview, directory: "/other" }], new Set());
+    expect((await cache.read()).some((row) => row.directory === "/other")).toBe(false);
+    cache.update([], new Set([sessionPreviewKey(preview)]));
+    await controller.flushPendingWrites();
+    await expect(makeController(fetch, { cacheScope: "owner" }).sessionPreviews!.read()).resolves.toEqual([]);
+    expect(mockFiles.has(CACHE_DIR + "owner/" + SESSION_ID + ".jsonl")).toBe(true);
+  });
+
   it("does not persist rows belonging to a different verified media owner", async () => {
     const fetch = jest.fn().mockResolvedValue(makeResult({ messages: [row("image", "", { mediaIdentity: { storeId: "store-b", subjectId: "b" } })] }));
     const controller = makeController(fetch, { cacheScope: "owner-a", mediaIdentity: { storeId: "store-a", subjectId: "a" } });
@@ -777,7 +826,95 @@ describe("session history across Runner reconnection", () => {
     return { ...hook, snapshot, verify, notify: () => notify() };
   }
 
+  it("previews a verified popup cache during startup without a duplicate full history request", async () => {
+    const owner = JSON.stringify(["store", "owner"]);
+    const cachedRow = row("old", "last synchronized");
+    const seed = makeController(jest.fn().mockResolvedValue(makeResult({ messages: [cachedRow] })), { cacheScope: owner });
+    await seed.fetchRunnerSessionMessagesCached(SESSION_ID, "/workspace");
+    await seed.flushPendingWrites();
+    const delta = deferred<RunnerSessionMessagesResult>();
+    const fetch = jest.fn().mockReturnValue(delta.promise);
+    const { result, verify } = await setup(fetch);
+    const onCached = jest.fn();
+    const request = result.current.fetchRunnerSessionMessagesCached(SESSION_ID, "/workspace", {
+      backendId: "codex", isCurrentHydration: () => true, onCached,
+    });
+    expect(onCached).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    await act(async () => verify.resolve({ storeId: "store", subjectId: "owner" }));
+    expect(onCached).toHaveBeenCalledWith([cachedRow]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledWith(SESSION_ID, "/workspace", { backendId: "codex", sinceCursor: "cursor-1" });
+    const freshRow = row("new", "notification");
+    delta.resolve(makeResult({ messages: [freshRow], latestCursor: "cursor-2" }));
+    await expect(request).resolves.toMatchObject({ messages: [cachedRow, freshRow] });
+  });
+
+  it.each([
+    { verified: true, reconnect: "B" },
+    { verified: false, reconnect: "B" },
+    { verified: true, reconnect: "timeout" },
+    { verified: true, reconnect: "A" },
+  ])("binds retries to the first verified owner (initially verified=$verified, reconnect=$reconnect)", async ({ verified, reconnect }) => {
+    jest.useFakeTimers();
+    const seed = makeController(jest.fn().mockResolvedValue(makeResult({ messages: [row("b", "owner B")] })),
+      { cacheScope: JSON.stringify(["store", "B"]) });
+    await seed.fetchRunnerSessionMessagesCached(SESSION_ID, "/workspace");
+    await seed.flushPendingWrites();
+
+    const pending = deferred<RunnerSessionMessagesResult>();
+    const fetch = jest.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(makeResult());
+    const { result, verify, snapshot, rerender } = await setup(fetch);
+    const verifyA = () => verify.resolve({ storeId: "store", subjectId: "A" });
+    if (verified) await act(async () => verifyA());
+    const onCached = jest.fn();
+    const request = result.current.fetchRunnerSessionMessagesCached(SESSION_ID, "/workspace", {
+      backendId: "codex", isCurrentHydration: () => true, onCached,
+    }).catch((error) => error);
+    if (!verified) await act(async () => verifyA());
+    await jest.advanceTimersByTimeAsync(0);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const next = deferred<{ storeId: string; subjectId: string }>();
+    (requestChatMedia as jest.Mock).mockReturnValue(next.promise);
+    snapshot.generation++;
+    await rerender("token");
+    await act(async () => pending.resolve(makeResult()));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    if (reconnect === "timeout") await jest.advanceTimersByTimeAsync(310);
+    else await act(async () => next.resolve({ storeId: "store", subjectId: reconnect }));
+    expect(onCached).not.toHaveBeenCalled();
+    if (reconnect === "A") {
+      expect(fetch).toHaveBeenCalledTimes(2);
+      await expect(request).resolves.toEqual(makeResult());
+    } else {
+      expect(fetch).toHaveBeenCalledTimes(1);
+      await expect(request).resolves.toMatchObject({ code: "stale_cache_scope" });
+    }
+  });
+
+  it("continues directly to the server when owner verification stalls", async () => {
+    jest.useFakeTimers();
+    try {
+      const fetch = jest.fn().mockResolvedValue(makeResult());
+      const { result } = await setup(fetch);
+      const onCached = jest.fn();
+      const request = result.current.fetchRunnerSessionMessagesCached(SESSION_ID, "/workspace", {
+        backendId: "codex", isCurrentHydration: () => true, onCached,
+      });
+      await jest.advanceTimersByTimeAsync(310);
+      await request;
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(onCached).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  afterEach(() => { jest.useRealTimers(); });
+
+  // Verification can also finish after the bounded wait, while a network read is running.
   it.each([true, false])("retries startup history after owner verification only for the current selection (current=%s)", async (current) => {
+    jest.useFakeTimers();
     const pending = deferred<RunnerSessionMessagesResult>();
     const fresh = makeResult({ messages: [row("fresh", "latest")] });
     const fetch = jest.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(fresh);
@@ -786,6 +923,7 @@ describe("session history across Runner reconnection", () => {
     const request = result.current.fetchRunnerSessionMessagesCached(SESSION_ID, "/workspace", {
       backendId: "codex", isCurrentHydration: () => selected === SESSION_ID,
     });
+    await jest.advanceTimersByTimeAsync(310);
     if (!current) selected = "other";
     await act(async () => verify.resolve({ storeId: "store", subjectId: "owner" }));
     pending.resolve(makeResult());
@@ -799,6 +937,7 @@ describe("session history across Runner reconnection", () => {
   });
 
   it("keeps the same popup request through socket generation and cache verification changes", async () => {
+    jest.useFakeTimers();
     const first = deferred<RunnerSessionMessagesResult>();
     const reconnect = deferred<RunnerSessionMessagesResult>();
     const fresh = makeResult({ messages: [row("fresh", "latest")] });
@@ -807,8 +946,10 @@ describe("session history across Runner reconnection", () => {
     const request = result.current.fetchRunnerSessionMessagesCached(SESSION_ID, "/workspace", {
       backendId: "claude", isCurrentHydration: () => true,
     });
+    await jest.advanceTimersByTimeAsync(310);
     snapshot.generation++;
     await rerender("token");
+    await jest.advanceTimersByTimeAsync(310);
     await act(async () => first.resolve(makeResult()));
     expect(fetch).toHaveBeenCalledTimes(2);
     await act(async () => verify.resolve({ storeId: "store", subjectId: "owner" }));
@@ -819,12 +960,16 @@ describe("session history across Runner reconnection", () => {
   });
 
   it.each(["dismissed", "preview", "credentials", "scope"])("does not retry stale history after %s", async (reason) => {
+    jest.useFakeTimers();
     const pending = deferred<RunnerSessionMessagesResult>();
     const fetch = jest.fn().mockReturnValue(pending.promise);
     const { result, rerender, snapshot, notify } = await setup(fetch);
+    let selected = true;
     const request = result.current.fetchRunnerSessionMessagesCached(SESSION_ID, "/workspace", {
-      isCurrentHydration: reason === "preview" ? undefined : () => reason !== "dismissed",
+      isCurrentHydration: reason === "preview" ? undefined : () => selected,
     });
+    await jest.advanceTimersByTimeAsync(310);
+    selected = reason !== "dismissed";
     if (reason === "credentials") await rerender("different");
     else {
       if (reason === "scope") snapshot.connectionScopeGeneration++;
