@@ -25,7 +25,7 @@ function createReaders() {
 
 function messageRecord(index, role = "assistant") {
   return {
-    timestamp: `2026-07-01T00:00:${String(index).padStart(2, "0")}.000Z`,
+    timestamp: new Date(Date.UTC(2026, 6, 1, 0, 0, index)).toISOString(),
     type: "response_item",
     payload: {
       type: "message",
@@ -156,6 +156,37 @@ test("sinceCursor pages a large delta oldest-first with moreAfter", async (t) =>
   });
   assert.deepEqual(third.messages, []);
   assert.equal(third.moreAfter, false);
+});
+
+test("a large explicit delta limit batches 60 new rows plus boundary repairs and preserves ordinary paging", async (t) => {
+  const { filePath } = await makeRollout(t, [
+    sessionMeta,
+    { timestamp: messageRecord(0).timestamp, type: "event_msg", payload: { type: "agent_message", message: "message-0" } },
+  ]);
+  const { readSessionMessagesFromRolloutFile: read } = createReaders();
+  const options = { sessionId: "thread-1", limit: 500 };
+  const initial = await read(filePath, options);
+  const sinceCursor = initial.latestCursor;
+  const records = Array.from({ length: 62 }, (_, i) => messageRecord(i));
+  await appendRecords(filePath, records);
+
+  const first = await read(filePath, { ...options, sinceCursor });
+  assert.equal(first.messages.length, 61);
+  assert.equal(first.messages[0].replacesItemId, initial.messages[0].itemId);
+  assert.equal(first.moreAfter, true);
+  const second = await read(filePath, { ...options, sinceCursor: first.latestCursor });
+  assert.equal(second.moreAfter, false);
+  assert.deepEqual([...first.messages, ...second.messages].map((row) => row.itemId), records.map((row) => row.payload.id));
+  const empty = await read(filePath, { ...options, sinceCursor: second.latestCursor });
+  assert.deepEqual(empty.messages, []);
+
+  const defaultDelta = await read(filePath, { sessionId: options.sessionId, sinceCursor });
+  assert.equal(defaultDelta.messages.length, 21);
+  const latest = await read(filePath, options);
+  const older = await read(filePath, { ...options, cursor: latest.olderCursor });
+  assert.equal(latest.messages.length, 20);
+  assert.equal(older.messages.length, 20);
+  assert.equal(older.messages.at(-1).itemId, "msg-41");
 });
 
 test("sinceCursor with limit=1 still drains the delta without skipping rows", async (t) => {

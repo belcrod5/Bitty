@@ -5517,7 +5517,8 @@ function AppContent({ onReady }: { onReady?: () => void }) {
           cached = preview;
           setPanelRuntimeEntriesById((entries) => {
             const entry = entries[panelId];
-            if (!entry || String(entry.snapshot.selectedSessionId || "") !== sessionId || !entry.snapshot.isHydrating) return entries;
+            if (!entry?.snapshot.isHydrating || entry.snapshot.selectedSessionId !== sessionId
+              || entry.snapshot.backendId !== backendId) return entries;
             return { ...entries, [panelId]: { ...entry, snapshot: { ...entry.snapshot,
               conversationMessages: preview.conversation,
               inheritedConversationMessages: preview.inheritedConversation,
@@ -5532,7 +5533,6 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       if (restoredSessionId && restoredSessionId !== sessionId) {
         throw new Error(`restored session mismatch: requested=${sessionId} received=${restoredSessionId}`);
       }
-      registerSessionHistoryPage(restoredSessionId || sessionId, restored);
       if (!isCurrentHydration()) {
         logSessionDiag("panel_runtime_hydrate_superseded", {
           diagnosticCycleId,
@@ -5544,9 +5544,11 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         return "superseded" as const;
       }
       const hydratedPanelEntry = panelRuntimeEntriesByIdRef.current[panelId];
-      if (parseOptionalSessionId(hydratedPanelEntry?.snapshot.selectedSessionId || hydratedPanelEntry?.sessionId) !== sessionId) {
+      if (hydratedPanelEntry?.snapshot.backendId !== backendId
+        || parseOptionalSessionId(hydratedPanelEntry.snapshot.selectedSessionId || hydratedPanelEntry.sessionId) !== sessionId) {
         return "superseded" as const;
       }
+      registerSessionHistoryPage(restoredSessionId || sessionId, restored);
       setPanelRuntimeEntriesById((entries) => {
         const entry = entries[panelId];
         return entry && entry.snapshot.selectedSessionId === sessionId
@@ -5794,7 +5796,11 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       subscribe: subscribeConversationRuntime,
       getRevision: getConversationRuntimeRevision,
       getBaseSnapshot: (panelId) => panelRuntimeEntriesById[normalizeRuntimePanelId(panelId)]?.snapshot,
-      getSnapshot: resolvePanelSnapshotForDisplay,
+      getSnapshot: (panelId) => {
+        // プレビューだけはRunner・Backend別のキャッシュを使う。返信処理は引き続き最新の共有状態を参照する。
+        const base = panelRuntimeEntriesById[normalizeRuntimePanelId(panelId)]?.snapshot;
+        return base?.isHydrating && base.historyVerified === false ? base : resolvePanelSnapshotForDisplay(panelId);
+      },
       getPreview: getPanelRuntimePreview,
       getKnownPanelIds: () => Object.keys(panelRuntimeEntriesById),
     };

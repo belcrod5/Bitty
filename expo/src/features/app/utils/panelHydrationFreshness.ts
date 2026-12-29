@@ -29,7 +29,8 @@ export function applyPanelHydrationStart(params: {
 }) {
   const current = params.entries[params.panelId];
   const currentSessionId = String(current?.snapshot.selectedSessionId || current?.sessionId || "").trim();
-  const isSameSession = currentSessionId === params.sessionId;
+  const isSameSession = currentSessionId === params.sessionId
+    && (!params.backendId || params.backendId === current?.snapshot.backendId);
   const base = isSameSession && current ? current.snapshot : params.emptySnapshot;
   const runtimeConversationMessageCount = Math.max(
     0,
@@ -41,7 +42,7 @@ export function applyPanelHydrationStart(params: {
   // 一覧全体がスケルトンへ置換され(ChatScreenのshowMessagesSkeletonForView)、WSフラップの
   // たびに「画面リロード」に見えてしまう。会話が本当に空(初回hydrate相当)のとき、または
   // 別セッションへの切替時は従来どおりisHydratingを立ててスケルトンを出す。
-  const isSilentRehydrate = isSameSession && (
+  const isSilentRehydrate = isSameSession && base.historyVerified !== false && (
     base.conversationMessages.length > 0 ||
     runtimeConversationMessageCount > 0
   );

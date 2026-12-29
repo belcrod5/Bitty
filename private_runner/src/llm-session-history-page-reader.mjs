@@ -433,9 +433,9 @@ export function createLlmSessionHistoryPageReader(deps) {
   // so saved history is read here from the end without transporting tool output.
   return async function readSessionHistoryPage(filePath, opts = {}, sourceStat) {
     const startedAt = Date.now();
-    const limit = normalizeSessionMessagesLimit(opts?.limit);
     const sessionId = String(opts?.sessionId || "").trim();
     const sinceCursorRaw = String(opts?.sinceCursor || "").trim();
+    const limit = normalizeSessionMessagesLimit(opts?.limit, sinceCursorRaw);
     let handle;
     try {
       handle = await openLlmSessionRollout(filePath);

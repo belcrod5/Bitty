@@ -394,6 +394,7 @@ export function ChatScreen({
   );
   const canStopLlmTurnForView = (isPanelRuntimeView ? panelReplyLoading : canStopLlmTurn) && !codexCompactRunningForView;
   const llmSessionRestoreLoadingForView = isPanelRuntimeView ? panelHydrating : llmSessionRestoreLoading;
+  const historyPending = llmSessionRestoreLoadingForView || panelSnapshot.historyVerified === false;
   const selectedThreadStatusTypeForView = isPanelRuntimeView
     ? deriveSessionExecutionStatusType({
       threadStatusType: panelSnapshot.selectedThreadStatusType,
@@ -510,6 +511,8 @@ export function ChatScreen({
   const allConversationMessagesForView = isPanelSnapshotView
     ? [...miniInheritedSourceMessages, ...miniSourceMessages]
     : conversationMessages;
+  const previewingHistory = isPanelRuntimeView && panelHydrating && panelSnapshot.historyVerified === false
+    && allConversationMessagesForView.length > 0;
   const [directoryMenuOpen, setDirectoryMenuOpen] = useState(false);
   const [directoryMenuMode, setDirectoryMenuMode] = useState<DirectoryMenuMode>("actions");
   useEffect(() => {
@@ -614,14 +617,14 @@ export function ChatScreen({
   const hasRunnerWsEndpoint = !!suggestRunnerWsUrlFromRunnerUrl(runnerUrl);
   const replyRequest = replyLoadingForView && !codexCompactRunningForView && !userInput.requests.length
     ? userInput.replyRequest : undefined;
-  const draftReady = !llmSessionRestoreLoadingForView && hasRunnerWsEndpoint && panelSnapshot.historyVerified !== false
+  const draftReady = !historyPending && hasRunnerWsEndpoint
     && !imageInput.busy && !mediaDraft.preparing && !mediaDraft.conflict && !mediaDraft.pending;
   const canSendForView = draftReady && hasComposerTextForView && (!replyLoadingForView || codexCompactRunningForView)
     && (!mediaDraft.unknown || mediaDraft.retryReady);
   const [sendingReply, setSendingReply] = useState<typeof replyRequest>();
   const submittingReply = sendingReply && sendingReply.requestId === replyRequest?.requestId;
   const canReply = draftReady && userInput.connected && !mediaDraft.unknown && !mediaDraft.images.length && !submittingReply;
-  const selectableQuestion = submittingReply || (replyLoadingForView && !replyRequest)
+  const selectableQuestion = historyPending || submittingReply || (replyLoadingForView && !replyRequest)
     ? undefined : selectableQuestionId(allConversationMessagesForView, replyRequest);
   const replyDisabled = !canReply || !hasComposerTextForView;
   const selectedSessionExecutionFactForView = useMemo(() => {
@@ -668,11 +671,10 @@ export function ChatScreen({
   const browserTyping = useBrowserControlTyping(browserInputs);
   const timelineItems = useMemo(() => browserControlTimeline(conversationMessagesForView, browserInputs), [conversationMessagesForView, browserInputs]);
   const messageIndexById = useMemo(() => new Map(conversationMessagesForView.map((message, index) => [message.id, index])), [conversationMessagesForView]);
-  const showMessagesSkeletonForView = isMiniBoardPopupMode && (showPopupMessagesSkeleton || panelHydrating)
-    && !(panelSnapshot.historyVerified === false && conversationMessagesForView.length > 0);
+  const showMessagesSkeletonForView = isMiniBoardPopupMode && (showPopupMessagesSkeleton || panelHydrating) && !previewingHistory;
   useEffect(() => {
     if (!visible || !selectedSessionIdForView || !selectedSessionMaterializedForView
-      || showMessagesSkeletonForView || panelSnapshot.historyVerified === false) return;
+      || showMessagesSkeletonForView || historyPending) return;
     if (AppState.currentState === "active") {
       acknowledgeAttention(backendIdForView, selectedSessionIdForView);
       return;
@@ -681,7 +683,7 @@ export function ChatScreen({
       if (state === "active") acknowledgeAttention(backendIdForView, selectedSessionIdForView);
     });
     return () => subscription.remove();
-  }, [acknowledgeAttention, backendIdForView, panelSnapshot.historyVerified, selectedSessionIdForView,
+  }, [acknowledgeAttention, backendIdForView, historyPending, selectedSessionIdForView,
     selectedSessionMaterializedForView, showMessagesSkeletonForView, visible]);
   const connectionDataSync = useMemo<RunnerWsDataSyncStatus>(() => {
     const selectedSessionIdForSync = isPanelSnapshotView
@@ -694,7 +696,7 @@ export function ChatScreen({
     if (llmSessionRestoreLoadingForView) {
       return {
         status: "loading",
-        label: "取得中",
+        label: previewingHistory ? "同期中" : "取得中",
         detail: selectedSessionIdForSync ? "選択セッション取得中" : "セッション取得中",
         totalCount,
         loadingCount: 1,
@@ -768,6 +770,7 @@ export function ChatScreen({
     isPanelSnapshotView,
     llmSessionRestoreError,
     llmSessionRestoreLoadingForView,
+    previewingHistory,
     panelSnapshot.selectedSessionId,
     selectedLlmSessionId,
   ]);
@@ -1237,6 +1240,7 @@ export function ChatScreen({
     codexCompactRunningForView,
     hasRunnerWsEndpoint,
     llmSessionRestoreLoadingForView,
+    panelSnapshot.historyVerified,
     logSessionDiag,
     panelId,
     replyLoadingForView,
@@ -1399,6 +1403,7 @@ export function ChatScreen({
   }, []);
   const selectPopupSlashCommand = useCallback((command: string) => {
     setPopupSlashCommandSelectOpen(false);
+    if (historyPending) return;
     if (isMiniBoardPopupMode && panelId) {
       logSessionDiag("popup_slash_command_selected", {
         miniBoardCycleId,
@@ -1420,6 +1425,7 @@ export function ChatScreen({
     panelSnapshot.selectedDirectoryPath,
     panelSnapshot.selectedSessionId,
     sendReplyRequestForPanelWithTranscript,
+    historyPending,
   ]);
   const selectThinkOptionForView = useCallback((nextReasoningEffort: ReasoningEffort) => {
     if (isPanelRuntimeView) {
@@ -1859,8 +1865,8 @@ export function ChatScreen({
     sessionId: selectedSessionIdForView, messages: conversationMessagesForView, identity: mediaDraft.identity,
     pendingItemId: mediaDraft.pendingItemId });
   const chatListExtraData = useMemo(() => ({
-    chatListRevision, mediaRevision: mediaSnapshot.revisionKey, selectableQuestion, resolveChatImageSource,
-  }), [chatListRevision, mediaSnapshot.revisionKey, selectableQuestion, resolveChatImageSource]);
+    chatListRevision, mediaRevision: mediaSnapshot.revisionKey, selectableQuestion, resolveChatImageSource, historyPending,
+  }), [chatListRevision, mediaSnapshot.revisionKey, selectableQuestion, resolveChatImageSource, historyPending]);
   const composerAttachments = mediaDraft.images.length || mediaDraft.error ? (
     <View style={{ paddingHorizontal: 8, paddingVertical: 6, gap: 4 }}>
       <ScrollView horizontal keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 8 }}>
@@ -1933,7 +1939,7 @@ export function ChatScreen({
     const codexQueue = isUser ? message.codexQueue : null;
     const queuedTurnId = String(codexQueue?.queuedTurnId || "").trim();
     const queueStatus = String(codexQueue?.status || "").trim();
-    const queueCanCancel = !!queuedTurnId && (queueStatus === "queued" || queueStatus === "waiting_compact");
+    const queueCanCancel = !historyPending && !!queuedTurnId && (queueStatus === "queued" || queueStatus === "waiting_compact");
     const isChatFindFocused = chatFindOpen && activeChatFindMatch?.messageIndex === index;
     return (
       <View
@@ -2084,6 +2090,7 @@ export function ChatScreen({
             ) : null}
             <TouchableOpacity
               style={styles.chatMessageMetaIconButton}
+              disabled={historyPending}
               onPress={markSessionUnreadForView}
               accessibilityRole="button"
               accessibilityLabel="セッションを未読にする"
@@ -2384,7 +2391,7 @@ export function ChatScreen({
                 : renderConversationMessage({ item, index: messageIndexById.get(item.id) ?? 0 })}
               keyExtractor={(message) => message.id}
               maintainVisibleContentPosition
-              onStartReached={requestOlderSessionHistory}
+              onStartReached={historyPending ? undefined : requestOlderSessionHistory}
               onStartReachedThreshold={0.1}
               estimatedItemSize={CHAT_ESTIMATED_ITEM_SIZE}
               estimatedListSize={estimatedChatListSize}
@@ -2420,7 +2427,7 @@ export function ChatScreen({
               ListEmptyComponent={timelineItems.length === 0 && !replyLoadingForView ? (
                 <Text style={styles.chatEmpty}>まだ会話がありません。下の入力欄から送信してください。</Text>
               ) : null}
-              ListHeaderComponent={sessionHistoryPagingState ? (
+              ListHeaderComponent={!historyPending && sessionHistoryPagingState ? (
                 <View style={{ height: 44, justifyContent: "center" }}>
                   {sessionHistoryPagingState.loading ? (
                     <ActivityIndicator size="small" color={theme.colors.primaryAction} />
@@ -2445,7 +2452,7 @@ export function ChatScreen({
                   {userInput.requests.map((request) => <View key={`${request.runId}:${request.requestId}`} style={styles.chatMessageGroup}>
                     <View style={[styles.chatBubble, styles.chatBubbleAssistant]}>
                       <Text style={[styles.chatBubbleLabel, styles.chatBubbleLabelAssistant]}>ASSISTANT</Text>
-                      <UserInputForm questions={request.questions} disabled={!userInput.connected}
+                      <UserInputForm questions={request.questions} disabled={historyPending || !userInput.connected}
                         onDecide={(response) => userInput.respond(request, response)} />
                     </View>
                   </View>)}
@@ -2503,7 +2510,7 @@ export function ChatScreen({
             </TouchableOpacity>
           ) : null}
         </View>
-        {llmSessionRestoreLoadingForView ? (
+        {llmSessionRestoreLoadingForView && !previewingHistory ? (
           <View pointerEvents="auto" style={[styles.chatInset, styles.chatSessionRestoreOverlay]}>
             <View style={styles.chatSessionRestoreCard}>
               <ActivityIndicator size="large" color={theme.colors.primaryAction} />
