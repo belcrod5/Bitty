@@ -87,6 +87,8 @@ const mockUpdatePanelSettings = jest.fn();
 let mockPanelBackendId = "codex";
 let mockPanelSessionId = "session-1";
 let mockPanelResponding = false;
+let mockPanelHydrating = false;
+let mockHistoryVerified: boolean | undefined;
 let mockPanelSessionMaterialized: boolean | undefined = true;
 let mockSelectedLlmSessionMaterialized = true;
 let mockScheduledThreadIds = new Set<string>();
@@ -356,6 +358,8 @@ jest.mock("../contexts/PanelRuntimeStoreContext", () => ({
       serviceTier: mockPanelServiceTier,
       contextUsedPct: 0,
       isResponding: mockPanelResponding,
+      isHydrating: mockPanelHydrating,
+      historyVerified: mockHistoryVerified,
       inheritedConversationMessages: [],
       conversationMessages: mockPanelConversationMessages,
     }),
@@ -578,6 +582,8 @@ describe("ChatScreen voice input", () => {
     mockPanelBackendId = "codex";
     mockPanelSessionId = "session-1";
     mockPanelResponding = false;
+    mockPanelHydrating = false;
+    mockHistoryVerified = undefined;
     mockPanelSessionMaterialized = true;
     mockSelectedLlmSessionMaterialized = true;
     configureCloudflareAccessFetch({ runnerUrl: "", cloudflareRunnerUrl: "", credentials: { clientId: "", clientSecret: "" } });
@@ -820,6 +826,104 @@ describe("ChatScreen voice input", () => {
     mockRunningSessionCount = null;
     await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
     expect(screen.getByTestId("running-session-count").props.children).toBe("--");
+  });
+
+  it("previews scoped popup history without sending, paging or acknowledging before sync", async () => {
+    const previous = AppState.currentState;
+    AppState.currentState = "active";
+    mockPanelHydrating = true;
+    mockPanelConversationMessages = [];
+    const chat = () => <ChatScreen panelId="panel-a" />;
+    try {
+      const screen = await render(chat());
+      expect(screen.getByLabelText("セッションを再読み込み")).toBeTruthy();
+      expect(screen.queryByTestId("legend-list")).toBeNull();
+
+      mockRenderMessageRows = true;
+      mockPanelConversationMessages = [{ id: "unscoped", role: "assistant", content: "shared runtime" }];
+      await screen.rerender(chat());
+      expect(screen.queryByTestId("legend-list")).toBeNull();
+
+      mockHistoryVerified = false;
+      mockPanelConversationMessages = [{ id: "preview", role: "assistant", content: "saved" }];
+      await screen.rerender(chat());
+      const list = screen.getByTestId("legend-list");
+      expect(mockLegendListProps.current?.data).toEqual(mockPanelConversationMessages);
+      expect(screen.queryByText("セッションを復元中...")).toBeNull();
+      expect(mockRunnerWsConnectionStatusProps.current?.dataSync.label).toBe("同期中");
+      expect(screen.getByLabelText("セッションを未読にする")).toBeDisabled();
+      await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "pending");
+      expect(screen.getByTestId("chat-composer-action")).toBeDisabled();
+      mockLegendListProps.current?.onTouchStart();
+      mockLegendListProps.current?.onStartReached?.();
+      expect(mockLoadOlderSessionHistory).not.toHaveBeenCalled();
+      expect(mockAcknowledgeAttention).not.toHaveBeenCalled();
+
+      mockPanelHydrating = false;
+      mockHistoryVerified = true;
+      mockPanelConversationMessages = [...mockPanelConversationMessages, { id: "delta", role: "assistant", content: "latest" }];
+      await screen.rerender(chat());
+      expect(screen.getByTestId("legend-list")).toBe(list);
+      expect(mockLegendListProps.current?.data).toEqual(mockPanelConversationMessages);
+      expect(mockRunnerWsConnectionStatusProps.current?.dataSync.status).toBe("ok");
+      expect(screen.getByTestId("chat-composer-action")).toBeEnabled();
+      expect(screen.getAllByLabelText("セッションを未読にする")[0]).toBeEnabled();
+      expect(mockAcknowledgeAttention).toHaveBeenCalledWith("codex", "session-1");
+      expect(mockLoadOlderSessionHistory).toHaveBeenCalledTimes(1);
+      await screen.rerender(chat());
+      expect(mockLoadOlderSessionHistory).toHaveBeenCalledTimes(1);
+    } finally {
+      AppState.currentState = previous;
+    }
+  });
+
+  it("keeps a failed preview read-only and discards its deferred paging request even after a successful retry", async () => {
+    const previous = AppState.currentState;
+    AppState.currentState = "active";
+    mockPanelHydrating = true;
+    mockHistoryVerified = false;
+    const chat = () => <ChatScreen panelId="panel-a" />;
+    try {
+      const screen = await render(chat());
+      await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "pending");
+      mockLegendListProps.current?.onTouchStart();
+      mockLegendListProps.current?.onStartReached();
+      mockPanelHydrating = false;
+      await screen.rerender(chat());
+      expect(mockRunnerWsConnectionStatusProps.current?.dataSync.status).toBe("error");
+      expect(screen.getByTestId("chat-composer-action")).toBeDisabled();
+      expect(mockAcknowledgeAttention).not.toHaveBeenCalled();
+      expect(mockLoadOlderSessionHistory).not.toHaveBeenCalled();
+
+      mockPanelHydrating = true;
+      await screen.rerender(chat());
+      mockPanelHydrating = false;
+      mockHistoryVerified = true;
+      await screen.rerender(chat());
+      expect(screen.getByTestId("chat-composer-action")).toBeEnabled();
+      expect(mockLoadOlderSessionHistory).not.toHaveBeenCalled();
+    } finally {
+      AppState.currentState = previous;
+    }
+  });
+
+  it.each(["scroll", "switch", "hide"])("discards a deferred history request after %s", async (action) => {
+    mockPanelHydrating = true;
+    mockHistoryVerified = false;
+    const chat = (visible = true) => <ChatScreen panelId="panel-a" visible={visible} />;
+    const screen = await render(chat());
+    mockLegendListProps.current?.onTouchStart();
+    mockLegendListProps.current?.onStartReached();
+    expect(mockLoadOlderSessionHistory).not.toHaveBeenCalled();
+    if (action === "scroll") mockLegendListProps.current?.onScroll({ nativeEvent: {
+      contentOffset: { y: 200 }, contentSize: { height: 2000 }, layoutMeasurement: { height: 500 },
+    } });
+    if (action === "switch") mockPanelBackendId = "claude";
+    if (action === "hide") await screen.rerender(chat(false));
+    mockPanelHydrating = false;
+    mockHistoryVerified = true;
+    await screen.rerender(chat());
+    expect(mockLoadOlderSessionHistory).not.toHaveBeenCalled();
   });
 
   it("starts bottom settling when a delayed popup skeleton reveals the list", async () => {

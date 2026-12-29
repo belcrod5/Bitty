@@ -2072,12 +2072,16 @@ function AppContent({ onReady }: { onReady?: () => void }) {
   );
   const sessionNotificationLifecycle = useSessionNotificationLifecycleController({
     refreshStaleDirectorySessions,
-    getPopupSessionTarget: () => ({
-      backendId: String(panelRuntimeEntriesByIdRef.current[drawerSessionPopupPanelId]?.snapshot?.backendId || "codex").trim() || "codex",
-      sessionId: parseOptionalSessionId(panelRuntimeEntriesByIdRef.current[drawerSessionPopupPanelId]?.snapshot?.selectedSessionId),
-      directory: String(panelRuntimeEntriesByIdRef.current[drawerSessionPopupPanelId]?.snapshot?.selectedDirectoryPath || "").trim(),
-      isHydrating: panelRuntimeEntriesByIdRef.current[drawerSessionPopupPanelId]?.snapshot?.isHydrating === true,
-    }),
+    getPopupSessionTarget: () => {
+      const snapshot = panelRuntimeEntriesByIdRef.current[drawerSessionPopupPanelId]?.snapshot;
+      return {
+        backendId: String(snapshot?.backendId || "codex").trim() || "codex",
+        sessionId: parseOptionalSessionId(snapshot?.selectedSessionId),
+        directory: String(snapshot?.selectedDirectoryPath || "").trim(),
+        isHydrating: snapshot?.isHydrating === true,
+        historyVerified: snapshot?.historyVerified,
+      };
+    },
     getRunnerHttpAuth,
     normalizedLlmDirectoryForRequest,
     registeredDirectoryPaths,
@@ -5517,11 +5521,12 @@ function AppContent({ onReady }: { onReady?: () => void }) {
           cached = preview;
           setPanelRuntimeEntriesById((entries) => {
             const entry = entries[panelId];
-            if (!entry || String(entry.snapshot.selectedSessionId || "") !== sessionId || !entry.snapshot.isHydrating) return entries;
-            return { ...entries, [panelId]: { ...entry, snapshot: { ...entry.snapshot,
+            if (!entry?.snapshot.isHydrating || entry.snapshot.selectedSessionId !== sessionId
+              || entry.snapshot.backendId !== backendId) return entries;
+            return { ...entries, [panelId]: { ...entry, historyPreview: {
+              scopeId: runnerClientStateScopeId, backendId, sessionId,
               conversationMessages: preview.conversation,
               inheritedConversationMessages: preview.inheritedConversation,
-              historyVerified: false,
             } } };
           });
         },
@@ -5532,7 +5537,6 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       if (restoredSessionId && restoredSessionId !== sessionId) {
         throw new Error(`restored session mismatch: requested=${sessionId} received=${restoredSessionId}`);
       }
-      registerSessionHistoryPage(restoredSessionId || sessionId, restored);
       if (!isCurrentHydration()) {
         logSessionDiag("panel_runtime_hydrate_superseded", {
           diagnosticCycleId,
@@ -5544,14 +5548,11 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         return "superseded" as const;
       }
       const hydratedPanelEntry = panelRuntimeEntriesByIdRef.current[panelId];
-      if (parseOptionalSessionId(hydratedPanelEntry?.snapshot.selectedSessionId || hydratedPanelEntry?.sessionId) !== sessionId) {
+      if (hydratedPanelEntry?.snapshot.backendId !== backendId
+        || parseOptionalSessionId(hydratedPanelEntry.snapshot.selectedSessionId || hydratedPanelEntry.sessionId) !== sessionId) {
         return "superseded" as const;
       }
-      setPanelRuntimeEntriesById((entries) => {
-        const entry = entries[panelId];
-        return entry && entry.snapshot.selectedSessionId === sessionId
-          ? { ...entries, [panelId]: { ...entry, snapshot: { ...entry.snapshot, historyVerified: true } } } : entries;
-      });
+      registerSessionHistoryPage(restoredSessionId || sessionId, restored);
       const restoredContextUsedPct = clampContextUsedPct(restored.contextUsedPct);
       const contextUsedPct = restoredContextUsedPct ?? contextUsedPctHint;
       const panelModelRef = normalizeModelRef(restored.modelRef || modelRefHint);
@@ -5735,19 +5736,13 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       }, { throttleMs: 0 });
       setPanelRuntimeEntriesById((prev) => {
         const current = prev[panelId];
-        const currentSessionId = parseOptionalSessionId(current?.snapshot.selectedSessionId || current?.sessionId);
-        if (currentSessionId && currentSessionId !== sessionId) return prev;
-        const baseSnapshot = current?.snapshot || createEmptyPanelRuntimeSnapshot(panelId);
-        const preserveCurrentState = currentSessionId === sessionId;
+        if (!current?.snapshot.isHydrating || current.snapshot.selectedSessionId !== sessionId
+          || current.snapshot.backendId !== backendId) return prev;
         return {
           ...prev,
           [panelId]: {
-            sessionId: current?.sessionId || sessionId,
-            snapshot: createPanelRuntimeSnapshot(panelId, baseSnapshot, {
-              isHydrating: false,
-              isResponding: preserveCurrentState ? baseSnapshot.isResponding : false,
-              selectedThreadStatusType: preserveCurrentState ? baseSnapshot.selectedThreadStatusType : "error",
-            }),
+            ...current,
+            snapshot: { ...current.snapshot, isHydrating: false, historyVerified: false },
           },
         };
       });
@@ -5768,6 +5763,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     registerSessionHistoryPage,
     rememberKnownCodexThreadId,
     registeredDirectories,
+    runnerClientStateScopeId,
     sessionMarkerColorsById,
     sessionTitleOverridesById,
     upsertConversationRuntimeSnapshot,
@@ -5794,11 +5790,25 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       subscribe: subscribeConversationRuntime,
       getRevision: getConversationRuntimeRevision,
       getBaseSnapshot: (panelId) => panelRuntimeEntriesById[normalizeRuntimePanelId(panelId)]?.snapshot,
-      getSnapshot: resolvePanelSnapshotForDisplay,
+      getSnapshot: (panelId) => {
+        // 未検証の履歴は表示だけに使い、返信処理や過去ページの結合に渡さない。
+        const entry = panelRuntimeEntriesById[normalizeRuntimePanelId(panelId)];
+        const preview = entry?.historyPreview;
+        if (preview && preview.scopeId === runnerClientStateScopeId
+          && preview.backendId === entry.snapshot.backendId && preview.sessionId === entry.snapshot.selectedSessionId) {
+          return { ...entry.snapshot, historyVerified: false, conversationMessages: preview.conversationMessages,
+            inheritedConversationMessages: preview.inheritedConversationMessages };
+        }
+        if (entry?.snapshot.historyVerified === false) {
+          return { ...entry.snapshot, conversationMessages: [], inheritedConversationMessages: [] };
+        }
+        return resolvePanelSnapshotForDisplay(panelId);
+      },
       getPreview: getPanelRuntimePreview,
       getKnownPanelIds: () => Object.keys(panelRuntimeEntriesById),
     };
-  }, [getConversationRuntimeRevision, getPanelRuntimePreview, panelRuntimeEntriesById, resolvePanelSnapshotForDisplay, subscribeConversationRuntime]);
+  }, [getConversationRuntimeRevision, getPanelRuntimePreview, panelRuntimeEntriesById, resolvePanelSnapshotForDisplay,
+    runnerClientStateScopeId, subscribeConversationRuntime]);
   const panelRuntimeControllerContextValue = useMemo<PanelRuntimeControllerContextValue>(() => ({
     clearPanelSnapshot,
     copyPanelSnapshot,

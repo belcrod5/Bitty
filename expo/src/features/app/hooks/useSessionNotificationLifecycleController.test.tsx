@@ -54,12 +54,14 @@ function renderController({
   popupBackendId = "codex",
   popupDirectory = "/repo",
   popupIsHydrating = false,
+  popupHistoryVerified = true,
 } = {}) {
   const getPopupSessionTarget = () => ({
     backendId: popupBackendId,
     sessionId: popup,
     directory: popupDirectory,
     isHydrating: popupIsHydrating,
+    historyVerified: popupHistoryVerified,
   });
   const getRunnerHttpAuth = async () => ({ baseUrl: "https://runner", token: "token" });
   const normalizedLlmDirectoryForRequest = () => "/fallback";
@@ -318,11 +320,14 @@ describe("useSessionNotificationLifecycleController", () => {
     expect(mockSyncUnread).toHaveBeenCalled();
   });
 
-  it("does not auto-read a popup until its history hydration has applied", async () => {
+  it.each([
+    { popupIsHydrating: true },
+    { popupIsHydrating: false, popupHistoryVerified: false },
+  ])("keeps a completion unread while popup history is pending or failed %j", async (state) => {
     const { result } = await renderController({
       popup: "popup-session",
       popupDirectory: "/repo",
-      popupIsHydrating: true,
+      ...state,
     });
     const markRead = jest.fn();
     result.current.markSessionReadAsyncRef.current = markRead;

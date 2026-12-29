@@ -646,9 +646,14 @@ export function createChatMediaStore({
       }
     }));
   }
-  function snapshot({ owner, backendId, sessionId, itemIds }) {
+  function snapshot(request) {
+    if (!Array.isArray(request.itemIds) || request.itemIds.length > 128) throw mediaError(400, "invalid_media_page");
+    return snapshotHistory(request);
+  }
+  // A server-selected history page can include boundary repairs in addition to
+  // new rows. Read all of its IDs in one transaction at a single revision.
+  function snapshotHistory({ owner, backendId, sessionId, itemIds }) {
     owner = text(owner, "owner"); backendId = text(backendId, "backendId", 64); sessionId = text(sessionId, "sessionId", 1024);
-    if (!Array.isArray(itemIds) || itemIds.length > 128) throw mediaError(400, "invalid_media_page");
     itemIds = itemIds.map((id) => text(id, "itemId", 2048));
     return serialized(() => transaction(() => {
       const revision = (get("SELECT revision FROM session_media WHERE owner=? AND backend=? AND session=?", owner, backendId, sessionId)?.revision || 0)
@@ -921,7 +926,7 @@ export function createChatMediaStore({
     if (db) { db.close(); db = null; }
   }
   return { identity, getDescriptor, getUpload, getDraft, putDraft, pinInput, beginInput, bindInput, finishInput, getOperation,
-    snapshot, getInputHistory, findInputHistoryByPaths, beginImport, markUnavailable, openReadable, recover, collectGarbage,
+    snapshot, snapshotHistory, getInputHistory, findInputHistoryByPaths, beginImport, markUnavailable, openReadable, recover, collectGarbage,
     collectGeneratedGarbage, close,
     upload: ingest, importGenerated: ingest };
 }

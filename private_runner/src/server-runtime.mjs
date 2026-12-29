@@ -1421,9 +1421,9 @@ async function listLlmSessionMessages(rawSessionId, opts = {}) {
     throw makeApiError(400, "invalid_session_id", "sessionId is required");
   }
   const source = normalizeSessionSource(opts?.source, "all");
-  const limit = normalizeSessionMessagesLimit(opts?.limit);
   const cursor = String(opts?.cursor || "").trim();
   const sinceCursor = String(opts?.sinceCursor || "").trim();
+  const limit = normalizeSessionMessagesLimit(opts?.limit, sinceCursor);
   if (cursor && sinceCursor) {
     throw makeApiError(400, "conflicting_history_cursor", "cursor と sinceCursor は同時に指定できません");
   }

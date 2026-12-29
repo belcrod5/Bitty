@@ -46,6 +46,7 @@ export function useSessionNotificationLifecycleController({
     sessionId: string;
     directory: string;
     isHydrating: boolean;
+    historyVerified?: boolean;
   };
   getRunnerHttpAuth: () => Promise<{ baseUrl: string; token: string }>;
   normalizedLlmDirectoryForRequest: () => string;
@@ -176,6 +177,7 @@ export function useSessionNotificationLifecycleController({
     const popupDirectory = String(popupTarget.directory || "").trim();
     const visible = (
       !popupTarget.isHydrating
+      && popupTarget.historyVerified !== false
       && popupTarget.backendId === backendId
       && parseOptionalSessionId(popupTarget.sessionId) === sessionId
       && (!directoryValue || popupDirectory === directoryValue)

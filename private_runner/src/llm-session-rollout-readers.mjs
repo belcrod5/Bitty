@@ -20,17 +20,17 @@ export function createLlmSessionRolloutReaders(deps) {
     sessionSummaryTailMaxReadBytes,
   } = deps;
 
-  function normalizeSessionMessagesLimit(rawLimit) {
+  function normalizeSessionMessagesLimit(rawLimit, sinceCursor) {
     const value = String(rawLimit ?? "").trim();
     if (!value) return sessionMessagesPageSize;
-    if (value.toLowerCase() === "all" || value === "0") {
-      throw makeApiError(400, "invalid_limit", `limit must be between 1 and ${sessionMessagesPageSize}`);
-    }
+    // A delta already scans the entire appended range. Batch more new rows
+    // per round trip without increasing initial or older history pages.
+    const max = sinceCursor ? 60 : sessionMessagesPageSize;
     const n = Number.parseInt(value, 10);
     if (!Number.isFinite(n) || n <= 0) {
-      throw makeApiError(400, "invalid_limit", `limit must be between 1 and ${sessionMessagesPageSize}`);
+      throw makeApiError(400, "invalid_limit", `limit must be between 1 and ${max}`);
     }
-    return Math.min(sessionMessagesPageSize, n);
+    return Math.min(max, n);
   }
 
   function extractSessionMessageTextChunksFromContent(rawContent) {
