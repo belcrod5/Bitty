@@ -1572,12 +1572,12 @@ const dispatchCalendarTool = createCalendarToolDispatcher({ cloudService: iCloud
 let controlListener = null;
 
 let agentService;
-const rawSessionChildren = new Map();
+const rawSessionChildren = { children: new Map(), pending: new Map() };
 const runnerRestart = createRunnerRestart({
   root: WORKSPACE_ROOT,
   busy: () => agentService.hasActiveSessions() || voiceContextService.activeSessionCount() > 0
     || [...codexWsRelaysById.values()].some(relay => relay.agentLease)
-    || [...rawSessionChildren.values()].some(isActiveCodexChild)
+    || [...rawSessionChildren.children.values()].some(isActiveCodexChild)
     || [...codexQueuedTurnsById.values()].some(turn => ["queued", "waiting_compact", "running"].includes(turn.status)),
 });
 const approvalPushService = createApprovalPushService({
@@ -8874,6 +8874,7 @@ function cleanupCodexRelay(relay, reason = "cleanup") {
   }
   releaseCodexRelayThreadMapping(relay);
   codexWsRelaysById.delete(relay.relayId);
+  releaseRawSessionChildrenIfDisconnected();
   for (const client of Array.from(relay.clients)) {
     sendCodexRelayControl(relay, client, {
       type: "runner_relay_closed",
@@ -9120,13 +9121,22 @@ function broadcastSessionChildrenChanged(parentSessionRef) {
 }
 
 const observeRawSessionChildren = createCodexSessionChildrenObserver({
-  children: rawSessionChildren,
+  ...rawSessionChildren,
   onChanged: broadcastSessionChildrenChanged,
   resolveSession: async (threadId) => {
     const entry = selectCliSessionIndexEntryBySessionId(threadId) || await findCliSessionIndexEntryBySessionId(threadId);
     return entry?.parentSessionId ? { parentSessionRef: { backendId: "codex", nativeSessionId: entry.parentSessionId } } : null;
   },
 });
+
+// All raw relays observe the same upstream. A disconnected relay can stay
+// registered for subscribers, but cannot receive child completion events.
+function releaseRawSessionChildrenIfDisconnected() {
+  for (const relay of codexWsRelaysById.values()) if (relay.upstreamOpen) return;
+  rawSessionChildren.pending.clear();
+  rawSessionChildren.children.clear();
+  runnerRestart.changed();
+}
 
 function broadcastActiveSessionsChanged() {
   runnerRestart.changed();
@@ -9682,6 +9692,7 @@ function attachCodexRelayUpstreamHandlers(relay, params = {}) {
       ? reasonBuf.toString("utf8")
       : String(reasonBuf || "");
     relay.upstreamOpen = false;
+    releaseRawSessionChildrenIfDisconnected();
     for (const rpcId of relay.authLeasesByRpcId.keys()) releaseCodexRelayRpcLease(relay, rpcId);
     if (relay.agentLease) codexRawSessionOwnership.settle(relay, "recovering");
     relay.updatedAtMs = codexRelayNowMs();
@@ -10315,6 +10326,7 @@ export const __TESTING__ = {
   turnCompletionNotifier,
   derivePushDirectoryTitle,
   codexWsRelaysById,
+  rawSessionChildren,
   CODEX_WS_RELAY_MAX_ACTIVE,
   startScheduledCodexTurn,
   scheduledVoiceApprovals,

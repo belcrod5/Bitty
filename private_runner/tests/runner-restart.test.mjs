@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile as execute, execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { promises as fs } from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -39,7 +40,7 @@ echo ready >> private_runner/logs/ready
   return { root, worktree, logs };
 }
 
-test("idle restart waits for all sessions and admissions, rechecks, and releases the gate on failure", async t => {
+test("idle restart rechecks active work and keeps admission closed during a slow handoff", async t => {
   const { root, worktree } = await fixture(t);
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const tick = ms => t.mock.timers.tick(ms);
@@ -67,11 +68,26 @@ test("idle restart waits for all sessions and admissions, rechecks, and releases
   assert.equal(restart.control("GET").state, "starting");
   assert.throws(() => restart.beginOperation(), { code: "backend_unavailable", retryable: true });
   assert.equal(restart.control("DELETE").error, "restart_in_progress");
-  tick(120_000);
+  tick(600_000);
+  assert.equal(restart.control("GET").state, "starting");
+  assert.equal(restart.control("POST", "main").error, "restart_already_scheduled");
+  assert.throws(() => restart.beginOperation(), { code: "backend_unavailable" });
+  await delay(350);
+  assert.equal(restart.control("GET").state, "starting");
+});
+
+test("a failed launcher releases admission and permits a new request", async t => {
+  const { root } = await fixture(t);
+  await fs.writeFile(path.join(root, "private_runner/run-local.sh"), "#!/bin/bash\nexit 1\n");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const restart = createRunnerRestart({ root, busy: () => false });
+  restart.control("POST", "current");
+  t.mock.timers.tick(10_000);
+  for (let i = 0; i < 100 && restart.starting; i++) await delay(30);
   assert.equal(restart.control("GET").state, "failed");
   restart.beginOperation()();
-  // Let the simulated successor finish before removing the temporary checkout.
-  await delay(350);
+  assert.equal(restart.control("POST", "main").state, "waiting");
+  restart.close();
 });
 
 test("checkout selection, cancellation, replacement of a script and shutdown fail safely", async t => {
@@ -116,11 +132,19 @@ test("the detached token-preserving successor reaches ready after the launching 
   assert.equal(await fs.readFile(ready, "utf8"), "ready\n");
 });
 
-test("restart CLI uses the owner socket and network session authentication cannot access the route", async t => {
-  const { root, logs } = await fixture(t);
+async function isolatedRuntime(logs) {
   process.env.RUNNER_SKIP_SERVER_START = "1";
   process.env.BITTY_MEDIA_DIRECTORY = path.join(logs, "media");
-  const { __TESTING__: runtime } = await import("../src/server-runtime.mjs");
+  process.env.CODEX_CLI_SESSIONS_DIR = path.join(logs, "sessions");
+  process.env.CLI_SESSION_INDEX_PATH = path.join(logs, "index.json");
+  process.env.ACP_SESSION_STORE_PATH = path.join(logs, "acp.json");
+  process.env.CODEX_WS_PROXY_DEBUG_LOG_DIR = path.join(logs, "debug");
+  return (await import(`../src/server-runtime.mjs?restart=${encodeURIComponent(logs)}`)).__TESTING__;
+}
+
+test("restart CLI uses the owner socket and network session authentication cannot access the route", async t => {
+  const { root, logs } = await fixture(t);
+  const runtime = await isolatedRuntime(logs);
   const login = createRunnerLoginHttp({ service: {
     authenticate(token, { local }) {
       if (token === "session") return { sessionId: "device" };
@@ -149,4 +173,42 @@ test("restart CLI uses the owner socket and network session authentication canno
   await assert.rejects(run("schedule", "relative"), { stderr: /schedule/ });
   await fs.chmod(path.join(logs, "runner-token"), 0o644);
   await assert.rejects(run("status"), { stderr: /control unavailable/ });
+});
+
+test("only the last raw upstream retiring clears child activity and invalidates pending lookups", async t => {
+  const { logs } = await fixture(t);
+  const runtime = await isolatedRuntime(logs);
+  t.mock.method(runtime.codexWsProxyDebugLogWriter, "append", async () => ({ droppedLines: 0 }));
+  const { children, pending } = runtime.rawSessionChildren;
+  const open = () => {
+    const relay = runtime.createCodexRelayContext({ upstreamWs: new EventEmitter() });
+    runtime.attachCodexRelayUpstreamHandlers(relay);
+    relay.upstreamWs.emit("open");
+    t.after(() => runtime.cleanupCodexRelay(relay));
+    return relay;
+  };
+  const first = open(), last = open();
+  const spawnChild = relay => relay.upstreamWs.emit("message", JSON.stringify({
+    method: "thread/started", params: { thread: { id: "child", parentThreadId: "parent", status: { type: "pendingInit" } } },
+  }), false);
+  spawnChild(first);
+  first.upstreamWs.emit("close", 1006);
+  assert.equal(children.get("child").status, "pendingInit");
+  last.upstreamWs.emit("message", JSON.stringify({
+    method: "thread/status/changed", params: { threadId: "unresolved", status: { type: "active" } },
+  }), false);
+  const lookup = pending.get("unresolved");
+  assert.ok(lookup);
+  last.clients.add({ readyState: 3, close() {} });
+  last.upstreamWs.emit("close", 1006);
+  assert.equal(last.closed, false, "subscribers still retain the disconnected relay");
+  assert.equal(children.size, 0);
+  assert.equal(pending.size, 0);
+  await lookup;
+  const replacement = open();
+  spawnChild(replacement);
+  runtime.cleanupCodexRelay(last);
+  assert.equal(children.size, 1);
+  runtime.cleanupCodexRelay(replacement);
+  assert.equal(children.size, 0);
 });

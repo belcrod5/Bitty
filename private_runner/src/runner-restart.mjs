@@ -72,18 +72,15 @@ export function createRunnerRestart({ root, busy }) {
       scheduled.state = "starting";
       function failed() {
         if (request !== scheduled || scheduled.state !== "starting") return;
-        clearTimeout(timer);
-        timer = null;
         scheduled.state = "failed";
         console.warn("[runner] restart handoff failed, check run-local.log");
       }
       try {
         const child = launch(checkout(root, scheduled.target));
         child.once("error", failed);
+        // macOS open acknowledges delivery before the new supervisor starts.
+        // Elapsed time cannot prove that the old Runner is safe to use again.
         child.once("exit", code => { if (code !== 0) failed(); });
-        // A successful macOS open only acknowledges delivery. If this Runner
-        // is still alive after the preflight, release its admission gate.
-        timer = setTimeout(failed, 120_000);
       } catch {
         failed();
       }
