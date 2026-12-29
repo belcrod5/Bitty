@@ -13,7 +13,7 @@ For an urgent decision, blocker or time-sensitive result, or when asked to highl
 
 Read only the reference needed for the request:
 
-- For an explicit Codex `/goal` command in the current Bitty chat, read [references/goal.md](references/goal.md).
+- For an explicit goal request such as ゴールを再開して or `/goal resume` in this Bitty Codex chat, read [references/goal.md](references/goal.md).
 - Stop microphone input or move the user's ongoing conversation: [references/app-control.md](references/app-control.md).
 - Start/send/wait/respond or change a Codex session to neutral mode: [references/sessions.md](references/sessions.md). `handoff --backend ...` changes session mode; **`control handoff` moves voice interaction**.
 - For a large task with separate goals, or to form, check or disconnect a Skia team, read [references/team.md](references/team.md) before starting another session.
