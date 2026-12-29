@@ -1,12 +1,64 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { createAppControlService } from "../src/app-control-service.mjs";
+import { createAppControlService, createAppControlHttpHandler } from "../src/app-control-service.mjs";
+import { RUNNER_AUTHENTICATION } from "../src/runner-login-http.mjs";
 import { createAgentService } from "../src/agent/agent-service.mjs";
 import { createAgentWsConnection } from "../src/agent/agent-transport.mjs";
 import { operationStore, sessionStore, status } from "./agent-service-fixtures.mjs";
 
 const target = { kind: "session", sessionRef: { backendId: "codex", nativeSessionId: "session-A" }, cwd: "/approved" };
+
+test("only a local goal request can reach the active regular Codex run that issued its context", async (t) => {
+  const ws = {}, sent = [], runs = [];
+  const control = createAppControlService({ sendEnvelope: (_ws, message) => sent.push(message) });
+  t.after(() => control.close());
+  control.handleMessage(ws, { channel: "control", op: "app.control.register", payload: { version: 1, clientInstanceId: "phone" } });
+  const { connectionGeneration } = sent.at(-1).payload;
+  control.handleMessage(ws, { channel: "control", op: "app.control.update", payload: {
+    connectionGeneration, foreground: true, surfaces: [{ surfaceId: "source", generation: 8, target, desired: "stopped", observed: "stopped" }],
+  } });
+  const origin = { clientInstanceId: "phone", connectionGeneration, surfaceId: "source", ownerGeneration: 8, target };
+  const started = Promise.withResolvers(), finished = Promise.withResolvers();
+  t.after(() => finished.resolve());
+  const backend = { backendId: "codex", getStatus: async () => status(), resolveSessionCwd: async () => target.cwd,
+    async startTurn(request) {
+      request.emit("turn.started", {});
+      assert.match(request.goalInstruction, /bitty-session-orchestrator\/references\/goal.md/);
+      assert.ok(request.goalInstruction.length <= request.trustedInstructions.length);
+      started.resolve(request.trustedInstructions.match(/ctx_[a-f0-9-]+/)[0]);
+      await finished.promise;
+      return { outcome: "completed" };
+    },
+    runGoalCommand(runId) { runs.push(runId); return { status: "applied" }; },
+  };
+  const service = createAgentService({ backends: [backend], operationStore: operationStore(), sessionStore: sessionStore(),
+    resolveCanonicalCwd: async (cwd) => cwd, workspaceAdmission: { assertAllowed: async (_subject, cwd) => cwd } });
+  const run = await service.startTurn({ backendId: "codex", sessionRef: target.sessionRef, cwd: target.cwd,
+    clientOperationId: "resume", input: { blocks: [{ type: "text", text: "/goal resume" }] } },
+  { subjectId: "owner", regularChat: true, acceptAppControl: (options) => control.acceptTurn(ws, origin, options) });
+  const context = await started.promise;
+  const handler = createAppControlHttpHandler({ service: control, goalForActiveTurn: service.goalForActiveTurn,
+    subjectId: "owner", json: (res, code, value) => Object.assign(res, { code, value }),
+    readJsonBody: async (req, limit) => { assert.equal(limit, 1024); return req.body; } });
+  const post = async (body, auth = { local: true }) => {
+    const res = {};
+    await handler({ method: "POST", body, [RUNNER_AUTHENTICATION]: auth }, res, null, "/app-control/goal");
+    return res.code;
+  };
+  assert.equal(await post({ context }, null), 401);
+  assert.equal(await post({ context }, { local: false }), 403);
+  assert.equal(await post({ context: "ctx_unknown" }), 410);
+  assert.equal(service.goalForActiveTurn(context, "other").status, "context_expired");
+  for (const extra of [{ action: "clear" }, { threadId: "other" }, { objective: "override" }]) {
+    assert.equal(await post({ context, ...extra }), 400);
+  }
+  assert.equal(await post({ context }), 200);
+  finished.resolve();
+  await run.completion;
+  assert.equal(await post({ context }), 410);
+  assert.deepEqual(runs, [run.runId]);
+});
 
 test("actual agent WS admission injects only caller invocation; CLI-like stop survives completed source turn", async (t) => {
   const sent = []; const ws = {}; let nativeRequest; let release;

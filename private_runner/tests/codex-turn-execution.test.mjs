@@ -150,6 +150,77 @@ function startCodexActionRun({
   };
 }
 
+test("Codex goal commands use only the active turn's text and client, once per turn", async (t) => {
+  const client = fakeClient([]);
+  const backend = createCodexBackend({ createClient: () => client, resolveSessionCwd: async () => "/workspace" });
+  t.after(() => backend.close());
+  const threadId = "thread-new";
+  const calls = [];
+  const request = client.request.bind(client);
+  let goal = null, fail = false;
+  client.request = async (method, params) => {
+    if (!method.startsWith("thread/goal/")) return request(method, params);
+    assert.equal(params.threadId, threadId);
+    calls.push({ method, params });
+    if (method === "thread/goal/get") return { goal };
+    if (fail) throw new Error("uncertain RPC");
+    if (method === "thread/goal/clear") { goal = null; return { cleared: true }; }
+    assert.equal(method, "thread/goal/set");
+    goal = { ...goal, ...params };
+    return { goal };
+  };
+  let seq = 0;
+  async function command(text, { extra = [], expire = false } = {}) {
+    const started = Promise.withResolvers(), completion = Promise.withResolvers();
+    const runId = String(++seq);
+    client.waitForTurnCompletion = () => completion.promise;
+    const turn = backend.startTurn({ runId, cwd: "/workspace", regularChat: true,
+      trustedInstructions: "ordinary", goalInstruction: "goal help",
+      sessionRef: { backendId: "codex", nativeSessionId: threadId },
+      input: { blocks: [{ type: "text", text }, ...extra] },
+      emit(type) { if (type === "turn.started") started.resolve(); } });
+    await started.promise;
+    let active = true;
+    const execute = () => backend.runGoalCommand(runId, () => active);
+    const pending = Promise.all([execute(), execute()]);
+    if (expire) active = false;
+    const [first, second] = await pending;
+    assert.deepEqual(first, second);
+    const context = client.calls.findLast(({ method }) => method === "turn/start").params.additionalContext;
+    assert.equal(context["bitty.appControl"].value, first.status === "goal_command_required" ? "ordinary" : "goal help");
+    for (const listener of client.listeners) listener("turn/completed", { threadId, turnId: "turn-1", turn: { status: "completed" } });
+    assert.equal((await execute()).status, "context_expired");
+    completion.resolve();
+    await turn;
+    return first;
+  }
+  for (const text of ["resume", "> /goal clear", "example /goal pause", "/goalkeeper", "/goal resume\nquoted"]) {
+    assert.equal((await command(text)).status, "goal_command_required");
+  }
+  const extra = [{ type: "image", localRef: "/tmp/demo" }];
+  assert.equal((await command("/goal clear", { extra })).status, "goal_command_required");
+  for (const text of ["/goal resume now", "/goal pause please", "/goal clear other", "/goal " + "x".repeat(4001)]) {
+    assert.equal((await command(text)).status, "invalid_goal");
+  }
+  assert.equal(calls.length, 0);
+  assert.equal((await command("/goal")).goal, null);
+  assert.equal((await command("/goal expired", { expire: true })).status, "context_expired");
+  assert.equal((await command("/goal resume")).status, "goal_not_found");
+  assert.equal((await command("/goal Finish Tests")).goal.objective, "Finish Tests");
+  assert.equal((await command("/goal overwrite")).status, "goal_exists");
+  assert.equal((await command("/goal pause")).goal.status, "paused");
+  assert.match((await command("/goal edit")).usage, /goal edit/);
+  assert.deepEqual((await command("/goal edit テスト")).goal, { threadId, status: "paused", objective: "テスト" });
+  assert.equal((await command("/goal resume")).goal.status, "active");
+  assert.deepEqual(calls.at(-1).params, { threadId, status: "active" });
+  assert.equal((await command("/goal clear")).cleared, true);
+  assert.equal(calls.filter(({ method }) => method === "thread/goal/set").length, 4);
+  assert.equal(calls.filter(({ method }) => method === "thread/goal/clear").length, 1);
+  fail = true;
+  assert.equal((await command("/goal test")).status, "goal_operation_failed");
+  assert.equal(calls.filter(({ method }) => method === "thread/goal/set").length, 5);
+});
+
 const questionParams = {
   threadId: "thread-new", turnId: "turn-1", itemId: "question-item", isBlocking: true,
   questions: [{ id: "q1", header: "Choice", question: "Which?", isOther: true, isSecret: false,

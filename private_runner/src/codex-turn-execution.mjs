@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { executeCodexGoalCommand, parseCodexGoalCommand } from "./codex-goal.mjs";
 import { CODEX_REPLY_PREFIX, codexQuestionReplyText, isValidUserInputResponse } from "./codex-user-input.mjs";
 import { createCodexSessionChildrenObserver } from "./codex-session-children.mjs";
 import { codexMediaItemId, codexMediaItems } from "./codex-media.mjs";
@@ -546,7 +547,7 @@ export function createCodexBackend({
     return { ...session, isActive: true };
   });
 
-  async function startTurn({ runId, sessionRef, cwd, input, model, effort, serviceTier, policyProfileId, signal, resolveSession, emit, regularChat, onUserItem, onNativeTurnStarted, trustedInstructions = "" }) {
+  async function startTurn({ runId, sessionRef, cwd, input, model, effort, serviceTier, policyProfileId, signal, resolveSession, emit, regularChat, onUserItem, onNativeTurnStarted, trustedInstructions = "", goalInstruction }) {
     if (signal?.aborted) {
       const error = new Error("Codex turn was interrupted before start");
       error.nativeActivity = "not_started";
@@ -556,6 +557,7 @@ export function createCodexBackend({
     const { client } = entry;
     const state = {
       client,
+      goalCommand: regularChat && goalInstruction ? parseCodexGoalCommand(input) : null,
       emit,
       signal,
       threadId: String(sessionRef?.nativeSessionId || "").trim(),
@@ -833,7 +835,7 @@ export function createCodexBackend({
         dynamicTools,
         enableUserInput: true,
         developerInstructions,
-        trustedInstructions,
+        trustedInstructions: state.goalCommand ? goalInstruction : trustedInstructions,
         onBeforeTurnStart: () => { state.turnStartRequested = true; },
         onThreadResolved: async ({ threadId }) => {
           state.threadId = threadId;
@@ -1058,6 +1060,13 @@ export function createCodexBackend({
     readHistory,
     listModels: loadModels,
     compactSession,
+    runGoalCommand(runId, isActive) {
+      const state = activeRuns.get(runId);
+      const current = () => activeRuns.get(runId) === state && !state.signal?.aborted && !state.terminalNotification && isActive();
+      if (!state?.turnId || !current()) return { status: "context_expired" };
+      // The original input is immutable. Concurrent or uncertain retries share one operation.
+      return state.goalResult ??= executeCodexGoalCommand(state, current);
+    },
     async interrupt({ runId }) {
       const state = activeRuns.get(runId);
       if (!state) return;

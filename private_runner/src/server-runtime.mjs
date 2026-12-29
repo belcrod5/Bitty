@@ -1695,6 +1695,7 @@ const appControlService = createAppControlService({
   },
 });
 const appControlHttpHandler = createAppControlHttpHandler({ service: appControlService,
+  goalForActiveTurn: agentService.goalForActiveTurn,
   json, readJsonBody, subjectId: agentOwnerSubjectId });
 const browserControlService = createBrowserControlService({ appControl: appControlService, sendEnvelope: sendRunnerWsEnvelope,
   onSessionControl: agentRuntime.setBrowserControlSession,
