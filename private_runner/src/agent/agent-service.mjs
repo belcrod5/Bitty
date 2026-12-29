@@ -414,7 +414,7 @@ export function createAgentService({
       await mediaService.bindInput({ owner: run.subjectId, operationId: run.clientOperationId,
         sessionId: resolved.nativeSessionId, runId: run.runId, accepted: false });
     }
-    run.appControl?.bindResolvedSession(resolved, run.cwd);
+    run.appControl?.bindResolvedSession?.(resolved, run.cwd);
     activeRunBySession.set(key, run.runId);
     publish(run, "session.resolved", { sessionRef: resolved });
     notifyActiveSessionsChanged();
@@ -506,7 +506,7 @@ export function createAgentService({
   async function finish(run, outcome, error = null) {
     if (run.terminal) return run.result;
     run.state = "finalizing";
-    run.appControl?.finish();
+    run.appControl?.finish?.();
     for (const request of run.activeActions.values()) {
       publish(run, "action.resolved", {
         requestId: request.payload.requestId,
@@ -988,7 +988,7 @@ export function createAgentService({
     if (run.terminal) return { status: "already_terminal", result: run.result };
     if (!run.cancelRequested) {
       run.cancelRequested = true;
-      run.appControl?.finish();
+      run.appControl?.finish?.();
       run.state = "cancelling";
       run.abortController.abort();
       await registry.get(run.backendId).interrupt?.({ runId: run.runId });

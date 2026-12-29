@@ -29,6 +29,15 @@ export function normalizeAppControlTarget(value, { allowUnresolved = false } = {
   throw failure("invalid_target");
 }
 
+// Only the active agent run knows this ID. No device, voice or browser control is registered.
+export function createBoardAttentionContext() {
+  const id = `ctx_${randomUUID()}`;
+  return {
+    id,
+    instruction: `Bitty app controlContext: ${id}. This context is only for board-attention via bitty-session-orchestrator when requested or urgent. Never reuse references from earlier turns.`,
+  };
+}
+
 export function createAppControlService({ sendEnvelope, validateTarget, now = Date.now, epoch = randomUUID() } = {}) {
   const connections = new Map();
   const contexts = new Map();

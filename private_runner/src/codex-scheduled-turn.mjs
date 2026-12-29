@@ -1,3 +1,5 @@
+import { createBoardAttentionContext } from "./app-control-service.mjs";
+
 function terminalError(event) {
   const details = event?.payload?.error;
   const error = new Error(String(details?.message || "scheduled Codex turn ended before it started"));
@@ -30,7 +32,7 @@ export function createScheduledCodexTurnStarter({
       effort,
       policyProfileId: "codex-on-request",
       clientOperationId,
-    }, context);
+    }, { subjectId, acceptAppControl: createBoardAttentionContext });
     const actionConsumerId = {};
     let resolvedThreadId = threadId;
     let started = false;
