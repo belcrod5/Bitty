@@ -34,6 +34,7 @@ const usage = `Usage:
   bitty-session.mjs team-connect --session <peer> [--backend <id>] [--section <new label>] [--new-cwd <path>]
   bitty-session.mjs team-disconnect --session <peer> [--backend <id>]
   bitty-session.mjs board-attention --context <context>
+  bitty-session.mjs goal --context <context>
   bitty-session.mjs board-apply < board-ops.json
   bitty-session.mjs board-remove --session <id> [--backend <id>] [--cwd <path>]
   bitty-session.mjs models --backend <id>
@@ -435,11 +436,12 @@ async function main() {
     result = await http(token, "/agent/sessions", {
       cwd: required(opts, "--cwd"), backendId: opts["--backend"] || "all", cursor: opts["--cursor"],
     });
-  } else if (command === "board-attention") {
+  } else if (command === "board-attention" || command === "goal") {
     assertOptions(opts, ["--context"]);
-    result = await http(token, "/skia-board/attention", null, {
+    result = await http(token, command === "goal" ? "/app-control/goal" : "/skia-board/attention", null, {
       method: "POST", body: JSON.stringify({ context: required(opts, "--context") }),
     });
+    if (command === "goal" && result?.status !== "applied") process.exitCode = 1;
   } else if (command === "board") {
     assertOptions(opts, []);
     result = await http(token, "/skia-board");
@@ -514,7 +516,7 @@ async function main() {
 }
 
 main().catch((error) => {
-  if (process.argv[2] === "control") console.log(JSON.stringify(error.result || { status: "failed", error: String(error.message || error) }));
+  if (["control", "goal"].includes(process.argv[2])) console.log(JSON.stringify(error.result || { status: "failed", error: String(error.message || error) }));
   else console.error(String(error.message || error));
   process.exitCode = 1;
 });

@@ -1,6 +1,6 @@
 ---
 name: bitty-session-orchestrator
-description: Propose Skia teams for long tasks, link Codex/Claude panels, manage sessions/cards, flag alerts or move/stop voice.
+description: Codex /goal, Skia team proposals, Codex/Claude panel links, sessions/cards, alerts and voice handoff or stop.
 ---
 
 # Bitty sessions and voice control
@@ -13,6 +13,7 @@ For an urgent decision, blocker or time-sensitive result, or when asked to highl
 
 Read only the reference needed for the request:
 
+- For an explicit Codex `/goal` command in the current Bitty chat, read [references/goal.md](references/goal.md).
 - Stop microphone input or move the user's ongoing conversation: [references/app-control.md](references/app-control.md).
 - Start/send/wait/respond or change a Codex session to neutral mode: [references/sessions.md](references/sessions.md). `handoff --backend ...` changes session mode; **`control handoff` moves voice interaction**.
 - For a large task with separate goals, or to form, check or disconnect a Skia team, read [references/team.md](references/team.md) before starting another session.

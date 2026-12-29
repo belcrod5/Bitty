@@ -236,6 +236,15 @@ export function createAgentService({
     if (queue.length === 0) compactQueueBySession.delete(run.sessionKey);
   }
 
+  function activeRunForContext(contextId, subjectId) {
+    if (!contextId) return null;
+    for (const run of runs.values()) {
+      if (run.subjectId === subjectId && run.appControl?.id === contextId
+        && run.state === "running" && run.sessionResolved) return run;
+    }
+    return null;
+  }
+
   function getActiveRun(sessionRefRaw, context = {}) {
     const sessionRef = normalizeAgentSessionRef(sessionRefRaw);
     const key = sessionKey(sessionRef);
@@ -708,6 +717,7 @@ export function createAgentService({
         signal: run.abortController.signal,
         regularChat: run.regularChat,
         trustedInstructions: run.appControl?.instruction || "",
+        goalInstruction: run.appControl?.goalInstruction,
         resolveSession: (sessionRef) => bindResolvedSession(run, sessionRef),
         setNativeProcessIdentity: async (identity) => {
           if (!run.sessionRef || !run.lease) {
@@ -1260,12 +1270,14 @@ export function createAgentService({
     // A panel alert belongs to the originating run even after the app changes screens
     // or the short-lived microphone control grant expires.
     sessionForActiveTurn(contextId, subjectId) {
-      if (!contextId) return null;
-      for (const run of runs.values()) {
-        if (run.subjectId === subjectId && run.appControl?.id === contextId
-          && run.state === "running" && run.sessionResolved) return run.sessionRef;
+      return activeRunForContext(contextId, subjectId)?.sessionRef ?? null;
+    },
+    goalForActiveTurn(contextId, subjectId) {
+      const run = activeRunForContext(contextId, subjectId);
+      if (!run?.regularChat || run.backendId !== "codex" || !run.appControl.isActive?.()) {
+        return { status: "context_expired" };
       }
-      return null;
+      return registry.get(run.backendId).runGoalCommand(run.runId, run.appControl.isActive);
     },
     async inspectRun({ runId, clientOperationId, requestHash }, context = {}) {
       const subjectId = String(context.subjectId || "").trim();

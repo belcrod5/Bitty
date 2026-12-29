@@ -44,18 +44,35 @@ async function fixture(t, handler) {
 const ready = { context: 'ctx_current', status: 'ready', epoch: 'epoch-1', expectedGeneration: 7 };
 const send = (response, value) => response.end(JSON.stringify(value));
 
-test('board-attention makes one authenticated POST with only the turn context', async t => {
-  const f = await fixture(t, (_, response) => send(response, { status: 'applied' }));
-  const result = await f.run(['board-attention', '--context', 'ctx_current']);
-  assert.equal(result.code, 0);
-  assert.deepEqual(JSON.parse(result.stdout), { status: 'applied' });
-  assert.equal((await f.run(['board-attention', '--context', 'ctx_current', '--session', 'other'])).code, 1);
-  assert.equal(f.requests.length, 1);
-  const [request] = f.requests;
-  assert.equal(request.method, 'POST');
-  assert.equal(request.url, '/skia-board/attention');
-  assert.equal(request.headers.authorization, 'Bearer test-private-token');
-  assert.deepEqual(request.body, { context: 'ctx_current' });
+for (const [command, url] of [['board-attention', '/skia-board/attention'], ['goal', '/app-control/goal']]) {
+  test(`${command} makes one authenticated POST with only the turn context`, async t => {
+    const f = await fixture(t, (_, response) => send(response, { status: 'applied' }));
+    const result = await f.run([command, '--context', 'ctx_current']);
+    assert.equal(result.code, 0);
+    assert.deepEqual(JSON.parse(result.stdout), { status: 'applied' });
+    for (const flag of ['--session', '--action', '--objective']) {
+      assert.equal((await f.run([command, '--context', 'ctx_current', flag, 'other'])).code, 1);
+    }
+    assert.equal(f.requests.length, 1);
+    const [request] = f.requests;
+    assert.equal(request.method, 'POST');
+    assert.equal(request.url, url);
+    assert.equal(request.headers.authorization, 'Bearer test-private-token');
+    assert.deepEqual(request.body, { context: 'ctx_current' });
+  });
+}
+
+test('goal reports a rejected command and never retries a lost response', async t => {
+  const f = await fixture(t, (request, response) => {
+    if (request.body.context === 'ctx_lost') return response.destroy();
+    response.statusCode = 409;
+    send(response, { status: 'goal_exists' });
+  });
+  const rejected = await f.run(['goal', '--context', 'ctx_current']);
+  assert.equal(rejected.code, 1);
+  assert.equal(JSON.parse(rejected.stdout).status, 'goal_exists');
+  assert.equal((await f.run(['goal', '--context', 'ctx_lost'])).code, 1);
+  assert.equal(f.requests.length, 2);
 });
 
 test('control mutation uses trusted context generation, prints recoverable ID, never forwards display identity as authority', async t => {
