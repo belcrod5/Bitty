@@ -2719,12 +2719,15 @@ export function ChatScreen({
                 accessibilityLabel={composerAction.label}
                 style={[
                   styles.chatComposerActionButton,
-                  !showComposerMic && { backgroundColor: theme.colors.textSecondary },
+                  !showComposerMic && { marginHorizontal: 4 },
                   composerAction.disabled && styles.buttonDisabled,
                 ]}
                 disabled={composerAction.disabled}
                 onPress={composerAction.onPress}
               >
+                {!showComposerMic && (
+                  <View testID="chat-composer-action-background" pointerEvents="none" style={styles.chatComposerActionBackground} />
+                )}
                 <Ionicons
                   name={composerAction.icon}
                   size={showComposerMic ? 24 : 18}

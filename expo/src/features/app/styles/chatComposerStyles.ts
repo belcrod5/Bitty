@@ -150,7 +150,7 @@ export function createChatComposerStyles(theme: VisualTheme) {
     color: theme.colors.dangerTextStrong,
   },
   chatIconButton: {
-    width: 40,
+    width: 36,
     height: 44,
     alignItems: "center",
     justifyContent: "center",
@@ -159,9 +159,15 @@ export function createChatComposerStyles(theme: VisualTheme) {
     width: 42,
     height: 42,
     marginVertical: 1,
-    borderRadius: 12,
     alignItems: "center",
     justifyContent: "center",
+  },
+  chatComposerActionBackground: {
+    position: "absolute",
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    backgroundColor: theme.colors.textSecondary,
   },
   chatActionRow: {
     flexDirection: "row",
