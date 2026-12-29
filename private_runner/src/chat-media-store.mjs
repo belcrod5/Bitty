@@ -12,7 +12,8 @@ export const CHAT_MEDIA_LIMITS = Object.freeze({
 });
 const DAY = 24 * 60 * 60 * 1000;
 const MAX_THUMBNAIL_BYTES = 256 * 1024 * 1024;
-export const CHAT_MEDIA_RETENTION = Object.freeze({ maxAgeMs: 30 * DAY, maxOriginalBytes: 2 * 1024 * 1024 * 1024 });
+const MAX_MESSAGE_BYTES = CHAT_MEDIA_LIMITS.maxImages * CHAT_MEDIA_LIMITS.maxBytes;
+export const CHAT_MEDIA_RETENTION = Object.freeze({ maxAgeMs: 30 * DAY, maxOriginalBytes: 10 * 1024 ** 3 });
 
 export function defaultChatMediaDirectory() {
   const root = process.platform === "darwin" ? path.join(os.homedir(), "Library", "Application Support")
@@ -56,6 +57,7 @@ export function createChatMediaStore({
   fault = async () => {}, retention = CHAT_MEDIA_RETENTION, generatedDirectory,
 } = {}) {
   retention = { ...CHAT_MEDIA_RETENTION, ...retention };
+  const maintenanceHeadroom = retention.maxOriginalBytes > MAX_MESSAGE_BYTES ? MAX_MESSAGE_BYTES : 0;
   let db;
   let storeId;
   let queue = Promise.resolve();
@@ -362,10 +364,12 @@ export function createChatMediaStore({
           : get("SELECT * FROM media WHERE owner=? AND upload_id=?", owner, upload));
         if (row?.state === "deleting") throw mediaError(409, "media_deleted");
         if (row?.retired) throw mediaError(410, "media_expired", "保存期間を過ぎた画像です。もう一度貼り付けてください。");
-        if (originalUsage() + CHAT_MEDIA_LIMITS.maxBytes > retention.maxOriginalBytes) {
-          await collectGarbageLocked({ limit: 64, requiredBytes: CHAT_MEDIA_LIMITS.maxBytes, keepMediaId: row?.id });
+        let blocked = originalUsage() + CHAT_MEDIA_LIMITS.maxBytes > retention.maxOriginalBytes;
+        for (let batch = 0; blocked && batch < 2; batch++) {
+          const result = await collectGarbageLocked({ limit: 64, requiredBytes: CHAT_MEDIA_LIMITS.maxBytes, keepMediaId: row?.id });
+          blocked = result.blocked;
         }
-        if (originalUsage() + CHAT_MEDIA_LIMITS.maxBytes > retention.maxOriginalBytes) {
+        if (blocked) {
           throw mediaError(507, "media_storage_full", "画像の保存容量が上限に達しています。進行中の送信を完了してから、しばらく待って再試行してください。");
         }
         const registered = transaction(() => {
@@ -832,7 +836,8 @@ export function createChatMediaStore({
     const candidates = all(`SELECT * FROM media WHERE retired=0 AND (created,id)>(?,?)
       AND created<? ORDER BY created,id LIMIT ?`, ...cursor,
     originalUsage() + requiredBytes > retention.maxOriginalBytes ? now() + 1 : now() - DAY, limit);
-    let needed = Math.max(0, originalUsage() + requiredBytes - retention.maxOriginalBytes
+    const targetFreeBytes = requiredBytes || maintenanceHeadroom;
+    let needed = Math.max(0, originalUsage() + targetFreeBytes - retention.maxOriginalBytes
       - Number(get("SELECT value FROM metadata WHERE key='retiringBytes'").value));
     let retired = 0;
     for (const row of candidates) {
@@ -840,7 +845,7 @@ export function createChatMediaStore({
       const referenced = Boolean(get("SELECT 1 FROM refs WHERE media_id=? LIMIT 1", row.id)
         || get("SELECT 1 FROM sources WHERE owner=? AND media_id=? LIMIT 1", row.owner, row.id)
         || get("SELECT 1 FROM input_paths WHERE media_id=? LIMIT 1", row.id));
-      if (referenced && row.created > now() - retention.maxAgeMs && needed <= 0) continue;
+      if (referenced && row.created > now() - retention.maxAgeMs && (needed <= 0 || !row.stored_size)) continue;
       transaction(() => {
         run("UPDATE media SET state=?,retired=?,revision=revision+1,updated=? WHERE id=?",
           referenced ? "retiring" : "deleting", referenced ? 1 : 0, now(), row.id);
