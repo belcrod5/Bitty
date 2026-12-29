@@ -944,12 +944,28 @@ describe("ChatScreen voice input", () => {
   it("gives the input row the full popup width while keeping the header inset", async () => {
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
     expect(screen.getByTestId("chat-header")).toHaveStyle({ marginHorizontal: 12 });
+    expect(screen.getByLabelText("スラッシュコマンドを開く")).toHaveStyle({ width: 36, height: 44 });
+    expect(screen.getByTestId("chat-composer-action")).toHaveTextContent("mic-outline");
+    expect(screen.queryByTestId("chat-composer-action-background")).toBeNull();
+    expect(StyleSheet.flatten(screen.getByTestId("chat-composer-action").props.style).marginHorizontal ?? 0).toBe(0);
     const input = screen.getByTestId("chat-composer-input-wrapper");
     for (let node: typeof input | null = input; node; node = node.parent) {
       const style = StyleSheet.flatten(node.props.style);
       expect(style?.marginHorizontal ?? 0).toBe(0);
       expect(style?.paddingHorizontal ?? 0).toBe(0);
     }
+    await screen.unmount();
+  });
+
+  it.each(["caret-forward", "stop"])("insets the %s background without shrinking its tap target", async (icon) => {
+    mockPanelResponding = icon === "stop";
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "あ");
+    const action = screen.getByTestId("chat-composer-action");
+    expect(action).toHaveTextContent(icon);
+    expect(action).toHaveStyle({ width: 42, height: 42, marginHorizontal: 4 });
+    expect(StyleSheet.flatten(action.props.style).backgroundColor).toBeUndefined();
+    expect(screen.getByTestId("chat-composer-action-background")).toHaveStyle({ width: 38, height: 38 });
     await screen.unmount();
   });
 
