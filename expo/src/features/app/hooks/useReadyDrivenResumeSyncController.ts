@@ -5,7 +5,6 @@ import { parseOptionalSessionId } from "../utils/llmSession";
 import {
   planResumeSyncTargets,
   shouldHandleReadyTransition,
-  type ResumeSyncPanelEntry,
   type ResyncRateLimiter,
 } from "../utils/resumeSync";
 import type {
@@ -149,7 +148,7 @@ export function useReadyDrivenResumeSyncController({
   const queuedSyncRef = useRef<{ reason: string; generation: number } | null>(null);
   const sessionResyncRetryTimerBySessionIdRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
-  const collectPanelEntries = useCallback((): ResumeSyncPanelEntry[] => (
+  const collectPanelEntries = useCallback(() => (
     Object.entries(panelRuntimeEntriesByIdRef.current).map(([panelId, entry]) => {
       const { snapshot } = entry;
       const sessionId = parseOptionalSessionId(snapshot.selectedSessionId || entry.sessionId);
@@ -161,6 +160,7 @@ export function useReadyDrivenResumeSyncController({
         // relay の開始・完了はパネルの保存値より先に共有 runtime に反映される。
         isResponding: getConversationRuntimePreview(sessionId)?.isResponding ?? snapshot.isResponding,
         sessionMaterialized: snapshot.sessionMaterialized,
+        historyVerified: snapshot.historyVerified,
       };
     })
   ), [getConversationRuntimePreview, panelRuntimeEntriesByIdRef]);
@@ -361,7 +361,7 @@ export function useReadyDrivenResumeSyncController({
       consumeRespondingAtBackground(skip.sessionId);
       if (!skip.panelId || skip.panelId !== inputs.drawerSessionPopupPanelId) continue;
       const panel = panelEntries.find((entry) => entry.panelId === skip.panelId && entry.directory);
-      if (!panel) continue;
+      if (!panel || panel.historyVerified === false) continue;
       markSessionReadAsync({
         backendId: panel.backendId,
         sessionId: skip.sessionId,

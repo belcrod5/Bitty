@@ -87,15 +87,13 @@ export async function registerApprovalNotificationCategories(faceIdRequired: boo
   ]);
 }
 
-export type PendingPushSessionTarget = {
+type PendingPushSessionTarget = {
   backendId?: string;
   sessionId: string;
   directory: string;
-  sequence: number;
 };
 
 let pendingPushSessionTarget: PendingPushSessionTarget | null = null;
-let pendingPushSequence = 0;
 const pendingPushListeners = new Set<() => void>();
 
 export function setPendingPushSessionTarget(params: {
@@ -105,24 +103,18 @@ export function setPendingPushSessionTarget(params: {
 }): void {
   const sessionId = String(params?.sessionId || "").trim();
   if (!sessionId) return;
-  pendingPushSequence += 1;
   pendingPushSessionTarget = {
     ...(String(params?.backendId || "").trim() ? { backendId: String(params.backendId).trim() } : {}),
     sessionId,
     directory: String(params?.directory || "").trim(),
-    sequence: pendingPushSequence,
   };
   for (const listener of pendingPushListeners) listener();
 }
 
-export function getPendingPushSessionTarget(): PendingPushSessionTarget | null {
-  return pendingPushSessionTarget;
-}
-
-export function clearPendingPushSessionTarget(target: PendingPushSessionTarget): boolean {
-  if (pendingPushSessionTarget?.sequence !== target.sequence) return false;
+export function takePendingPushSessionTarget(): PendingPushSessionTarget | null {
+  const target = pendingPushSessionTarget;
   pendingPushSessionTarget = null;
-  return true;
+  return target;
 }
 
 export function subscribePendingPushSessionTarget(listener: () => void): () => void {

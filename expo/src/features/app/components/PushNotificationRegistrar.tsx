@@ -90,7 +90,15 @@ export function PushNotificationRegistrar({
       return true;
     };
 
-    const subscription = Notifications.addNotificationResponseReceivedListener(processResponse);
+    const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
+      if (!processResponse(response)) return;
+      // iOS also retains live responses. A later tap may already have replaced this one.
+      const last = Notifications.getLastNotificationResponse();
+      if (last && last.notification.request.identifier === response.notification.request.identifier
+        && last.actionIdentifier === response.actionIdentifier) {
+        Notifications.clearLastNotificationResponse();
+      }
+    });
     // Cold start: when an action press launched the app, the native event can fire before
     // this listener exists. The native side retains it as the "last response"; pick it up
     // here and clear it so a later remount cannot replay it.

@@ -41,6 +41,19 @@ test("requests the displayed popup to close when hydration fails", async () => {
   expect(currentOptions.requestClose).toHaveBeenCalledWith({ clearHighlight: true });
 });
 
+test("keeps a newly opened notification available for retry when history fails", async () => {
+  const currentOptions = options(jest.fn(async () => "failed" as const));
+  const { result } = await renderHook(() => useOpenSessionHistoryPopup(currentOptions));
+
+  await act(async () => {
+    expect(await result.current({ sessionId: "session-1", source: "notification" })).toBe(false);
+  });
+
+  expect(currentOptions.presentPanel).toHaveBeenCalledWith("drawer-popup");
+  expect(currentOptions.requestClose).not.toHaveBeenCalled();
+  expect(currentOptions.markRead).not.toHaveBeenCalled();
+});
+
 test("does not request a close when validation fails before presentation", async () => {
   const currentOptions = options(jest.fn());
   const { result } = await renderHook(() => useOpenSessionHistoryPopup(currentOptions));

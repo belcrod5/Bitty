@@ -828,6 +828,25 @@ describe("ChatScreen voice input", () => {
     expect(screen.getByTestId("running-session-count").props.children).toBe("--");
   });
 
+  it("retries the visible popup after a failed sync and only marks it read after success", async () => {
+    mockPanelBackendId = "claude";
+    mockPanelSessionId = "popup-session";
+    mockHistoryVerified = false;
+    mockPanelConversationMessages = [];
+    const screen = await render(<ChatScreen panelId="panel-a" />);
+    await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "pending");
+    expect(screen.getByTestId("chat-composer-action")).toBeDisabled();
+    mockHydratePanelFromSessionHistory.mockResolvedValueOnce("failed");
+    const retry = screen.getByLabelText("セッションを再読み込み");
+    await fireEvent.press(retry);
+    expect(mockHydratePanelFromSessionHistory).toHaveBeenCalledWith(expect.objectContaining({
+      panelId: "panel-a", sessionId: "popup-session", backendId: "claude", directory: "/workspace",
+    }));
+    expect(mockMarkSessionRead).not.toHaveBeenCalled();
+    await fireEvent.press(retry);
+    expect(mockMarkSessionRead).toHaveBeenCalledWith("popup-session", "all", "/workspace", "claude");
+  });
+
   it("previews scoped popup history without sending, paging or acknowledging before sync", async () => {
     const previous = AppState.currentState;
     AppState.currentState = "active";
