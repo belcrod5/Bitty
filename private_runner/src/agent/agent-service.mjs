@@ -130,6 +130,7 @@ export function createAgentService({
   onRunEvent,
   onNewRegularSession,
   onActiveSessionsChanged,
+  beginSessionOperation,
   isSubagentSession = () => false,
   listRawActiveSessions = () => [],
   getRegisteredDirectoryPaths = async () => [],
@@ -176,6 +177,7 @@ export function createAgentService({
   };
 
   async function admitStart(run) {
+    const end = beginSessionOperation?.();
     const previous = admissionQueue;
     let release;
     admissionQueue = new Promise((resolve) => { release = resolve; });
@@ -184,6 +186,7 @@ export function createAgentService({
       return await run();
     } finally {
       release();
+      end?.();
     }
   }
 
@@ -1194,6 +1197,7 @@ export function createAgentService({
       }
       return { runId, lease: acquired.lease };
     });
+    const end = beginSessionOperation?.();
     try {
       const cwd = (await sessionStore.getBinding(sessionRef))?.canonicalCwd || "";
       const result = await backend.compactSession({ sessionRef, runId: admitted.runId, cwd });
@@ -1203,6 +1207,8 @@ export function createAgentService({
       const stopped = error?.nativeActivity === "stopped" || error?.nativeActivity === "not_started";
       await sessionStore.settle(sessionRef, admitted.lease.generation, stopped ? "released" : "recovering").catch(() => {});
       throw error;
+    } finally {
+      end?.();
     }
   }
 
@@ -1977,6 +1983,13 @@ export function createAgentService({
         } catch (error) { errors.push(serializeAgentError(error, backendId)); }
       }));
       return { counts, ...(errors.length ? { errors } : {}) };
+    },
+    // A restart must protect every run, even before it has a session ID,
+    // and even when it is a child or outside the board's directory filter.
+    hasActiveSessions() {
+      for (const run of runs.values()) if (!run.terminal) return true;
+      for (const backend of registry.values()) if (backend.hasActiveSessions?.()) return true;
+      return false;
     },
     async countActiveSessions(_options, context = {}) {
       const subjectId = String(context.subjectId || "").trim();

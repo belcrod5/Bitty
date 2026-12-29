@@ -132,6 +132,14 @@ private_runner/run-local.sh status
 tail -f private_runner/logs/run-local.log
 ```
 
+チャットから「全セッションが終わったら再起動して」と頼む場合は [bitty-restart](../skills/bitty-restart/SKILL.md) を利用できます。初回は対応版の Runner を手動で起動してください。Codex へのスキル登録はリポジトリ直下で行います。
+
+```sh
+node scripts/skills/install-bitty-session.mjs --target codex --skill bitty-restart --apply
+```
+
+予約はローカル制御ソケットでのみ受け付けます。実行中のターン、子セッション、質問・承認待ち、待機中の処理がなくなって10秒後に `restart-keep-token.sh --mode full` を独立して起動します。予約は一度限りで、手動再起動などで旧Runnerが停止すると消えます。起動を引き継げない場合は `private_runner/logs/run-local.log` を確認してください。
+
 `start` / `restart` は起動直前に既存の実行ログを初期化します。ただし `client_auto_logs` の診断ログは再起動後も保持します。セッション索引などの状態ファイルも保持されます。
 
 LAN直結はHTTPS/WSSです。macOSの `LocalHostName.local` とHTTPポート+1

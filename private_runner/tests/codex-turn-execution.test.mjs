@@ -1639,15 +1639,18 @@ test("native activity, nested agents and browser control each hold only their co
   notify("thread/started", { thread: { id: "child", parentThreadId: "parent", status: { type: "idle" } } });
   notify("item/completed", { threadId: "child", item: { type: "collabAgentToolCall", tool: "spawnAgent",
     agentsStates: { grandchild: { status: "pendingInit" } } } });
+  assert.equal(backend.hasActiveSessions(), true, "pending grandchild blocks restart");
   backend.setBrowserControlSession({ backendId: "codex", nativeSessionId: "browser" });
   notify("thread/status/changed", { threadId: "native", status: { type: "active", activeFlags: ["waitingOnApproval"] } });
   await new Promise((resolve) => setImmediate(resolve));
   t.mock.timers.tick(2 * IDLE_MS);
   assert.deepEqual(clients.map((client) => client.closeCount), [0, 0, 0, 1]);
   notify("turn/completed", { threadId: "grandchild" });
+  assert.equal(backend.hasActiveSessions(), true, "native approval blocks restart");
   backend.setBrowserControlSession(null);
   notify("thread/status/changed", { threadId: "native", status: "idle" });
   await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(backend.hasActiveSessions(), false);
   t.mock.timers.tick(IDLE_MS - 1);
   assert.deepEqual(clients.map((client) => client.closeCount), [0, 0, 0, 1]);
   t.mock.timers.tick(1);

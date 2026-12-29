@@ -323,6 +323,10 @@ function codexThreadLiveStatus(params) {
   return "";
 }
 
+export function isActiveCodexChild(child) {
+  return !child.status || child.status === "pendingInit" || codexThreadLiveStatus(child) === "active";
+}
+
 export function createCodexBackend({
   createClient,
   resolveSessionCwd,
@@ -400,7 +404,7 @@ export function createCodexBackend({
     // Child activity can outlive the managed turn, even through an idle intermediary.
     const active = new Set(nativeActiveThreads.keys());
     for (const [id, child] of children) {
-      if (!child.status || child.status === "pendingInit" || codexThreadLiveStatus(child) === "active") active.add(id);
+      if (isActiveCodexChild(child)) active.add(id);
     }
     if (browserThreadId) active.add(browserThreadId);
     includeAncestors(active);
@@ -453,6 +457,7 @@ export function createCodexBackend({
       // Lists may supply a display identity while native ancestry is still resolving.
       const activity = { lookup: resolveActiveThread(threadId, client) };
       nativeActiveThreads.set(threadId, activity);
+      onActiveSessionsChanged?.();
       refreshIdleTimers();
       void activity.lookup.then((identity) => {
         if (nativeActiveThreads.get(threadId) !== activity) return;
@@ -512,8 +517,8 @@ export function createCodexBackend({
     entry.removeStatusListener?.();
     if (sessionClients.size === 0) {
       pendingLookups.clear();
-      children.clear();
-      if (nativeActiveThreads.size > 0) {
+      if (nativeActiveThreads.size || children.size) {
+        children.clear();
         nativeActiveThreads.clear();
         onActiveSessionsChanged?.();
       }
@@ -989,6 +994,7 @@ export function createCodexBackend({
 
   return {
     backendId: "codex",
+    hasActiveSessions: () => nativeActiveThreads.size > 0 || [...children.values()].some(isActiveCodexChild),
     listActiveSessions: () => [...nativeActiveThreads.values()].map(({ identity }) => identity).filter((value) => value?.sessionRef),
     defaultDiscoveredSessionMode: "raw",
     getStatus: getStatus || (async () => {

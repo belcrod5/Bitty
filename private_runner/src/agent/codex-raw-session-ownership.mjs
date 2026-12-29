@@ -14,6 +14,7 @@ export function createCodexRawSessionOwnership({
   resolveCanonicalCwd,
   isSubagentSession = () => false,
   onActiveSessionsChanged,
+  beginSessionOperation,
   makeConflictError,
   errorMessage,
   sendRpc,
@@ -106,7 +107,9 @@ export function createCodexRawSessionOwnership({
     const turnStart = method === "turn/start" && params.leaseAdmitted !== true;
     if (!compact && !turnStart) return null;
     return (async () => {
+      let end;
       try {
+        end = beginSessionOperation?.();
         const kind = turnStart ? "turn" : "compact";
         await admit(relay, rpcPayload, params, kind);
         if (relay.closed) {
@@ -117,6 +120,8 @@ export function createCodexRawSessionOwnership({
       } catch (error) {
         reject(relay, rpcPayload, params, error);
         return false;
+      } finally {
+        end?.();
       }
     })();
   }

@@ -2,6 +2,7 @@ import { createRunnerLoginLocation } from "./runner-login-location.mjs";
 import { createRunnerLoginService } from "./runner-login-service.mjs";
 import { createRunnerLoginMailer } from "./runner-login-mail.mjs";
 import { createRunnerLoginHttp, RUNNER_AUTHENTICATION, runnerBearerToken } from "./runner-login-http.mjs";
+import { createRunnerRestart } from "./runner-restart.mjs";
 import { startRunnerControlListener } from "./runner-control-listener.mjs";
 import { createAppControlService, createAppControlHttpHandler } from "./app-control-service.mjs";
 import { createBrowserControlService, createBrowserControlHttp } from "./browser-control.mjs";
@@ -52,6 +53,7 @@ import { generateAutomaticChatTitle } from "./automatic-chat-title.mjs";
 import { createRunnerWsLlmRelayIdentityIndex } from "./runner-ws-llm-relay-identity.mjs";
 import {
   codexTurnEventMatches,
+  isActiveCodexChild,
   executeCodexTurn,
   extractCodexAgentMessageText,
   getCodexTurnEventIdentity,
@@ -1570,6 +1572,14 @@ const dispatchCalendarTool = createCalendarToolDispatcher({ cloudService: iCloud
 let controlListener = null;
 
 let agentService;
+const rawSessionChildren = new Map();
+const runnerRestart = createRunnerRestart({
+  root: WORKSPACE_ROOT,
+  busy: () => agentService.hasActiveSessions() || voiceContextService.activeSessionCount() > 0
+    || [...codexWsRelaysById.values()].some(relay => relay.agentLease)
+    || [...rawSessionChildren.values()].some(isActiveCodexChild)
+    || [...codexQueuedTurnsById.values()].some(turn => ["queued", "waiting_compact", "running"].includes(turn.status)),
+});
 const approvalPushService = createApprovalPushService({
   enabled: PUSH_ENABLED, apnsClient, deviceStore: pushDeviceStore,
   getAgentSessionBinding,
@@ -1621,6 +1631,7 @@ const agentRuntime = createPrivateRunnerAgentRuntime({
   runEventObservers: [approvalPushService.onRunEvent, turnCompletionNotifier.onAgentRunEvent],
   activity: orchestratorActivity,
   onActiveSessionsChanged: broadcastActiveSessionsChanged,
+  beginSessionOperation: runnerRestart.beginOperation,
   getAdditionalActiveSessionCount: ({ subjectId }) => subjectId === agentOwnerSubjectId
     ? voiceContextService.activeSessionCount() : 0,
   onSessionChildrenChanged: broadcastSessionChildrenChanged,
@@ -1703,6 +1714,7 @@ const browserControlService = createBrowserControlService({ appControl: appContr
   log: (event) => console.log(`[browser-control] ${JSON.stringify(event)}`) });
 const browserControlHttp = createBrowserControlHttp({ service: browserControlService, json, readJsonBody });
 const codexRawSessionOwnership = createCodexRawSessionOwnership({
+  beginSessionOperation: runnerRestart.beginOperation,
   bindSession: bindAgentSession,
   getSessionBinding: getAgentSessionBinding,
   acquireLease: acquireAgentSessionLease,
@@ -5635,6 +5647,7 @@ function drainCodexQueuedTurns(threadIdRaw) {
 }
 
 function enqueueCodexTurn(body) {
+  if (runnerRestart.starting) throw makeApiError(503, "runner_restarting", "Runner is restarting");
   const threadId = String(body?.threadId || "").trim();
   const inputText = String(body?.inputText || body?.text || "").trim();
   if (!threadId) throw makeApiError(400, "thread_id_required", "threadId is required");
@@ -5686,6 +5699,7 @@ function enqueueCodexTurn(body) {
   };
   codexQueuedTurnsById.set(turn.queuedTurnId, turn);
   codexQueuedTurnOrder.push(turn.queuedTurnId);
+  runnerRestart.changed();
   void (async () => {
     if (!sessionEntry && !nativeRelationship && !knownNewMain) await ensureCliSessionIndexLoaded();
     const entry = sessionEntry || (!nativeRelationship && !knownNewMain
@@ -5958,6 +5972,13 @@ const handleRunnerRequest = async (req, res) => {
 
   if (RUNNER_LOG_REQUESTS) {
     console.log(`[request] ${req.method} ${pathname} from ${req.socket.remoteAddress || "unknown"}`);
+  }
+
+  if (pathname === "/runner/restart" && req[RUNNER_AUTHENTICATION]?.local) {
+    if (!["GET", "POST", "DELETE"].includes(req.method)) return notFound(res);
+    const body = req.method === "POST" ? await readJsonBody(req, 4096).catch(() => null) : null;
+    const result = runnerRestart.control(req.method, body?.target);
+    return json(res, result.error ? 409 : 200, result);
   }
 
   if (await iCloudCalendarHttpHandler(req, res, pathname)) return;
@@ -9092,12 +9113,14 @@ function broadcastSkiaBoardUpdated(payload) {
 }
 
 function broadcastSessionChildrenChanged(parentSessionRef) {
+  runnerRestart.changed();
   for (const client of runnerWsActiveClients) sendRunnerWsEnvelope(client, {
     channel: "control", op: "session_children_changed", payload: { parentSessionRef },
   });
 }
 
 const observeRawSessionChildren = createCodexSessionChildrenObserver({
+  children: rawSessionChildren,
   onChanged: broadcastSessionChildrenChanged,
   resolveSession: async (threadId) => {
     const entry = selectCliSessionIndexEntryBySessionId(threadId) || await findCliSessionIndexEntryBySessionId(threadId);
@@ -9106,6 +9129,7 @@ const observeRawSessionChildren = createCodexSessionChildrenObserver({
 });
 
 function broadcastActiveSessionsChanged() {
+  runnerRestart.changed();
   widgetRefreshNotifier.changed();
   if (typeof runnerWsActiveClients === "undefined") return;
   for (const client of Array.from(runnerWsActiveClients)) {
@@ -10151,6 +10175,7 @@ if (!RUNNER_SKIP_SERVER_START) {
   const shutdownRuntime = () => {
     if (shutdown) return shutdown;
     stopRequested = true;
+    runnerRestart.close();
     browserControlService.close();
     callerIdHttpHandler.close();
     server.close(); localHttpsServer?.close();
