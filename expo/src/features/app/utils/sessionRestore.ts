@@ -59,16 +59,17 @@ export function mergeLocalCompactSlashMessages(
   const firstCompact = localConversation.findIndex(isCompactSlashAssistantMessage);
   if (firstCompact < 0) return restoredConversation;
 
-  // Match subsequent sends from the end so repeated prompts keep their order,
-  // even when the restored rows have new IDs and no timestamps.
   const merged = [...restoredConversation];
+  const restoredById = new Map(restoredConversation.map((row, index) => [row.id, index]));
   let position = merged.length;
+  let nextSend = position;
   for (let i = localConversation.length - 1; i >= firstCompact; i -= 1) {
     const message = localConversation[i];
+    // Without persistent IDs or timestamps, match repeated sends from the end.
     if (message.role === "user") {
-      for (let j = position - 1; j >= 0; j -= 1) {
+      for (let j = nextSend - 1; j >= 0; j -= 1) {
         if (merged[j].role === "user" && merged[j].content.trim() === message.content.trim()) {
-          position = j;
+          nextSend = j;
           break;
         }
       }
@@ -88,14 +89,26 @@ export function mergeLocalCompactSlashMessages(
     ));
     if (existing >= 0) {
       position = existing;
+      nextSend = position;
       continue;
     }
-    if (position === merged.length) {
+    // Adjacent IDs survive refreshes even when identical prompts have been
+    // added or are still missing. Local sends can also acquire new server IDs.
+    const nextIndex = restoredById.get(localConversation[end]?.id);
+    const previousIndex = restoredById.get(localConversation[i - 1]?.id);
+    if (nextIndex !== undefined) {
+      position = nextIndex;
+    } else if (previousIndex !== undefined) {
+      position = previousIndex + 1;
+    } else {
       const startedAt = Date.parse(command.at || "");
-      const later = merged.findIndex((row) => Date.parse(row.at || "") > startedAt);
+      const later = merged.findIndex((row, index) => index < position && Date.parse(row.at || "") > startedAt);
       if (later >= 0) position = later;
+      const matchedEarlier = Date.parse(merged[nextSend]?.at || "") < startedAt;
+      if (!matchedEarlier) position = Math.min(position, nextSend);
     }
     merged.splice(position, 0, ...localConversation.slice(i, end));
+    nextSend = position;
   }
   return merged;
 }

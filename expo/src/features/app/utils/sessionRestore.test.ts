@@ -263,9 +263,24 @@ describe("mergeLocalCompactSlashMessages", () => {
     const next = restoredMessage("r2", "user", text, "");
     const last = restoredMessage("r3", "user", text, "");
     const compact = [compactUser("l1", ""), compactRunningAssistant("l2", "")];
-    const local = [first, ...compact, { ...next, id: "queued" }, { ...last, id: "queued2" }];
+    const local = [{ ...first, id: "old" }, ...compact, { ...next, id: "queued" }, { ...last, id: "queued2" }];
 
     expect(mergeLocalCompactSlashMessages([first, next, last], local)).toEqual([first, ...compact, next, last]);
+  });
+
+  it.each(["ID", "時刻"])("同文の履歴が増減しても%sで圧縮の前後を見分ける", (key) => {
+    const before = restoredMessage("before", "user", "続けて", key === "ID" ? "" : "2026-01-01T00:00:01.000Z");
+    const follow = restoredMessage("follow", "user", "続けて", key === "ID" ? "" : "2026-01-01T00:00:05.000Z");
+    const later = restoredMessage("later", "user", "続けて", key === "ID" ? "" : "2026-01-01T00:00:06.000Z");
+    const compact = [
+      compactUser("command", "2026-01-01T00:00:03.000Z"),
+      compactRunningAssistant("progress", "2026-01-01T00:00:04.000Z"),
+    ];
+    const local = key === "ID" ? [before, ...compact, follow]
+      : [{ ...before, id: "old" }, ...compact, { ...follow, id: "queued" }];
+
+    expect(mergeLocalCompactSlashMessages([before, follow, later], local)).toEqual([before, ...compact, follow, later]);
+    expect(mergeLocalCompactSlashMessages([before], local)).toEqual([before, ...compact]);
   });
 
   it("繰り返した同じ圧縮を別々に残し、復元した履歴の順序を変えない", () => {
