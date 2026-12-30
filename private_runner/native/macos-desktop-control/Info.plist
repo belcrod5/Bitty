@@ -5,8 +5,8 @@
   <key>CFBundleIdentifier</key><string>com.bitty.private-runner.desktop-control</string>
   <key>CFBundleName</key><string>Bitty Desktop Control</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.2</string>
-  <key>CFBundleVersion</key><string>10</string>
+  <key>CFBundleShortVersionString</key><string>1.3</string>
+  <key>CFBundleVersion</key><string>11</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSScreenCaptureUsageDescription</key>

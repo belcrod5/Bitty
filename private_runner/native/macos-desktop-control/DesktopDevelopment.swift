@@ -1,8 +1,8 @@
 import AppKit
 import Carbon.HIToolbox
 
-// This connection only holds the desktop while macOS permits it. It has no
-// frame, keyboard or pointer channel. The OS performs all authentication.
+// macOS performs all authentication. Only a locked session may have a
+// temporary private viewer. The viewer must close before work can begin.
 @MainActor
 final class DesktopDevelopment {
     private let activity: DesktopActivity
@@ -56,23 +56,44 @@ final class DesktopDevelopment {
         })
     }
 
-    func begin(interrupted: @escaping () -> Void) async throws {
+    var allowsViewer: Bool {
+        guard let wakeDeadline else { return false }
+        return !active && stopping == nil && now() < wakeDeadline && readLock() == true && inputCounters() == baseline
+    }
+
+    func begin(viewerReady: (() -> Bool)? = nil, interrupted: @escaping () -> Void) async throws {
         guard wakeDeadline == nil, stopping == nil else { throw ControlFailure.invalidCommand }
         baseline = inputCounters()
         guard readLock() == true else { throw ControlFailure.unavailable }
-        let deadline = now() + .seconds(8)
+        let deadline = now() + .seconds(viewerReady == nil ? 8 : 90)
         wakeDeadline = deadline
         guard activity.declare() else { throw ControlFailure.unavailable }
+        if let viewerReady {
+            // Return immediately so the owner can open the existing viewer.
+            Task {
+                if await waitForUnlock(until: deadline), viewerReady() {
+                    await monitor(until: now() + .seconds(60), interrupted: interrupted)
+                } else if stopping == nil {
+                    interrupted()
+                    stop()
+                }
+            }
+        } else {
+            guard await waitForUnlock(until: deadline) else { throw ControlFailure.unavailable }
+            let expires = now() + .seconds(60)
+            Task { await monitor(until: expires, interrupted: interrupted) }
+        }
+    }
+
+    private func waitForUnlock(until deadline: ContinuousClock.Instant) async -> Bool {
         while stopping == nil, now() < deadline, let locked = readLock(), inputCounters() == baseline {
             if !locked {
                 active = true
-                let expires = now() + .seconds(60)
-                Task { await monitor(until: expires, interrupted: interrupted) }
-                return
+                return true
             }
             await pause()
         }
-        throw ControlFailure.unavailable
+        return false
     }
 
     private func monitor(until deadline: ContinuousClock.Instant, interrupted: () -> Void) async {
@@ -102,7 +123,9 @@ final class DesktopDevelopment {
         // A cancelled wake may still finish. HID activity cancels the work
         // but cannot tell us whether macOS is about to complete Auto Unlock.
         if !active {
-            while now() < wakeDeadline + .seconds(1), readLock() != false {
+            // Allow a late unlock after cancellation without holding an idle viewer for 90s.
+            let settleUntil = min(wakeDeadline + .seconds(1), now() + .seconds(9))
+            while now() < settleUntil, readLock() != false {
                 await pause()
             }
         }

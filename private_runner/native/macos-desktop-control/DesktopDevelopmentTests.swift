@@ -101,6 +101,44 @@ final class SimulatedDesktop {
             let transitioned = ["late", "localImmediate", "localDelayed"].contains(cause)
             precondition(!began && locked && mac.wakes == 1 && mac.locks == (transitioned ? 1 : 0))
         }
-        print("Desktop development: 14 lifecycle checks passed")
+        for cause in ["timeout", "local", "lost", "late", "noInput", "workingLocal", "workingTimeout"] {
+            let mac = SimulatedDesktop()
+            mac.autoUnlock = false
+            let start = mac.now
+            let session = mac.make()
+            var handoffs = 0
+            precondition(!session.allowsViewer)
+            try! await session.begin(viewerReady: {
+                guard cause != "noInput" else { return false }
+                precondition(!session.allowsViewer)
+                handoffs += 1
+                return true
+            }, interrupted: { mac.interruptions += 1 })
+            precondition(session.allowsViewer)
+            switch cause {
+            case "timeout": mac.now += .seconds(90)
+            case "local": mac.inputs += 1
+            case "lost": mac.locked = nil
+            case "late":
+                session.stop()
+                mac.onPause = { mac.locked = false; mac.onPause = nil }
+            default: mac.locked = false
+            }
+            precondition(!session.allowsViewer)
+            if cause.hasPrefix("working") {
+                for _ in 0..<1000 where handoffs == 0 { await Task.yield() }
+                precondition(handoffs == 1 && mac.interruptions == 0)
+                if cause == "workingLocal" { mac.inputs += 1 } else { mac.now += .seconds(60) }
+            }
+            if cause != "late" {
+                for _ in 0..<1000 where mac.interruptions == 0 { await Task.yield() }
+            }
+            let locked = await session.stop().value
+            precondition(locked == (cause != "lost") && mac.interruptions == (cause == "late" ? 0 : 1))
+            precondition(handoffs == (cause.hasPrefix("working") ? 1 : 0))
+            precondition(mac.locks == (mac.locked == nil || ["timeout", "local"].contains(cause) ? 0 : 1))
+            if cause == "local" { precondition(mac.now < start + .seconds(12)) }
+        }
+        print("Desktop development: 21 lifecycle checks passed")
     }
 }
