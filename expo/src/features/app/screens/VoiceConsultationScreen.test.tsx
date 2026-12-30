@@ -54,7 +54,7 @@ jest.mock("../keyboardController", () => ({ KeyboardAvoidingView: require("react
 jest.mock("../components/AnswerLearningDetails", () => ({ AnswerLearningDetails: () => null }));
 jest.mock("../hooks/useReduceMotionEnabled", () => ({ useReduceMotionEnabled: () => true }));
 jest.mock("react-native-reanimated", () => ({
-  __esModule: true, default: { View: require("react-native").View },
+  __esModule: true, default: { View: require("react-native").View, createAnimatedComponent: (component: unknown) => component },
   FadeOut: { duration: () => ({}) }, ZoomIn: { springify: () => ({ damping: () => ({}) }) },
   useFrameCallback: () => {}, useSharedValue: (value: unknown) => ({ value }), withTiming: (value: unknown) => value,
 }));

@@ -92,8 +92,7 @@ async function runHelloScenario(shareConcurrent: boolean) {
   let listRequests = 0;
   let backendReady = true;
   let failHello = false;
-  let pendingHello: Promise<unknown> | undefined;
-  const send = async (op: string) => {
+  const request = async ({ op }: { op: string }) => {
     if (op === "agent.hello") helloRequests += 1;
     else listRequests += 1;
     await delay();
@@ -105,14 +104,12 @@ async function runHelloScenario(shareConcurrent: boolean) {
     }
     return { channel: "agent", op: "sessions.list.result", payload: { sessions: [{ title: "latest" }] } };
   };
-  // Test-only prototype for one fixed connection; no persistent or cross-generation cache.
-  const manager = { request: ({ op }: { op: string }) => {
-    if (!shareConcurrent || op !== "agent.hello") return send(op);
-    if (!pendingHello) pendingHello = send(op).finally(() => { pendingHello = undefined; });
-    return pendingHello;
-  } } as unknown as RunnerWebSocketManager;
-  const list = () => listAgentSessions(manager, { backendId: "codex", cwd: "/workspace" });
-  const concurrent = Promise.all([list(), list()]);
+  // The client shares in-flight hello requests per manager. Use independent connections for the baseline.
+  const manager = { request };
+  const other = shareConcurrent ? manager : { request };
+  const list = (connection = manager) => listAgentSessions(connection as unknown as RunnerWebSocketManager,
+    { backendId: "codex", cwd: "/workspace" });
+  const concurrent = Promise.all([list(), list(other)]);
   await jest.advanceTimersByTimeAsync(2 * REQUEST_MS);
   const results = await concurrent;
   const summary = { helloRequests, listRequests, completedMs: Date.now() - startedAt };
@@ -125,7 +122,7 @@ async function runHelloScenario(shareConcurrent: boolean) {
   expect(listRequests).toBe(2);
   // A rejected shared request must not poison subsequent attempts.
   failHello = true;
-  const failure = expect(Promise.all([list(), list()])).rejects.toThrow("hello unavailable");
+  const failure = expect(Promise.all([list(), list(other)])).rejects.toThrow("hello unavailable");
   await jest.advanceTimersByTimeAsync(REQUEST_MS);
   await failure;
   failHello = false;
