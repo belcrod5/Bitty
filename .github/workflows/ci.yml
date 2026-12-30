@@ -55,7 +55,7 @@ jobs:
 
       - name: Test question choices and saved chat history
         working-directory: expo
-        run: npx jest --runInBand --silent src/features/app/hooks/useCodexReplyRequest.test.tsx src/features/app/hooks/useCodexRelayObserverStartController.test.tsx src/features/app/utils/sessionRestore.test.ts src/features/app/utils/sessionRestoreRuntimeSnapshot.test.ts src/features/app/components/UserInputModal.test.tsx src/features/app/hooks/useUserInputRequestController.test.tsx src/features/app/hooks/useVoiceUserInput.test.tsx src/features/app/hooks/useChatUserInput.test.tsx src/features/app/components/UserInputForm.test.tsx src/features/app/components/PushNotificationRegistrar.test.tsx src/features/app/utils/pushNotifications.test.ts
+        run: npx jest --runInBand --silent src/features/app/hooks/useCodexReplyRequest.test.tsx src/features/app/hooks/useCodexRelayObserverStartController.test.tsx src/features/app/utils/sessionRestore.test.ts src/features/app/utils/sessionRestoreRuntimeSnapshot.test.ts src/features/app/components/UserInputModal.test.tsx src/features/app/hooks/useUserInputRequestController.test.tsx src/features/app/hooks/useVoiceUserInput.test.tsx src/features/app/hooks/useChatUserInput.test.tsx src/features/app/components/UserInputForm.test.tsx src/features/app/components/PushNotificationRegistrar.test.tsx src/features/app/utils/pushNotifications.test.ts src/features/runnerWs/RunnerConnectionIndicator.test.tsx src/features/runnerWs/RunnerWebSocketManager.test.ts
 
       - name: Install private runner dependencies
         working-directory: private_runner

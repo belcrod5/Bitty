@@ -53,6 +53,9 @@ test("only local control can deliver fixed completion alerts to registered devic
   assert.equal((await requestControl(socket, route, request)).status, 404);
   request.headers.authorization = "Bearer fixture";
   assert.equal((await requestControl(socket, route, { ...request, body: '{"operation":"unknown"}' })).status, 400);
+  assert.equal((await requestControl(socket, route, {
+    ...request, body: JSON.stringify({ operation: "ios-build-failed", stage: "arbitrary" }),
+  })).status, 400);
   assert.equal(sent.length, 0);
   assert.equal((await requestControl(socket, route, request)).status, 200);
   assert.equal(sent.length, 1);
@@ -66,7 +69,7 @@ test("only local control can deliver fixed completion alerts to registered devic
   assert.doesNotMatch(JSON.stringify(sent), /arbitrary/);
 });
 
-test("iOS and macOS builds notify only after all steps succeed and tolerate an offline Runner", async t => {
+test("iOS and macOS builds report the failed step or final success without changing the exit status", async t => {
   const { root, socket, sent } = await fixture(t);
   for (const dir of ["bin", "scripts/ios", "scripts/macos", "expo/ios/Bitty.xcworkspace", "expo/macos/bitty.xcworkspace",
     "expo/ios/build/oneshot-derived-data/Build/Products/Release-iphoneos/Bitty.app",
@@ -82,24 +85,36 @@ test("iOS and macOS builds notify only after all steps succeed and tolerate an o
   await fs.writeFile(path.join(root, "scripts/ios/prepare-keychain.sh"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
   await fs.symlink(process.execPath, path.join(root, "bin/node"));
   for (const [name, code] of Object.entries({
-    xcodebuild: "exit 0", npx: "exit 0", pod: "exit 0", security: "echo signed",
+    xcodebuild: '[[ "$FAIL_STEP" != "build" ]] || exit 65', npx: "exit 0", pod: "exit 0", security: "echo signed",
     codesign: "echo aps-environment", PlistBuddy: 'echo "${BUNDLE:-org.reactjs.native.bitty}"',
-    xcrun: '[[ "$*" != *"$FAIL_STEP"* ]]',
+    xcrun: '[[ "$*" != *"$FAIL_STEP"* ]] || exit 37',
   })) await fs.writeFile(path.join(root, "bin", name), `#!/bin/bash\n${code}\n`, { mode: 0o755 });
   const build = (target, extra = {}) => execFile("bash", [`scripts/${target === "macos" ? "macos" : "ios"}/build-expo-${target}.sh`], {
     cwd: root, env: { HOME: root, PATH: root + "/bin:/usr/bin:/bin", RUNNER_CONTROL_SOCKET: socket,
       BITTY_MACOS_SIGN_IDENTITY: "signed", IOS_DEVICE_ID: "private-device", IOS_BUNDLE_ID: "fixture",
       IOS_LAUNCH_AFTER_INSTALL: "1", FAIL_STEP: "none", ...extra },
   });
-  await assert.rejects(build("ios-device", { FAIL_STEP: "install" }));
-  await assert.rejects(build("ios-device", { FAIL_STEP: "launch" }));
-  await assert.rejects(build("macos", { BUNDLE: "unexpected" }));
-  assert.equal(sent.length, 0);
+  await assert.rejects(build("ios-device", { IOS_DEVICE_ID: "" }), { code: 1 });
+  await assert.rejects(build("ios-device", { FAIL_STEP: "install" }), { code: 37 });
+  await assert.rejects(build("ios-device", { FAIL_STEP: "launch" }), { code: 37 });
+  await assert.rejects(build("macos", { FAIL_STEP: "build" }), { code: 65 });
+  await assert.rejects(build("macos", { BUNDLE: "unexpected" }), { code: 1 });
+  assert.deepEqual(sent.map(({ payload }) => payload.aps.alert), [
+    { title: "iOS アプリのビルド失敗", body: "ビルドの準備に失敗しました。" },
+    { title: "iOS アプリのビルド失敗", body: "実機へのインストールに失敗しました。" },
+    { title: "iOS アプリのビルド失敗", body: "インストール後の起動に失敗しました。" },
+    { title: "macOS アプリのビルド失敗", body: "Xcode でのビルドに失敗しました。" },
+    { title: "macOS アプリのビルド失敗", body: "ビルドしたアプリの確認に失敗しました。" },
+  ]);
+  assert.doesNotMatch(JSON.stringify(sent), /private-device|bitty-completion-|unexpected/);
+  sent.length = 0;
   await build("ios-device");
   await build("macos");
   assert.deepEqual(sent.map(({ payload }) => payload.aps.alert.title), ["iOS アプリのビルド完了", "macOS アプリのビルド完了"]);
   assert.doesNotMatch(JSON.stringify(sent), /private-device|bitty-completion-/);
   const offline = await build("ios-device", { RUNNER_CONTROL_SOCKET: path.join(root, "absent.sock") });
   assert.match(offline.stderr, /notification unavailable/);
+  await assert.rejects(build("macos", { FAIL_STEP: "build", RUNNER_CONTROL_SOCKET: path.join(root, "absent.sock") }),
+    { code: 65, stderr: /notification unavailable/ });
   assert.equal(sent.length, 2);
 });

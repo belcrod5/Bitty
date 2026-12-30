@@ -488,7 +488,7 @@ set -eu
 case "$1" in
   --input-type=module) echo "$HOME/control.sock" ;;
   -e) echo generated ;;
-  */notify-operation.mjs) echo "$2" >> "$HOME/notifications" ;;
+  */notify-operation.mjs) echo "$2\${3:+ $3}" >> "$HOME/notifications" ;;
   */server.mjs)
     test -z "\${BITTY_RUNNER_APP-}\${BITTY_RUNNER_PREVIOUS-}\${RUN_LOCAL_RUNNER_TOKEN-}"
     test "$BITTY_CALL_HISTORY_ENABLED" = 1
@@ -502,7 +502,7 @@ esac`, { mode: 0o755 });
   const token = join(runner, "logs/runner-token");
   const run = (extra = {}) => spawnSync("bash", [join(runner, "restart-keep-token.sh"), "--mode", "runner-only"], {
     encoding: "utf8", timeout: 6000,
-    env: { HOME: root, PATH: "/usr/bin:/bin", BITTY_RUNNER_APP: "1", BITTY_CALL_HISTORY_ENABLED: "1", UNHEALTHY: "0", ...extra },
+    env: { HOME: root, PATH: join(runner, "bin") + ":/usr/bin:/bin", BITTY_RUNNER_APP: "1", BITTY_CALL_HISTORY_ENABLED: "1", UNHEALTHY: "0", ...extra },
   });
   writeFileSync(token, "preserved\n");
   for (const expected of ["preserved", "generated"]) {
@@ -518,7 +518,8 @@ esac`, { mode: 0o755 });
   assert.equal(unhealthy.stdout, "");
   assert.match(unhealthy.stderr, /Runner did not become healthy/);
   const notifications = () => readFileSync(join(root, "notifications"), "utf8").trim().split("\n");
-  assert.deepEqual(notifications(), ["runner-restart", "runner-restart"]);
+  assert.equal(run({ BITTY_RUNNER_LOGIN: "1", UNHEALTHY: "1" }).status, 1);
+  assert.deepEqual(notifications(), ["runner-restart", "runner-restart", "runner-failure runner"]);
   for (const command of ["start", "restart"]) {
     const result = spawnSync("bash", [join(runner, "run-local.sh"), command, "--mode", "runner-only"], {
       encoding: "utf8", timeout: 6000,
@@ -526,10 +527,11 @@ esac`, { mode: 0o755 });
         RUN_LOCAL_FOREGROUND: "1", RUN_LOCAL_INTERNAL_LAUNCH: "1", RUN_LOCAL_RESTART_DETACHED: "0" },
     });
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(notifications().length, command === "start" ? 2 : 3);
+    assert.equal(notifications().length, command === "start" ? 3 : 4);
   }
   writeFileSync(token, "");
   assert.equal(run().status, 1);
+  assert.equal(notifications().at(-1), "runner-failure prepare");
 });
 
 test("only explicit restarts can stop a verified shared supervisor, never arbitrary listeners", t => {

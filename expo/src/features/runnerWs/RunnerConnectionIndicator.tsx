@@ -1,11 +1,33 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { ActivityIndicator, Keyboard, SafeAreaView, StyleSheet, View } from "react-native";
-import { useRunnerWebSocketSnapshot } from "./RunnerWebSocketContext";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ActivityIndicator, Alert, Keyboard, SafeAreaView, StyleSheet, View } from "react-native";
+import { useRunnerWebSocketManager, useRunnerWebSocketSnapshot } from "./RunnerWebSocketContext";
 import { useVisualTheme } from "../app/theme/VisualThemeContext";
 import { AppModal } from "../app/components/AppModal";
 
 export function RunnerConnectionRecovery({ enabled, children }: { enabled: boolean; children: ReactNode }) {
-  const { connectionState, appState } = useRunnerWebSocketSnapshot();
+  const { connectionState, appState, restartFailure } = useRunnerWebSocketSnapshot();
+  const manager = useRunnerWebSocketManager();
+  const shown = useRef("");
+  useEffect(() => {
+    if (!enabled || appState !== "active" || connectionState !== "ready" || !restartFailure) return;
+    const { id, at, stage } = restartFailure;
+    if (shown.current === id) return;
+    shown.current = id;
+    const reason = {
+      prepare: "再起動の準備に失敗しました。",
+      handoff: "再起動処理を開始できませんでした。",
+      codex: "Codex の起動を確認できませんでした。",
+      runner: "Bitty Runner の起動を確認できませんでした。",
+    }[stage];
+    Alert.alert("サーバーの再起動に失敗しました", new Date(at).toLocaleString() + "\n" + reason, [{
+      text: "確認",
+      onPress: () => {
+        try { manager.send({ channel: "control", op: "restart_failure_ack", payload: { id } }); }
+        catch { shown.current = ""; }
+      },
+    }]);
+  }, [enabled, appState, connectionState, restartFailure, manager]);
+
   const unavailable = enabled && appState === "active" && connectionState !== "ready" && connectionState !== "background";
   const [showRecovery, setShowRecovery] = useState(false);
   useEffect(() => {

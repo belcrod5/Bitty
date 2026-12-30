@@ -7,6 +7,14 @@ const operationAlerts = new Map([
   ["macos-build", { title: "macOS アプリのビルド完了", body: "Bitty のビルドと署名の確認が完了しました。" }],
 ]);
 
+const buildFailures = new Map([
+  ["prepare", "ビルドの準備に失敗しました。"],
+  ["build", "Xcode でのビルドに失敗しました。"],
+  ["verify", "ビルドしたアプリの確認に失敗しました。"],
+  ["install", "実機へのインストールに失敗しました。"],
+  ["launch", "インストール後の起動に失敗しました。"],
+]);
+
 const DEDUP_TTL_MS = 6 * 60 * 60 * 1000;
 const DEDUP_MAX_ENTRIES = 1000;
 
@@ -245,8 +253,14 @@ export function createTurnCompletionNotifier({
     });
   }
 
-  async function notifyOperationCompleted(operation) {
-    const alert = operationAlerts.get(operation);
+  async function notifyOperationCompleted(operation, stage) {
+    let alert = operationAlerts.get(operation);
+    if (operation === "ios-build-failed" || operation === "macos-build-failed") {
+      const body = buildFailures.get(stage);
+      if (!body) return null;
+      const platform = operation === "ios-build-failed" ? "iOS" : "macOS";
+      alert = { title: `${platform} アプリのビルド失敗`, body };
+    }
     if (!alert) return null;
     if (!pushEnabled || !apnsClient) return 0;
     const payload = { aps: { alert, ...pushNotificationPresentation("OPERATION_COMPLETED") } };

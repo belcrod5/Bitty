@@ -6493,7 +6493,7 @@ const handleRunnerRequest = async (req, res) => {
 
   if (req.method === "POST" && pathname === "/push/operation-completed" && req[RUNNER_AUTHENTICATION]?.local) {
     const body = await readJsonBody(req, 256).catch(() => null);
-    const sent = await turnCompletionNotifier.notifyOperationCompleted(body?.operation);
+    const sent = await turnCompletionNotifier.notifyOperationCompleted(body?.operation, body?.stage);
     if (sent === null) return json(res, 400, { error: "invalid_operation" });
     return json(res, 200, { sent });
   }
@@ -7677,6 +7677,7 @@ runnerWsServer.on("connection", (ws, req) => {
       connectionId,
       channels: Array.from(RUNNER_WS_CHANNELS),
       supportedControlEvents: ["session_children_changed"],
+      restartFailure: req?.[RUNNER_AUTHENTICATION] ? runnerRestart.unreadFailure() : undefined,
     },
   });
 
@@ -7691,6 +7692,10 @@ runnerWsServer.on("connection", (ws, req) => {
     }
 
     const message = parsed.message;
+    if (message.channel === "control" && message.op === "restart_failure_ack" && req?.[RUNNER_AUTHENTICATION]) {
+      runnerRestart.acknowledgeFailure(message.payload?.id);
+      return;
+    }
     if (appControlService.handleMessage(ws, message, req[RUNNER_AUTHENTICATION])) {
       if (message.op === "app.control.register") browserControlService.disconnect(ws);
       else if (message.op === "app.control.update") browserControlService.refreshConnection(ws);
@@ -10355,6 +10360,7 @@ export const __TESTING__ = {
   createCodexRelayContext,
   pickBestRelayForThread,
   runnerWsServer,
+  runnerRestart,
   voiceContextService,
   consultationService,
   broadcastConsultationChanged,

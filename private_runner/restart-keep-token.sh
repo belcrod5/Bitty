@@ -4,6 +4,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
+if [[ "${BITTY_RUNNER_LOGIN:-0}" != 1 ]]; then
+  # exec transfers failure reporting to run-local.sh.
+  trap 'if [[ $? != 0 ]]; then node "$SCRIPT_DIR/tools/notify-operation.mjs" runner-failure prepare >&2 || :; fi' EXIT
+fi
+
 # Only the ordinary full restart goes through Launch Services. Keep special
 # modes, scripts outside the app-enabled checkout, and uninstalled Macs on CLI.
 if [[ "${BITTY_RUNNER_APP:-}" == 1 ]]; then
@@ -19,7 +24,8 @@ elif [[ "$OSTYPE" == darwin* && -f "$SCRIPT_DIR/native/macos-runner/Info.plist" 
       exit 1
     fi
     /usr/bin/codesign --verify --strict -R '=identifier "com.bitty.private-runner.launcher" and anchor apple generic' "$runner_app"
-    exec /usr/bin/open -g -a "$runner_app" "$SCRIPT_DIR/restart-keep-token.sh"
+    /usr/bin/open -g -a "$runner_app" "$SCRIPT_DIR/restart-keep-token.sh"
+    exit 0
   fi
 fi
 

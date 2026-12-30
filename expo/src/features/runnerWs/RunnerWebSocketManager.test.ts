@@ -1489,8 +1489,11 @@ test("control event support follows each connection's ready advertisement", asyn
   const manager = createManager();
   const first = nextSocket();
   const connect = manager.connect(); first.open();
-  first.message({ channel: "control", op: "ready", payload: { supportedControlEvents: ["session_children_changed"] } });
+  const restartFailure = { id: "id", at: "2026-01-01T00:00:00.000Z", stage: "handoff" };
+  first.message({ channel: "control", op: "ready", payload: { supportedControlEvents: ["session_children_changed"], restartFailure } });
   await connect;
+  first.message({ channel: "control", op: "pong" });
+  expect(manager.getSnapshot().restartFailure).toEqual(restartFailure);
   expect(manager.getSnapshot().supportedControlEvents).toEqual(["session_children_changed"]);
   manager.disconnect();
   const second = nextSocket();
@@ -1498,6 +1501,7 @@ test("control event support follows each connection's ready advertisement", asyn
   second.message({ channel: "control", op: "ready" });
   await reconnect;
   expect(manager.getSnapshot().supportedControlEvents).toEqual([]);
+  expect(manager.getSnapshot().restartFailure).toBeUndefined();
   manager.disconnect();
 });
 

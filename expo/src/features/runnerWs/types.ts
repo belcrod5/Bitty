@@ -66,6 +66,7 @@ export type RunnerWsConnectionSnapshot = {
   bufferedAmount?: number;
   serverStatus?: RunnerWsServerStatus;
   supportedControlEvents?: string[];
+  restartFailure?: { id: string; at: string; stage: "prepare" | "handoff" | "codex" | "runner" };
 };
 
 export type RunnerWsServerStatus = {
