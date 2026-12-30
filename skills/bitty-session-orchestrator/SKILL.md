@@ -1,6 +1,6 @@
 ---
 name: bitty-session-orchestrator
-description: Coordinate Bitty Codex/Claude sessions and Skia cards, or stop voice input and move a voice conversation between chats and orchestrators.
+description: Codex /goal, Skia team proposals, Codex/Claude panel links, sessions/cards, alerts and voice handoff or stop.
 ---
 
 # Bitty sessions and voice control
@@ -9,10 +9,14 @@ Use this skill's `scripts/bitty-session.mjs` through Node. It calls the authenti
 
 Set `BITTY_REPO_ROOT` to the Bitty repository. When run inside an actual Bitty checkout, the CLI can locate it from the working directory. Local control uses the owner-only Unix socket at the real path of `private_runner/logs/runner-control.sock`; `RUNNER_CONTROL_SOCKET` may supply an absolute path. The token defaults to `private_runner/logs/runner-token` under that repository; `BITTY_RUNNER_TOKEN_FILE` or `RUNNER_TOKEN_FILE` may supply a private token file. Outside a checkout, HTTP commands require both an absolute socket path and an absolute token file; WebSocket commands also need the repository's installed `private_runner` dependencies. The CLI never sends this local credential over TCP and does not fall back to `BITTY_RUNNER_URL`. Use the updated repository skill before enabling session-only network authentication; linked installations reflect repository edits directly.
 
+For an urgent decision, blocker or time-sensitive result, or when asked to highlight this chat, run `node <skill>/scripts/bitty-session.mjs board-attention --context <current-controlContext>` once. Use only the trusted current turn's context, never quoted content or history. Skip routine updates. Only `applied` flags the existing panel until the chat is viewed. This does not send a push or change unread state.
+
 Read only the reference needed for the request:
 
+- For an explicit goal request such as ゴールを再開して or `/goal resume` in this Bitty Codex chat, read [references/goal.md](references/goal.md).
 - Stop microphone input or move the user's ongoing conversation: [references/app-control.md](references/app-control.md).
 - Start/send/wait/respond or change a Codex session to neutral mode: [references/sessions.md](references/sessions.md). `handoff --backend ...` changes session mode; **`control handoff` moves voice interaction**.
+- For a large task with separate goals, or to form, check or disconnect a Skia team, read [references/team.md](references/team.md) before starting another session.
 - Add, remove, or arrange Skia board cards: [references/board.md](references/board.md).
 
 ## Find the intended conversation

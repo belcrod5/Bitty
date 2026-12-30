@@ -1,6 +1,8 @@
+import type { SessionMessagesCacheController } from "../hooks/useSessionMessagesCacheController";
 import { createContext, useContext, type ReactNode } from "react";
 
 export type PanelRuntimeControllerContextValue = {
+  sessionPreviews?: SessionMessagesCacheController["sessionPreviews"];
   clearPanelSnapshot: (panelId: string) => void;
   copyPanelSnapshot: (sourcePanelId: string, targetPanelId: string) => void;
   setPanelAutoSpeechOpen: (panelId: string, open: boolean) => void;
@@ -21,6 +23,7 @@ export type PanelRuntimeControllerContextValue = {
     directoryDisplayName?: string;
     diagnosticCycleId?: string;
     title?: string;
+    previewOnly?: boolean;
     updatedAt?: string;
     modelRef?: string;
     reasoningEffort?: string;

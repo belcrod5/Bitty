@@ -52,6 +52,7 @@ type SkiaBoardContextValue = {
   loaded: boolean;
   addSession: (target: { sessionId: string; backendId: string; directory: string }) => void;
   removeSession: (sessionId: string) => void;
+  acknowledgeAttention: (backendId: string, sessionId: string) => void;
   hasSession: (sessionId: string) => boolean;
   addDirectory: (target: { directory: string; name?: string }) => void;
   removeDirectory: (directory: string) => void;
@@ -101,6 +102,7 @@ export function SkiaBoardProvider({ children }: { children: ReactNode }) {
   const pendingOpsRef = useRef<SkiaBoardOp[]>([]);
   const flushInFlightRef = useRef(false);
   const refreshInFlightRef = useRef(false);
+  const notifiedRevisionRef = useRef(0);
   const refreshQueuedRef = useRef(false);
   const lastReadyGenerationRef = useRef(0);
   const authRef = useRef({ runnerUrl, runnerToken });
@@ -261,8 +263,14 @@ export function SkiaBoardProvider({ children }: { children: ReactNode }) {
       }
     } finally {
       flushInFlightRef.current = false;
+      // A newer board change may have landed after the POST committed but before
+      // its response arrived. Don't lose that notification or refetch our own writes.
+      if (notifiedRevisionRef.current > serverRef.current.revision && mountedRef.current) {
+        void refreshFromServer();
+      }
+      notifiedRevisionRef.current = 0;
     }
-  }, [adoptSnapshot]);
+  }, [adoptSnapshot, refreshFromServer]);
 
   // 起動時: 端末ローカル設定(文字倍率)と読み取り専用キャッシュを読み、サーバー正本を取得する。
   useEffect(() => {
@@ -307,14 +315,17 @@ export function SkiaBoardProvider({ children }: { children: ReactNode }) {
     void flushPendingOps();
   }, [flushPendingOps, refreshFromServer, runnerToken, runnerUrl]);
 
-  // 他デバイスの変更通知。送信中はflush側の409処理に任せる。保留opが残っている
+  // 他デバイスの変更通知。送信中に受け取ったrevisionはflush完了後に照合する。保留opが残っている
   // (前回送信失敗など)なら、接続が生きている合図なので再送を優先する。
   useEffect(() => runnerWebSocketManager.subscribe(
     { channel: "control", op: "skia_board_updated" },
     (message) => {
       const revision = Number((message.payload as { revision?: unknown } | undefined)?.revision);
       if (Number.isInteger(revision) && revision === serverRef.current.revision) return;
-      if (flushInFlightRef.current) return;
+      if (flushInFlightRef.current) {
+        if (Number.isInteger(revision)) notifiedRevisionRef.current = Math.max(notifiedRevisionRef.current, revision);
+        return;
+      }
       if (pendingOpsRef.current.length > 0) {
         void flushPendingOps();
         return;
@@ -371,6 +382,13 @@ export function SkiaBoardProvider({ children }: { children: ReactNode }) {
       card: { kind: "session", sessionId, backendId, directory },
     }]);
   }, [dispatchOps]);
+  const acknowledgeAttention = useCallback((backendId: string, sessionId: string) => {
+    const card = state?.cards.find((entry) => entry.kind === "session"
+      && entry.backendId === backendId && entry.sessionId === sessionId);
+    if (card?.kind === "session" && card.attentionId) {
+      dispatchOps([{ type: "acknowledgeAttention", attentionId: card.attentionId }]);
+    }
+  }, [dispatchOps, state]);
   const removeSession = useCallback((sessionId: string) => {
     dispatchOps([{ type: "removeCard", cardId: `session:${String(sessionId || "").trim()}` }]);
   }, [dispatchOps]);
@@ -488,6 +506,7 @@ export function SkiaBoardProvider({ children }: { children: ReactNode }) {
   const value = useMemo<SkiaBoardContextValue>(() => ({
     state,
     loaded,
+    acknowledgeAttention,
     addSession,
     removeSession,
     hasSession,
@@ -508,6 +527,7 @@ export function SkiaBoardProvider({ children }: { children: ReactNode }) {
     tidyCards,
     setCardTextScale,
   }), [
+    acknowledgeAttention,
     addDirectory,
     addFile,
     addSession,

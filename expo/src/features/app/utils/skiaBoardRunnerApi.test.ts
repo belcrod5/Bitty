@@ -24,7 +24,7 @@ test("fetchSkiaBoard normalizes the snapshot and strips the trailing slash", asy
     initialized: true,
     revision: 3,
     board: {
-      cards: [{ sessionId: "session-1", col: 0, row: 1, directory: "/w", backendId: "codex" }],
+      cards: [{ sessionId: "session-1", col: 0, row: 1, directory: "/w", backendId: "codex", attentionId: "alert" }],
       sections: [],
       excludedSessionIds: [],
       ingestedUpdatedAtMs: 10,
@@ -42,6 +42,7 @@ test("fetchSkiaBoard normalizes the snapshot and strips the trailing slash", asy
     sessionId: "session-1",
     directory: "/w",
     backendId: "codex",
+    attentionId: "alert",
     col: 0,
     row: 1,
   }]);

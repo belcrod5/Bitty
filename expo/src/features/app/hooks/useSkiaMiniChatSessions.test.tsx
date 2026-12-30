@@ -261,6 +261,33 @@ function BoardWrapper({ children }: PropsWithChildren) {
 }
 
 describe("useSkiaMiniChatSessions", () => {
+  it("keeps a new signal received during acknowledgement, without changing unread", async () => {
+    const card = { ...sessionCard("session-1", 0, 0), backendId: "codex" };
+    seedRunnerBoard([{ ...card, attentionId: "first" }]);
+    mockConversation([{ ...session(1), lastReadAt: session(1).updatedAt }]);
+    const { result } = await renderHook(() => ({
+      panel: useSkiaMiniChatSessions().sessions[0],
+      board: useSkiaBoard(),
+    }), { wrapper: BoardWrapper });
+    await flush();
+    expect(result.current.panel).toMatchObject({ needsAttention: true, unread: false });
+    await act(async () => result.current.board.acknowledgeAttention("claude", "session-1"));
+    expect(mockPostSkiaBoardOps).not.toHaveBeenCalled();
+    const pending = deferred<Awaited<ReturnType<typeof postSkiaBoardOps>>>();
+    mockPostSkiaBoardOps.mockReturnValueOnce(pending.promise);
+    await act(async () => result.current.board.acknowledgeAttention("codex", "session-1"));
+    expect(result.current.panel.needsAttention).toBe(false);
+    expect(mockPostSkiaBoardOps.mock.calls[0][1].ops).toEqual([{ type: "acknowledgeAttention", attentionId: "first" }]);
+    runnerStore = { initialized: true, revision: 3, board: boardOf([{ ...card, attentionId: "second" }]) };
+    await act(async () => {
+      mockWsEmitter.handlers.forEach((handler) => handler({ payload: { revision: 3 } }));
+      pending.resolve({ status: "ok", snapshot: { initialized: true, revision: 2, board: boardOf([card]) } });
+    });
+    await flush();
+    expect(result.current.panel).toMatchObject({ needsAttention: true, unread: false });
+    expect(result.current.board.state?.cards[0]).toMatchObject({ attentionId: "second" });
+  });
+
   it("marks a read card before panel hydration, independent of unread state and backend collisions", async () => {
     seedRunnerBoard([sessionCard("session-1", 0, 0), sessionCard("session-2", 1, 0)]);
     mockConversation([{ ...session(1), lastReadAt: session(1).updatedAt }, session(2)]);
@@ -1485,4 +1512,100 @@ test("keeps a single origin's cached card while every missing origin is pending"
   expect(result.current.sessions).toHaveLength(1);
   expect(result.current.sessions[0].title).toBe("Archived title");
   expect(mockFetchSkiaBoardSessionSummaries).toHaveBeenCalledTimes(1);
+});
+
+const previousPreview = {
+  sessionId: "archived", backendId: "codex", directory: "/workspace", directoryName: "Workspace",
+  title: "Saved title", updatedAt: "2026-06-01", unread: true, lastMessageContent: "Saved message",
+};
+
+test("restores previews without hydrating stale cards, then applies the latest list and history", async () => {
+  const hydrate = jest.fn().mockResolvedValue("applied");
+  const read = jest.fn().mockResolvedValue([previousPreview]);
+  mockUsePanelRuntimeController.mockReturnValue({ clearPanelSnapshot: jest.fn(), hydratePanelFromSessionHistory: hydrate,
+    sessionPreviews: { read, update: jest.fn() } } as never);
+  let lastMessageContent = "";
+  mockUsePanelRuntimeStore.mockReturnValue({ getPreview: () => ({
+    selectedSessionId: "archived", lastMessageContent, isHydrating: !lastMessageContent,
+  }) } as never);
+  seedRunnerBoard([archivedCard]);
+  mockConversation([], { directorySessionsById: {} });
+  const { result, rerender } = await renderHook(() => useSkiaMiniChatSessions(), { wrapper: BoardWrapper });
+  await flush();
+  expect(result.current.sessions).toMatchObject([{ title: "Saved title", unread: true, lastMessageContent: "Saved message" }]);
+  expect(hydrate).not.toHaveBeenCalled();
+  mockConversation([{ ...session(1), sessionId: "archived", lastReadAt: session(1).updatedAt }]);
+  await rerender(undefined as never); await flush();
+  expect(hydrate).toHaveBeenCalledTimes(1);
+  expect(result.current.sessions).toMatchObject([{ title: "Title 1", unread: false, lastMessageContent: "Saved message" }]);
+  lastMessageContent = "Fresh message";
+  mockUsePanelRuntimeStore.mockReturnValue({ getPreview: () => ({
+    selectedSessionId: "archived", lastMessageContent, isHydrating: false,
+  }) } as never);
+  await rerender(undefined as never);
+  expect(result.current.sessions).toMatchObject([{ title: "Title 1", unread: false, lastMessageContent }]);
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+test.each(["backend", "path", "owner", "absent"])("does not resurrect an old preview after a %s change", async (change) => {
+  const read = deferred<typeof previousPreview[]>();
+  const controller = { clearPanelSnapshot: jest.fn(), hydratePanelFromSessionHistory: jest.fn(), sessionPreviews: { read: () => read.promise, update: jest.fn() } };
+  mockUsePanelRuntimeController.mockReturnValue(controller as never);
+  seedRunnerBoard([archivedCard]);
+  mockConversation([], change === "absent" ? {} : { directorySessionsById: {} });
+  const { result, rerender } = await renderHook(() => useSkiaMiniChatSessions(), { wrapper: BoardWrapper });
+  await flush();
+  if (change === "owner") {
+    mockUsePanelRuntimeController.mockReturnValue({ ...controller, sessionPreviews: undefined } as never);
+    await rerender(undefined as never);
+  }
+  await act(async () => read.resolve([{
+    ...previousPreview, backendId: change === "backend" ? "claude" : "codex",
+    directory: change === "path" ? "/other" : "/workspace",
+  }]));
+  await flush();
+  expect(result.current.sessions).toEqual([]);
+  expect(controller.hydratePanelFromSessionHistory).not.toHaveBeenCalled();
+});
+
+test("limits background history concurrency and finishes queued cards when the list changes", async () => {
+  const entries = Array.from({ length: 8 }, (_, index) => session(index + 1));
+  const first = deferred<"applied">();
+  const hydrate = jest.fn(() => first.promise);
+  mockUsePanelRuntimeController.mockReturnValue({ clearPanelSnapshot: jest.fn(), hydratePanelFromSessionHistory: hydrate } as never);
+  seedRunnerBoard(entries.map(({ sessionId }, index) => sessionCard(sessionId, index, 0)));
+  mockConversation(entries);
+  const { result, rerender } = await renderHook(() => useSkiaMiniChatSessions(), { wrapper: BoardWrapper });
+  await flush();
+  expect(hydrate).toHaveBeenCalledTimes(5);
+  mockConversation(entries.slice(0, 7));
+  await rerender(undefined as never);
+  expect(hydrate).toHaveBeenCalledTimes(5);
+  mockUsePanelRuntimeStore.mockReturnValue({ getPreview: (panelId: string) => ({
+    selectedSessionId: "session-6", isResponding: panelId.endsWith("session-6"),
+  }) } as never);
+  await rerender(undefined as never);
+  await act(async () => first.resolve("applied")); await flush();
+  expect(hydrate).toHaveBeenCalledTimes(6);
+  expect(hydrate).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: "session-7" }));
+  expect(result.current.hydratingPanelCount).toBe(0);
+});
+
+
+test("keeps a newer list and verified history when an old index resolves late", async () => {
+  const delayed = deferred<typeof previousPreview[]>();
+  const update = jest.fn();
+  mockUsePanelRuntimeController.mockReturnValue({
+    clearPanelSnapshot: jest.fn(), hydratePanelFromSessionHistory: jest.fn().mockResolvedValue("applied"),
+    sessionPreviews: { read: () => delayed.promise, update },
+  } as never);
+  seedRunnerBoard([archivedCard]);
+  mockConversation([{ ...session(1), sessionId: "archived", lastReadAt: session(1).updatedAt }]);
+  const { result } = await renderHook(() => useSkiaMiniChatSessions(), { wrapper: BoardWrapper });
+  await flush();
+  const before = result.current.sessions[0];
+  expect(before).toMatchObject({ unread: false, title: "Title 1", lastMessageContent: "Last message archived" });
+  await act(async () => delayed.resolve([previousPreview]));
+  expect(result.current.sessions[0]).toBe(before);
+  expect(update).toHaveBeenCalledWith([expect.objectContaining({ unread: false, title: "Title 1" })], new Set());
 });

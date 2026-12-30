@@ -5,47 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createSttCorrectionService, createSttCorrectionHttpHandler } from "../src/stt-correction.mjs";
-
-function fakeClient(answer = { changed: true, text: "補正した文章" }, { tool = false, hold = false } = {}) {
-  const calls = [];
-  let listener = () => {};
-  let closeCount = 0;
-  let resolveCompletion = () => {};
-  return {
-    calls,
-    get closeCount() { return closeCount; },
-    openPromise: Promise.resolve(),
-    notify() {},
-    close() { closeCount += 1; resolveCompletion(); },
-    addNotificationListener(next) { listener = next; return () => { listener = () => {}; }; },
-    addServerRequestHandler() { return () => {}; },
-    waitForTurnCompletion() { return { promise: hold ? new Promise((resolve) => { resolveCompletion = resolve; })
-      : Promise.resolve(), expect() {} }; },
-    async request(method, params) {
-      calls.push({ method, params });
-      if (method === "config/read") return { config: { mcp_servers: { connected: { enabled: true } } } };
-      if (method === "thread/start") return { thread: { id: "scratch-thread", ephemeral: true } };
-      if (method === "mcpServerStatus/list") return { data: [{ runtimeStatus: "disabled",
-        tools: {}, resources: [], resourceTemplates: [] }], nextCursor: null };
-      if (method === "turn/start") {
-        if (hold) return { turn: { id: "scratch-turn" } };
-        listener("item/completed", { threadId: "other-thread", turnId: "other-turn",
-          item: { type: "agentMessage", text: "unrelated" } });
-        listener("item/completed", { threadId: "scratch-thread",
-          item: { type: "agentMessage", phase: "commentary", text: "working" } });
-        listener("item/completed", { threadId: "scratch-thread", item: { type: "reasoning" } });
-        if (tool) listener("item/started", { threadId: "scratch-thread", item: { type: "commandExecution" } });
-        listener("item/completed", { threadId: "scratch-thread",
-          item: { type: "agentMessage", phase: "final_answer", text: JSON.stringify(answer) } });
-        listener("turn/completed", { threadId: "scratch-thread", status: "completed" });
-        return { turn: { id: "scratch-turn" } };
-      }
-      if (method === "model/list") return { data: [{ model: "gpt-6-luna", displayName: "Luna",
-        supportedReasoningEfforts: [{ reasoningEffort: "low" }] }], nextCursor: null };
-      return {};
-    },
-  };
-}
+import { fakeClient } from "./helpers/structured-codex-client.mjs";
 
 test("corrects with isolated ephemeral turn, structured output, and bounded untrusted context", async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "bitty-stt-correction-"));
@@ -63,6 +23,7 @@ test("corrects with isolated ephemeral turn, structured output, and bounded untr
   assert.equal(thread.config.mcp_servers.connected.enabled, false);
   assert.equal(thread.config.features.shell_tool, false);
   assert.equal(thread.config.features.hooks, false);
+  assert.equal(thread.config.web_search, "disabled");
   assert.equal(thread.config.project_doc_max_bytes, 0);
   assert.equal(turn.model, "gpt-6-luna");
   assert.equal(turn.effort, "low");
@@ -111,7 +72,7 @@ test("abort interrupts the ephemeral turn and discards a late answer", async (t)
   const result = service.correct({ text: "元", context: [] }, controller.signal);
   while (!client.calls.some((call) => call.method === "turn/start")) await new Promise(setImmediate);
   controller.abort();
-  await assert.rejects(result, /correction_turn_failed/);
+  await assert.rejects(result, /codex_turn_failed/);
   assert.deepEqual(client.calls.find((call) => call.method === "turn/interrupt")?.params,
     { threadId: "scratch-thread", turnId: "scratch-turn" });
   assert.ok(client.closeCount);
@@ -137,7 +98,7 @@ test("abort while turn/start is pending waits for its ID and then interrupts", a
   controller.abort();
   assert.equal(client.closeCount, 0);
   resolveStart({ turn: { id: "scratch-turn" } });
-  await assert.rejects(result, /correction_cancelled/);
+  await assert.rejects(result, /codex_cancelled/);
   assert.deepEqual(client.calls.find((call) => call.method === "turn/interrupt")?.params,
     { threadId: "scratch-thread", turnId: "scratch-turn" });
   assert.ok(client.closeCount);
@@ -148,7 +109,8 @@ test("rejects malformed output and tool activity instead of sending guessed text
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   for (const [answer, options] of [
     [{ changed: false, text: "different" }, {}],
-    [{ changed: true, text: "補正" }, { tool: true }],
+    [{ changed: true, text: "補正" }, { tool: "commandExecution" }],
+    [{ changed: true, text: "補正" }, { tool: "webSearch" }],
   ]) {
     const client = fakeClient(answer, options);
     const service = createSttCorrectionService({ createClient: () => client,

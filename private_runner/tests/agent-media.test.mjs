@@ -282,6 +282,21 @@ function runtimeForHistory(media, cwd, rows, pageMetadata = {}) {
   });
 }
 
+test("Codex history preserves inherited commands and their exit status", async (t) => {
+  const { directory, media } = await fixture(t);
+  const runtime = runtimeForHistory(media, directory, () => [
+    { itemId: "parent", role: "assistant", inheritedFromParent: true, commandExecution: { command: "ls", status: "failed", exitCode: 2 } },
+    { itemId: "child", role: "assistant", commandExecution: { command: "pwd", status: "running", exitCode: null } },
+  ]);
+  t.after(() => runtime.close());
+  const sessionRef = { backendId: "codex", nativeSessionId: "session-1" };
+  const { items } = await runtime.service.readHistory({ sessionRef, limit: 20 }, { subjectId: "owner" });
+  assert.equal(items[0].inheritedFromParent, true);
+  assert.equal(items[0].content[0].exitCode, 2);
+  assert.equal(items[1].content[0].status, "running");
+  assert.equal(items[1].content[0].exitCode, undefined);
+});
+
 test("image-only history pairs use exact operation paths and keep stable IDs across pages", async (t) => {
   const { directory, media, uploaded } = await fixture(t);
   const inputRows = [];
@@ -302,6 +317,57 @@ test("image-only history pairs use exact operation paths and keep stable IDs acr
     assert.equal(page.items.every((item) => item.mediaSnapshotRevision === page.mediaRevision), true);
     assert.equal(JSON.stringify(page).includes(path.join(directory, "media", "inputs")), false, "private input paths are not serialized");
   }
+});
+
+test("a delta restores every image-only input beyond the first 128 native paths", async (t) => {
+  const { directory, media, uploaded } = await fixture(t);
+  const scope = { owner: "owner", backendId: "codex", sessionId: "session-1" };
+  const mediaIds = [uploaded.mediaId];
+  for (let i = 2; i <= 8; i++) {
+    const image = await media.upload({ owner: scope.owner, uploadId: `upload-${i}`, data: Buffer.from(`image-${i}`) });
+    mediaIds.push(image.mediaId);
+  }
+  const rows = [];
+  for (let i = 0; i < 17; i++) {
+    const operationId = `op-${i}`;
+    const input = await media.pinInput({ ...scope, operationId, text: "", mediaIds });
+    await media.bindInput({ ...scope, operationId, accepted: true });
+    rows.push({ itemId: `prompt-${i}`, role: "assistant", content: "", nativeImagePaths: Object.values(input.paths) },
+      { itemId: `reply-${i}`, role: "assistant", content: "done" });
+  }
+  const runtime = runtimeForHistory(media, directory, () => rows);
+  t.after(() => runtime.close());
+  const sessionRef = { backendId: "codex", nativeSessionId: scope.sessionId };
+  const { items } = await runtime.service.readHistory({ sessionRef, sinceCursor: "before", limit: 500 }, { subjectId: scope.owner });
+  assert.equal(items.length, 34);
+  for (let i = 0; i < 17; i++) {
+    assert.equal(items[i * 2].id, `media-operation:op-${i}`);
+    assert.equal(items[i * 2].role, "user");
+    assert.deepEqual(items[i * 2].content.map((block) => block.mediaId), mediaIds);
+    assert.equal(items[i * 2 + 1].id, `reply-${i}`);
+  }
+});
+
+test("delta boundary repairs share the new rows' media revision without raising the public snapshot limit", async (t) => {
+  const { directory, media, uploaded } = await fixture(t);
+  const scope = { owner: "owner", backendId: "codex", sessionId: "session-1" };
+  await media.pinInput({ ...scope, operationId: "last", text: "", mediaIds: [uploaded.mediaId] });
+  await media.bindInput({ ...scope, operationId: "last", accepted: true });
+  const rows = Array.from({ length: 69 + 60 }, (_, i) => ({
+    itemId: i === 128 ? "media-operation:last" : `row-${i}`, role: "assistant", content: "text",
+    ...(i < 69 ? { replacesItemId: `old-${i}` } : {}),
+  }));
+  assert.throws(() => media.snapshot({ ...scope, itemIds: rows.map((row) => row.itemId) }), { code: "invalid_media_page" });
+  const runtime = runtimeForHistory(media, directory, () => rows, { latestCursor: "after", moreAfter: true });
+  t.after(() => runtime.close());
+  const sessionRef = { backendId: "codex", nativeSessionId: scope.sessionId };
+  const page = await runtime.service.readHistory({ sessionRef, sinceCursor: "before", limit: 500 }, { subjectId: scope.owner });
+  assert.equal(page.items.length, rows.length);
+  assert.equal(page.items[68].replacesItemId, "old-68");
+  assert.equal(page.items.at(-1).content.at(-1).mediaId, uploaded.mediaId);
+  assert.ok(page.items.every((item) => item.mediaSnapshotRevision === page.mediaRevision));
+  assert.equal(page.newerCursor, "after");
+  assert.equal(page.moreAfter, true);
 });
 
 test("reverse history keeps oversized image records lightweight and does not pair different image-only inputs", async (t) => {

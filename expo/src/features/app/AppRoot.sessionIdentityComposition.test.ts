@@ -20,6 +20,11 @@ test("keeps the resolved Backend identity through popup and selected-session rea
   expect(markUnreadComposition).toContain("backendId: llmBackend");
 });
 
+test("limits selected history retries to the current restore request", () => {
+  const source = readFileSync(`${__dirname}/AppRoot.tsx`, "utf8");
+  expect(source).toMatch(/fetchRunnerSessionMessagesCached\(nextSessionId, directory, \{[^}]*isCurrentHydration: isLatestRestoreRequest/);
+});
+
 test("bounds custom title overrides before every panel snapshot update", () => {
   const source = readFileSync(`${__dirname}/AppRoot.tsx`, "utf8");
   const overrideProjectionStart = source.indexOf("let overrideTitle = \"\";");

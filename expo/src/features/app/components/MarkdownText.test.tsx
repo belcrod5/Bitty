@@ -101,11 +101,15 @@ describe("Markdown image sources", () => {
 describe("Markdown image popup", () => {
   beforeEach(() => { mockImageViewerProps = null; });
 
-  it("opens the tapped parsed image with the authenticated source and closes it", async () => {
-    const path = "/Volumes/SSD-500GB-SanDisk/work/shape管理/変更後.png";
+  const path = "/tmp/写真/変更後.png";
+  it.each([
+    ["standalone", `![変更後](<${path}>)`],
+    ["table", `| 左 | 右 |\n|---|---|\n| ![変更前](/tmp/before.jpg) | ![変更後](${path}) |`],
+  ])("opens the tapped %s image with the authenticated source and closes it", async (_, content) => {
     const source = { uri: "https://runner.test/image", headers: { authorization: "Bearer secret" } };
     const resolver = jest.fn(() => source);
-    await render(<MarkdownText content={`![変更後](<${path}>)`} tone="assistant" textStyle={{}} resolveImageSource={resolver} />);
+    await render(<MarkdownText content={content} tone="assistant" textStyle={{}} resolveImageSource={resolver} />);
+    expect(mockMarkdownProps.markdown).toBe(content);
     expect(mockImageViewerProps).toBeNull();
     await act(() => mockMarkdownProps.onImagePress({ url: path }));
     expect(resolver).toHaveBeenCalledWith(path);

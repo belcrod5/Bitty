@@ -65,6 +65,17 @@ describe("findFreeSkiaBoardCell", () => {
   });
 });
 
+test("keeps only distinct links between present sessions and forgets links on removal", () => {
+  const link = { from: "a", to: "b" };
+  const board = parseSkiaBoardState({
+    cards: [sessionCard("a", 0, 0), sessionCard("b", 1, 0), sessionCard("c", 0, 1)],
+    links: [null, link, { from: "b", to: "a" }, { from: "a", to: "a" },
+      { from: "a", to: "missing" }, { from: "b", to: "c" }],
+  })!;
+  expect(board.links).toEqual([link, { from: "b", to: "c" }]);
+  expect(removeSkiaBoardSession(board, "c").links).toEqual([link]);
+});
+
 describe("removeSkiaBoardSession", () => {
   it("removes the card and prevents automatic re-addition", () => {
     const state: SkiaBoardState = {

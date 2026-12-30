@@ -1,7 +1,8 @@
-import { fireEvent, render, waitFor } from "@testing-library/react-native";
+import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { ChatMediaImages } from "./ChatMediaImages";
 
 const mockAcquire = jest.fn();
+jest.mock("../networkState");
 jest.mock("../utils/chatMediaThumbnailCache", () => ({ acquireChatThumbnail: (...args: unknown[]) => mockAcquire(...args) }));
 jest.mock("./ImageViewer", () => ({ ImageViewer: ({ source }: { source: { uri: string } }) => {
   const { View } = require("react-native"); return <View testID="original-viewer" source={source} />;
@@ -23,4 +24,21 @@ test("history keeps thumbnail-only loading and closes its original viewer when d
   expect(view.queryByTestId("original-viewer")).toBeNull();
   expect(JSON.stringify(view.toJSON())).not.toContain("file:///cache/thumbnail"); expect(release).toHaveBeenCalledTimes(1);
   await view.unmount();
+});
+
+test("decode failure discards the bad preview and tap reloads the thumbnail without opening the original", async () => {
+  jest.useFakeTimers();
+  const release = jest.fn(), invalidate = jest.fn();
+  mockAcquire.mockReset().mockResolvedValueOnce({ uri: "file:///corrupt", release, invalidate })
+    .mockRejectedValueOnce({ status: 403 }).mockResolvedValue({ uri: "file:///repaired", release: jest.fn() });
+  const view = await render(<ChatMediaImages images={[image]} identity={identity} connection={connection} />);
+  await fireEvent(view.getByLabelText("画像プレビュー"), "error");
+  expect(release).toHaveBeenCalledTimes(1);
+  expect(invalidate).toHaveBeenCalledTimes(1);
+  await act(() => jest.advanceTimersByTimeAsync(1000));
+  await fireEvent.press(view.getByText("タップして再読み込み"));
+  expect(view.getByLabelText("画像プレビュー").props.source.uri).toBe("file:///repaired");
+  expect(view.queryByTestId("original-viewer")).toBeNull();
+  await view.unmount();
+  jest.useRealTimers();
 });

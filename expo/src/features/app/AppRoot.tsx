@@ -4,6 +4,7 @@ import { getVoiceControl } from "../appControl/voiceControl";
 import { useBrowserControl } from "./hooks/useBrowserControl";
 import { BrowserControlContext } from "./contexts/BrowserControlContext";
 import { RunnerLoginScreen } from "./screens/RunnerLoginScreen";
+import { useAutomaticCallerSync } from "../callerId/callerDirectory";
 import { useAlarmSync } from "../alarms/alarmService";
 import { useRunnerSessionLifecycle } from "./hooks/useRunnerSessionLifecycle";
 import { WidgetSnapshotPublisher } from "./components/WidgetSnapshotPublisher";
@@ -296,6 +297,7 @@ import {
   buildRestoredPanelConversation,
   buildRestoredSessionRuntimeSnapshot,
   deriveRestoredSessionThreadStatusType,
+  reconcileRestoredTurn,
   projectRestoredRuntimeStatusToConversation,
 } from "./utils/sessionRestoreRuntimeSnapshot";
 import {
@@ -657,6 +659,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     sessionToken: runnerToken,
     onSessionInvalid,
   });
+  useAutomaticCallerSync(settingsLoaded && runnerSessionVerified);
   useAlarmSync({ runnerUrl, runnerToken: runnerSessionVerified ? runnerToken : "" }, runnerWebSocketManager);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sessionDeepLinkJumpTarget, setSessionDeepLinkJumpTarget] =
@@ -827,7 +830,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
   });
   // /session-messages のメモリ+ファイルキャッシュ。キャッシュがあれば sinceCursor 差分
   // 取得に置き換わる。olderページング(cursor指定)は素通しで従来どおりサーバーへ。
-  const { fetchRunnerSessionMessagesCached } = useSessionMessagesCacheController({
+  const { fetchRunnerSessionMessagesCached, sessionPreviews } = useSessionMessagesCacheController({
     runnerUrl, runnerToken, manager: runnerWebSocketManager,
     fetchSessionMessages: fetchRunnerSessionMessages,
     onSessionDiagLog: handleSessionDiagLog,
@@ -2069,12 +2072,16 @@ function AppContent({ onReady }: { onReady?: () => void }) {
   );
   const sessionNotificationLifecycle = useSessionNotificationLifecycleController({
     refreshStaleDirectorySessions,
-    getPopupSessionTarget: () => ({
-      backendId: String(panelRuntimeEntriesByIdRef.current[drawerSessionPopupPanelId]?.snapshot?.backendId || "codex").trim() || "codex",
-      sessionId: parseOptionalSessionId(panelRuntimeEntriesByIdRef.current[drawerSessionPopupPanelId]?.snapshot?.selectedSessionId),
-      directory: String(panelRuntimeEntriesByIdRef.current[drawerSessionPopupPanelId]?.snapshot?.selectedDirectoryPath || "").trim(),
-      isHydrating: panelRuntimeEntriesByIdRef.current[drawerSessionPopupPanelId]?.snapshot?.isHydrating === true,
-    }),
+    getPopupSessionTarget: () => {
+      const snapshot = panelRuntimeEntriesByIdRef.current[drawerSessionPopupPanelId]?.snapshot;
+      return {
+        backendId: String(snapshot?.backendId || "codex").trim() || "codex",
+        sessionId: parseOptionalSessionId(snapshot?.selectedSessionId),
+        directory: String(snapshot?.selectedDirectoryPath || "").trim(),
+        isHydrating: snapshot?.isHydrating === true,
+        historyVerified: snapshot?.historyVerified,
+      };
+    },
     getRunnerHttpAuth,
     normalizedLlmDirectoryForRequest,
     registeredDirectoryPaths,
@@ -2245,7 +2252,11 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       });
       if (!isLatestRestoreRequest()) return false;
       markSessionRestoreThreadReadStarted(perf);
-      const restored = await fetchRunnerSessionMessagesCached(nextSessionId, directory, { backendId });
+      const fetched = await fetchRunnerSessionMessagesCached(nextSessionId, directory, {
+        backendId,
+        isCurrentHydration: isLatestRestoreRequest,
+      });
+      const restored = reconcileRestoredTurn(fetched, getConversationRuntimeSnapshot(nextSessionId)?.request);
       const restoredDirectory = parseLlmDirectory(restored.cwd || directory);
       logSessionRestoreThreadReadDone({
         logSessionDiag,
@@ -2268,7 +2279,6 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         sessionSwitchToastText,
       } = buildRestoredSessionState({
         restored: { ...restored, backendId: restored.backendId || backendId },
-        buildConversationMessage,
         modelOptions,
         modelRef,
         reasoningEffort,
@@ -2351,6 +2361,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         preserveOtherThreadObserver: opts?.preserveLiveObserver === true,
       });
       setSelectedThreadStatusType(deriveRestoredSessionThreadStatusType(restored));
+      const applied = getConversationRuntimePreview(nextSessionId);
       applyLateActiveSessionLiveState({
         restored,
         restoredMessages,
@@ -2359,12 +2370,8 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         effectiveContextUsedPct,
         restoreReplyRequestForThread,
         setReply,
-        requestStartedAtMsAtRestoreApply: Number(
-          getConversationRuntimeSnapshot(nextSessionId)?.request?.startedAtMs
-        ) || null,
-        executionGenerationAtRestoreApply: Number(
-          getConversationRuntimeSnapshot(nextSessionId)?.executionGeneration
-        ) || 0,
+        requestStartedAtMsAtRestoreApply: applied?.requestStartedAtMs ?? null,
+        executionGenerationAtRestoreApply: applied?.executionGeneration ?? 0,
         isCurrent: isLatestRestoreRequest,
       });
       adoptRestoredSessionDirectory({
@@ -3331,7 +3338,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     }
 
     let codexRelayAttached = false;
-    if (!restoredInFlight && hasRunningTurn) {
+    if (!restoredInFlight && hasRunningTurn && !hasInFlightReplyRequestForThread(nextSessionId)) {
       codexRelayAttached = startCodexRelayObserverForSession(nextSessionId, {
         directory,
         agentBackendId: restored.sourceKind === "agent" ? restored.backendId : undefined,
@@ -3742,6 +3749,11 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     setLlmSessionRestoreError,
   });
 
+  const {
+    beginPanelHydration,
+    invalidatePanelHydration,
+    isPanelHydrationPending,
+  } = usePanelHydrationGuard();
   // バックグラウンド復帰・WS再接続時の一元再同期(ready遷移駆動)。
   // 旧AppState "active"駆動のresumeLatestSessionOnActiveを置き換える。
   // このクライアントのreply request(turn.ts)がin-flightなセッションはturn.ts自身の
@@ -3755,10 +3767,12 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     activeScreen,
     codexWsUrl,
     drawerSessionPopupPanelId,
+    isPanelHydrationPending,
     runnerWebSocketManager,
     resyncRateLimiter: resumeSyncRateLimiter,
     codexRelayObserverRef,
     panelRuntimeEntriesByIdRef,
+    getConversationRuntimePreview,
     selectedLlmSessionIdRef, selectedBackendId: llmBackend,
     llmConversationSessionIdRef,
     replyLoadingRef,
@@ -4797,10 +4811,6 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     cancelCodexQueuedTurnForMessage,
     logSessionDiag,
   });
-  const {
-    beginPanelHydration,
-    invalidatePanelHydration,
-  } = usePanelHydrationGuard();
   useEffect(() => {
     panelRuntimeEntriesByIdRef.current = panelRuntimeEntriesById;
   }, [panelRuntimeEntriesById]);
@@ -4870,7 +4880,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
   ]);
   const {
     applyActive: applyLateActiveSessionLiveState,
-    applyPanel: applyLatePanelSessionLiveState,
+    applyPanel: applyPanelSessionLiveState,
   } = useSessionLiveStateController({
     settingsLoaded,
     selectedSessionId: selectedLlmSessionId,
@@ -5420,6 +5430,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     sessionId: string;
     directory: string;
     source?: LlmSessionSource;
+    previewOnly?: boolean;
     directoryDisplayName?: string;
     diagnosticCycleId?: string;
     title?: string;
@@ -5453,10 +5464,8 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     const panelAtHydrationStart = panelRuntimeEntriesByIdRef.current[panelId]?.snapshot;
     const expectedSettingsRevision = panelAtHydrationStart?.selectedSessionId === sessionId
       ? panelAtHydrationStart.settingsRevision : undefined;
-    const runtimeAtHydrationStart = getConversationRuntimeSnapshot(sessionId);
-    const requestStartedAtMsAtHydrationStart = Number(runtimeAtHydrationStart?.request?.startedAtMs) || null;
-    const currentHydration = beginPanelHydration(panelId);
-    const isCurrentHydration = () => !params.signal?.aborted && currentHydration();
+    const runtimeAtHydrationStart = getConversationRuntimePreview(sessionId);
+    const requestStartedAtMsAtHydrationStart = runtimeAtHydrationStart?.requestStartedAtMs ?? null;
     logSessionDiag("panel_runtime_hydrate_start", {
       diagnosticCycleId,
       panelId,
@@ -5481,7 +5490,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       modelRefHint,
       reasoningEffortHint,
       contextUsedPctHint,
-      runtimeConversationMessageCount: runtimeAtHydrationStart?.conversationMessages.length ?? 0,
+      runtimeConversationMessageCount: runtimeAtHydrationStart?.messageCount ?? 0,
     }));
     logSessionDiag("mini_board_hydrate_request_received", {
       diagnosticCycleId,
@@ -5492,27 +5501,42 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       requestedModelRefHint: modelRefHint,
       requestedReasoningEffortHint: reasoningEffortHint,
     }, { throttleMs: 0, detailed: true });
+    const { isCurrent: isCurrentHydration, finish } = beginPanelHydration(panelId, params.signal);
     try {
-      const restored = await fetchRunnerSessionMessagesCached(sessionId, directory, { backendId,
-        onCached: (messages) => {
+      const restoreMessages = (rows: RunnerSessionMessagesResult["messages"]) => {
+        const messages = buildRestoredPanelConversation({ messages: rows, panelId, sessionId });
+        return {
+          rows,
+          conversation: messages.filter((message) => !message.inheritedFromParent),
+          inheritedConversation: messages.filter((message) => message.inheritedFromParent),
+        };
+      };
+      let cached: ReturnType<typeof restoreMessages> | undefined;
+      const fetched = await fetchRunnerSessionMessagesCached(sessionId, directory, {
+        backendId,
+        isCurrentHydration,
+        onCached: params.previewOnly ? undefined : (messages) => {
           if (!isCurrentHydration()) return;
-          const preview = buildRestoredPanelConversation({ messages, panelId, sessionId });
+          const preview = restoreMessages(messages);
+          cached = preview;
           setPanelRuntimeEntriesById((entries) => {
             const entry = entries[panelId];
-            if (!entry || String(entry.snapshot.selectedSessionId || "") !== sessionId) return entries;
-            return { ...entries, [panelId]: { ...entry, snapshot: { ...entry.snapshot,
-              conversationMessages: preview.filter((message) => !message.inheritedFromParent),
-              inheritedConversationMessages: preview.filter((message) => message.inheritedFromParent),
-              historyVerified: false,
+            if (!entry?.snapshot.isHydrating || entry.snapshot.selectedSessionId !== sessionId
+              || entry.snapshot.backendId !== backendId) return entries;
+            return { ...entries, [panelId]: { ...entry, historyPreview: {
+              scopeId: runnerClientStateScopeId, backendId, sessionId,
+              conversationMessages: preview.conversation,
+              inheritedConversationMessages: preview.inheritedConversation,
             } } };
           });
         },
       });
+      const runtimeForFreshness = getConversationRuntimeSnapshot(sessionId);
+      const restored = reconcileRestoredTurn(fetched, runtimeForFreshness?.request);
       const restoredSessionId = parseOptionalSessionId(restored.threadId);
       if (restoredSessionId && restoredSessionId !== sessionId) {
         throw new Error(`restored session mismatch: requested=${sessionId} received=${restoredSessionId}`);
       }
-      registerSessionHistoryPage(restoredSessionId || sessionId, restored);
       if (!isCurrentHydration()) {
         logSessionDiag("panel_runtime_hydrate_superseded", {
           diagnosticCycleId,
@@ -5524,14 +5548,11 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         return "superseded" as const;
       }
       const hydratedPanelEntry = panelRuntimeEntriesByIdRef.current[panelId];
-      if (parseOptionalSessionId(hydratedPanelEntry?.snapshot.selectedSessionId || hydratedPanelEntry?.sessionId) !== sessionId) {
+      if (hydratedPanelEntry?.snapshot.backendId !== backendId
+        || parseOptionalSessionId(hydratedPanelEntry.snapshot.selectedSessionId || hydratedPanelEntry.sessionId) !== sessionId) {
         return "superseded" as const;
       }
-      setPanelRuntimeEntriesById((entries) => {
-        const entry = entries[panelId];
-        return entry && entry.snapshot.selectedSessionId === sessionId
-          ? { ...entries, [panelId]: { ...entry, snapshot: { ...entry.snapshot, historyVerified: true } } } : entries;
-      });
+      registerSessionHistoryPage(restoredSessionId || sessionId, restored);
       const restoredContextUsedPct = clampContextUsedPct(restored.contextUsedPct);
       const contextUsedPct = restoredContextUsedPct ?? contextUsedPctHint;
       const panelModelRef = normalizeModelRef(restored.modelRef || modelRefHint);
@@ -5547,17 +5568,9 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         ).trim();
       rememberKnownCodexThreadId(resolvedSessionId || sessionId);
       const markerSessionId = resolvedSessionId || sessionId;
-      const restoredConversation = buildRestoredPanelConversation({
-        messages: Array.isArray(restored.messages) ? restored.messages : [],
-        panelId,
-        sessionId: resolvedSessionId || sessionId,
-      });
-      const inheritedConversation = restoredConversation.filter(
-        (message) => message.inheritedFromParent === true
-      );
-      const conversation = restoredConversation.filter(
-        (message) => message.inheritedFromParent !== true
-      );
+      // A verified empty delta retains the cached rows. Only the live state and metadata need refreshing.
+      const { conversation, inheritedConversation } = cached && cached.rows === restored.messages
+        ? cached : restoreMessages(Array.isArray(restored.messages) ? restored.messages : []);
       const firstConversation = conversation[0];
       const lastConversation = conversation.length > 0 ? conversation[conversation.length - 1] : null;
       logSessionDiag("mini_board_hydrate_loaded_messages", {
@@ -5589,9 +5602,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       const selectedSessionMarkerColor = parseDirectoryMarkerColor(
         runnerSessionValue(sessionMarkerColorsById, backendId, markerSessionId) || runnerSessionValue(sessionMarkerColorsById, backendId, sessionId)
       );
-      const restoredResponding = Boolean(restored.hasRunningTurn);
       const restoredThreadStatusType = deriveRestoredSessionThreadStatusType(restored);
-      const runtimeForFreshness = getConversationRuntimeSnapshot(resolvedSessionId || sessionId);
       // このsnapshotは共有conversation runtime storeへも書き込まれ、同一セッションを
       // 表示する全パネル(drawer含む)の表示を置換する。TTS再生中はターゲットの
       // ライブIDを復元会話側で維持し、再生表示が孤立しないようにする。
@@ -5621,7 +5632,8 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         } : null,
         requestStartedAtMsAtHydrationStart,
         restoredConversation: conversationForSnapshot,
-        restoredHasRunningTurn: restoredResponding,
+        // 本文の鮮度は取得時の状態で判定し、完了後にターン途中の履歴で上書きしない。
+        restoredHasRunningTurn: fetched.hasRunningTurn,
         restoredThreadStatusType,
         restoredUpdatedAtMs: parseIsoTimestampMs(restored.updatedAt) ?? parseIsoTimestampMs(lastConversation?.at),
         restoredMessageCount: conversation.length,
@@ -5647,7 +5659,8 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         reasoningEffort: panelReasoningEffort,
         serviceTier: restored.serviceTier || "default",
         contextUsedPct,
-        isResponding: hydrationConversation.isResponding,
+        isResponding: hydrationConversation.preserveRuntimeConversation
+          ? hydrationConversation.isResponding : restored.hasRunningTurn,
         isHydrating: false,
         selectedThreadStatusType: hydrationConversation.selectedThreadStatusType,
         inheritedConversationMessages: inheritedConversation,
@@ -5674,7 +5687,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         sessionId,
         snapshot,
         expectedRequestStartedAtMs,
-        currentRequestStartedAtMs: Number(getConversationRuntimeSnapshot(snapshot.selectedSessionId)?.request?.startedAtMs) || null,
+        currentRequestStartedAtMs: getConversationRuntimePreview(snapshot.selectedSessionId)?.requestStartedAtMs ?? null,
         expectedSettingsRevision,
       }));
       if (!runtimeAfterHydration) return "superseded" as const;
@@ -5691,33 +5704,14 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         messageCount: snapshot.conversationMessages.length,
         preservedRuntimeConversation: hydrationConversation.preserveRuntimeConversation,
       }, { throttleMs: 0 });
-      if (restoredResponding && snapshot.selectedSessionId) {
-        const runningStartedAtMsRaw = Date.parse(String(restored.runningTurn?.startedAt || ""));
-        const relayAttached = startCodexRelayObserverForSession(snapshot.selectedSessionId, {
-          directory: restoredDirectory,
-          agentBackendId: restored.sourceKind === "agent" ? restored.backendId : undefined,
-          startedAtMs: Number.isFinite(runningStartedAtMsRaw) ? runningStartedAtMsRaw : Date.now(),
-          reason: "session_restored_running_turn",
-          // 承認待ち復元はpending approvalを再送するためwatermarkを無視する。
-          ignoreWatermark: snapshot.selectedThreadStatusType === "waiting_approval",
-        });
-        logSessionDiag("panel_runtime_hydrate_session_player_attach", {
-          diagnosticCycleId,
-          panelId,
-          sessionId: snapshot.selectedSessionId,
-          directory: restoredDirectory,
-          relayAttached,
-          selectedThreadStatusType: snapshot.selectedThreadStatusType,
-        }, { throttleMs: 0 });
-      }
-      const runtimeAtHydrationApply = getConversationRuntimePreview(snapshot.selectedSessionId);
-      applyLatePanelSessionLiveState({
+      applyPanelSessionLiveState({
+        diagnosticCycleId,
         restored,
         snapshot,
         panelId,
         directory: restoredDirectory,
-        requestStartedAtMsAtHydrationApply: runtimeAtHydrationApply?.requestStartedAtMs ?? null,
-        executionGenerationAtHydrationApply: Number(runtimeAtHydrationApply?.executionGeneration) || 0,
+        requestStartedAtMsAtHydrationApply: expectedRequestStartedAtMs,
+        executionGenerationAtHydrationApply: runtimeAfterHydration.executionGeneration,
         isCurrent: isCurrentHydration,
       });
       return "applied" as const;
@@ -5742,27 +5736,23 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       }, { throttleMs: 0 });
       setPanelRuntimeEntriesById((prev) => {
         const current = prev[panelId];
-        const currentSessionId = parseOptionalSessionId(current?.snapshot.selectedSessionId || current?.sessionId);
-        if (currentSessionId && currentSessionId !== sessionId) return prev;
-        const baseSnapshot = current?.snapshot || createEmptyPanelRuntimeSnapshot(panelId);
-        const preserveCurrentState = currentSessionId === sessionId;
+        if (!current?.snapshot.isHydrating || current.snapshot.selectedSessionId !== sessionId
+          || current.snapshot.backendId !== backendId) return prev;
         return {
           ...prev,
           [panelId]: {
-            sessionId: current?.sessionId || sessionId,
-            snapshot: createPanelRuntimeSnapshot(panelId, baseSnapshot, {
-              isHydrating: false,
-              isResponding: preserveCurrentState ? baseSnapshot.isResponding : false,
-              selectedThreadStatusType: preserveCurrentState ? baseSnapshot.selectedThreadStatusType : "error",
-            }),
+            ...current,
+            snapshot: { ...current.snapshot, isHydrating: false, historyVerified: false },
           },
         };
       });
       return "failed" as const;
+    } finally {
+      finish();
     }
   }, [
     beginPanelHydration,
-    applyLatePanelSessionLiveState,
+    applyPanelSessionLiveState,
     buildConversationMessage,
     createEmptyPanelRuntimeSnapshot,
     createPanelRuntimeSnapshot,
@@ -5773,9 +5763,9 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     registerSessionHistoryPage,
     rememberKnownCodexThreadId,
     registeredDirectories,
+    runnerClientStateScopeId,
     sessionMarkerColorsById,
     sessionTitleOverridesById,
-    startCodexRelayObserverForSession,
     upsertConversationRuntimeSnapshot,
   ]);
   const applyOlderSessionHistoryPageToState = useApplySessionHistoryPage({
@@ -5800,12 +5790,27 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       subscribe: subscribeConversationRuntime,
       getRevision: getConversationRuntimeRevision,
       getBaseSnapshot: (panelId) => panelRuntimeEntriesById[normalizeRuntimePanelId(panelId)]?.snapshot,
-      getSnapshot: resolvePanelSnapshotForDisplay,
+      getSnapshot: (panelId) => {
+        // 未検証の履歴は表示だけに使い、返信処理や過去ページの結合に渡さない。
+        const entry = panelRuntimeEntriesById[normalizeRuntimePanelId(panelId)];
+        const preview = entry?.historyPreview;
+        if (preview && preview.scopeId === runnerClientStateScopeId
+          && preview.backendId === entry.snapshot.backendId && preview.sessionId === entry.snapshot.selectedSessionId) {
+          return { ...entry.snapshot, historyVerified: false, conversationMessages: preview.conversationMessages,
+            inheritedConversationMessages: preview.inheritedConversationMessages };
+        }
+        if (entry?.snapshot.historyVerified === false) {
+          return { ...entry.snapshot, conversationMessages: [], inheritedConversationMessages: [] };
+        }
+        return resolvePanelSnapshotForDisplay(panelId);
+      },
       getPreview: getPanelRuntimePreview,
       getKnownPanelIds: () => Object.keys(panelRuntimeEntriesById),
     };
-  }, [getConversationRuntimeRevision, getPanelRuntimePreview, panelRuntimeEntriesById, resolvePanelSnapshotForDisplay, subscribeConversationRuntime]);
+  }, [getConversationRuntimeRevision, getPanelRuntimePreview, panelRuntimeEntriesById, resolvePanelSnapshotForDisplay,
+    runnerClientStateScopeId, subscribeConversationRuntime]);
   const panelRuntimeControllerContextValue = useMemo<PanelRuntimeControllerContextValue>(() => ({
+    sessionPreviews,
     clearPanelSnapshot,
     copyPanelSnapshot,
     setPanelAutoSpeechOpen,
@@ -5813,6 +5818,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     updatePanelSettings,
     hydratePanelFromSessionHistory,
   }), [
+    sessionPreviews,
     clearPanelSnapshot,
     copyPanelSnapshot,
     hydratePanelFromSessionHistory,
@@ -6014,6 +6020,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
   ]);
   const openSessionHistoryPopup = useOpenSessionHistoryPopup({
     panelId: DRAWER_SESSION_POPUP_PANEL_ID,
+    visibleSnapshot: drawerPopupSnapshot,
     resolveContext: resolveSessionHistoryContext,
     hydrate: hydratePanelFromSessionHistory,
     markRead: markSessionReadFromContext,

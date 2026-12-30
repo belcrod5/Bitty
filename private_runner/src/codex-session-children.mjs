@@ -2,9 +2,9 @@ import { parseLlmSessionRelationship } from "./llm-session-metadata.mjs";
 
 // Normalize native child relationships and activity once for the neutral and
 // raw adapters. Ordinary item completion says nothing about a child list.
-export function createCodexSessionChildrenObserver({ resolveSession, onChanged = () => {} }) {
-  const children = new Map();
-  const pending = new Map();
+export function createCodexSessionChildrenObserver({
+  resolveSession, onChanged = () => {}, children = new Map(), pending = new Map(),
+}) {
   function changed(childId, parentId, status = "") {
     if (!childId || !parentId || childId === parentId) return;
     const previous = children.get(childId);
@@ -16,22 +16,29 @@ export function createCodexSessionChildrenObserver({ resolveSession, onChanged =
   }
   async function observeChild(childId, status, explicitParent = "") {
     if (!childId) return;
-    const token = {};
-    pending.set(childId, token);
+    const knownParent = explicitParent || children.get(childId)?.parentId;
+    if (knownParent) {
+      pending.delete(childId);
+      changed(childId, knownParent, status);
+      return;
+    }
+    // Relationship resolution may finish after a newer native state or disconnect.
+    const lookup = Promise.resolve(resolveSession(childId)).then((session) => {
+      if (pending.get(childId) === lookup) changed(childId, session?.parentSessionRef?.nativeSessionId, status);
+      return session;
+    });
+    pending.set(childId, lookup);
     try {
-      const parentId = explicitParent || children.get(childId)?.parentId
-        || (await resolveSession(childId))?.parentSessionRef?.nativeSessionId;
-      // Relationship resolution may finish after a newer native state.
-      if (pending.get(childId) === token) changed(childId, String(parentId || ""), status);
+      await lookup;
     } finally {
-      if (pending.get(childId) === token) pending.delete(childId);
+      if (pending.get(childId) === lookup) pending.delete(childId);
     }
   }
   return async (method, params = {}) => {
     if (method === "thread/started") {
       const thread = params.thread || {};
-      const parentId = parseLlmSessionRelationship(thread).parentSessionId;
-      if (parentId) await observeChild(String(thread.id || ""), "", parentId);
+      const parentId = thread.parentThreadId || parseLlmSessionRelationship(thread).parentSessionId;
+      if (parentId) await observeChild(String(thread.id || ""), String(thread.status?.type || thread.status || ""), parentId);
       return;
     }
     if ((method === "item/started" || method === "item/completed") && params.item?.type === "collabAgentToolCall") {
@@ -44,9 +51,9 @@ export function createCodexSessionChildrenObserver({ resolveSession, onChanged =
       await Promise.all([...receivers].map((childId) => observeChild(String(childId), String(states[childId]?.status || ""), spawnedParent)));
       return;
     }
-    if (method !== "thread/status/changed" && method !== "turn/completed") return;
+    if (!["thread/status/changed", "turn/completed", "turn/interrupted", "thread/closed", "thread/archived"].includes(method)) return;
     const childId = String(params.threadId || params.thread_id || "").trim();
-    const status = method === "turn/completed" ? "turnCompleted"
+    const status = method !== "thread/status/changed" ? "turnCompleted"
       : String(params.status?.type || params.status || params.thread?.status?.type || "");
     if (status) await observeChild(childId, status);
   };

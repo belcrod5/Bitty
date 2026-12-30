@@ -92,6 +92,36 @@ test("capacity retires the oldest completed image before thirty days", async (t)
   assert.equal((await f.store.getDescriptor(owner, third.mediaId)).status, "ready");
 });
 
+test("maintenance makes room for one full message while respecting the first day", async (t) => {
+  assert.equal(CHAT_MEDIA_RETENTION.maxOriginalBytes, 10 * 1024 ** 3);
+  const messageBytes = CHAT_MEDIA_LIMITS.maxImages * CHAT_MEDIA_LIMITS.maxBytes;
+  const f = await fixture(t, { retention: { maxOriginalBytes: messageBytes + bytes.length } });
+  const first = await upload(f.store, "first"); await sent(f.store, first, "first"); f.advance(1);
+  const second = await upload(f.store, "second"); await sent(f.store, second, "second");
+  const fresh = await f.store.collectGarbage();
+  assert.equal(fresh.originalsDeleted, 0);
+  assert.equal(fresh.blocked, false);
+  f.advance(2 * DAY);
+  assert.equal((await f.store.collectGarbage()).originalsDeleted, 1);
+  assert.equal((await f.store.getDescriptor(owner, first.mediaId)).status, "unavailable");
+  assert.equal((await f.store.getDescriptor(owner, second.mediaId)).status, "ready");
+  assert.equal((await f.store.collectGarbage()).originalsDeleted, 0);
+});
+
+test("upload scans at most two batches past empty history entries per attempt", async (t) => {
+  const f = await fixture(t, { retention: { maxOriginalBytes: CHAT_MEDIA_LIMITS.maxBytes } });
+  for (let i = 0; i < 3 * 64; i++) {
+    await f.store.markUnavailable({ owner, source: { ...source, itemId: String(i) } });
+  }
+  f.advance(1);
+  const image = await upload(f.store, "sent"); await sent(f.store, image, "sent");
+  await assert.rejects(upload(f.store, "next"), { code: "media_storage_full" });
+  assert.equal((await upload(f.store, "next")).status, "ready");
+  assert.equal((await f.store.getDescriptor(owner, image.mediaId)).status, "unavailable");
+  const placeholder = await f.store.beginImport({ owner, source: { ...source, itemId: "0" } });
+  assert.ok(!placeholder.expired);
+});
+
 test("quota refuses admission rather than evicting protected data or writing staging bytes", async (t) => {
   const f = await fixture(t, { retention: { ...CHAT_MEDIA_RETENTION, maxOriginalBytes: CHAT_MEDIA_LIMITS.maxBytes } });
   const image = await upload(f.store, "protected");

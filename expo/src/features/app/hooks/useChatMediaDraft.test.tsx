@@ -18,6 +18,7 @@ let mockExpired = false;
 let mockCopyFailure = false;
 let mockOperationWriteFailure = false;
 let mockDraftFiles: ReturnType<typeof createChatMediaDraftFiles>;
+jest.mock("../networkState");
 jest.mock("../utils/chatMediaDraftFiles", () => {
   const actual = jest.requireActual("../utils/chatMediaDraftFiles");
   return Object.defineProperty({ ...actual }, "chatMediaDraftFiles", {
@@ -111,6 +112,16 @@ function consume(scope: string) {
   const remote = mockRemote.get(scope);
   mockRemote.set(scope, { ...remote, text: "", mediaIds: [], images: [], revision: remote.revision + 1 });
 }
+
+test("photo selection respects available slots and pending submissions", async () => {
+  const hook = await renderComposer("selection-limit");
+  expect(hook.result.current.draft.selectionLimit).toBe(8);
+  await attach(hook);
+  expect(hook.result.current.draft.selectionLimit).toBe(7);
+  await act(async () => { await hook.result.current.draft.prepare("caption"); });
+  expect(hook.result.current.draft.selectionLimit).toBe(0);
+  await hook.unmount();
+});
 
 test("image initialization waits for control.ready and recovers after reconnect without remounting", async () => {
   let snapshot = { generation: 1, connectionState: "connecting", url: "wss://runner/runner-ws", connectionId: "one" };
@@ -269,20 +280,122 @@ test("failed upload retains the local original and can resume without repasting"
 });
 
 
+test("selection overlaps two uploads and one shared submission waits for all images in selection order", async () => {
+  const a = await renderComposer("batch");
+  const b = await renderComposer("batch");
+  const finish: (() => void)[] = [];
+  mockUpload.mockImplementation(() => new Promise((resolve) => {
+    const mediaId = `image${finish.length + 1}`;
+    finish.push(() => resolve({ ...identity, image: { ...descriptor, mediaId } }));
+  }));
+  await act(async () => {
+    for (let i = 1; i <= 3; i++) {
+      mockFiles.set(paste.uri, `IMAGE-${i}`);
+      await a.result.current.draft.paste(paste);
+    }
+  });
+  expect(a.result.current.draft.images).toHaveLength(3);
+  expect(finish).toHaveLength(2);
+  let sending!: Promise<MediaSend | null | undefined>;
+  await act(async () => { sending = b.result.current.draft.prepare("caption"); });
+  expect(a.result.current.draft.preparing).toBe(true);
+  await expect(a.result.current.draft.prepare("again")).rejects.toThrow("送信を待っています");
+  await act(async () => { finish[0](); });
+  expect(finish).toHaveLength(3);
+  await act(async () => { finish[2](); });
+  expect(b.result.current.draft.busy).toBe(true);
+  expect(mockRemote.has("batch")).toBe(false);
+  await act(async () => { finish[1](); await sending; });
+  expect((await sending)?.input.blocks).toEqual([
+    { type: "text", text: "caption" }, { type: "image", mediaId: "image1" },
+    { type: "image", mediaId: "image2" }, { type: "image", mediaId: "image3" },
+  ]);
+  expect(mockRemote.get("batch").revision).toBe(1);
+  expect(a.result.current.draft.preparing).toBe(false);
+  await a.unmount(); await b.unmount();
+});
+
+test.each(["cancel", "edit", "unmount"])("%s immediately cancels a waiting send and preserves the shared draft", async (action) => {
+  let complete!: () => void;
+  mockUpload.mockImplementationOnce(() => new Promise((resolve) => {
+    complete = () => resolve({ ...identity, image: descriptor });
+  }));
+  const a = await renderComposer(action);
+  const b = await renderComposer(action);
+  await attach(a);
+  let sending!: Promise<MediaSend | null | undefined>;
+  await act(async () => { sending = a.result.current.draft.prepare("caption"); });
+  if (action === "unmount") await a.unmount();
+  else if (action === "edit") await act(async () => b.result.current.draft.changeText("edited"));
+  else await act(async () => a.result.current.draft.cancelSend());
+  await expect(sending).resolves.toBeNull();
+  expect(b.result.current.draft.preparing).toBe(false);
+  await act(async () => { complete(); });
+  expect(b.result.current.draft.pendingItemId).toBeUndefined();
+  expect(mockRemote.get(action)).toMatchObject({ text: action === "edit" ? "edited" : "caption", mediaIds: ["image1"] });
+  if (action !== "unmount") await a.unmount();
+  await b.unmount();
+});
+
+test("one failed upload stops a waiting send and remains retryable across other attachment changes", async () => {
+  let fail!: () => void;
+  mockUpload.mockImplementationOnce(() => new Promise((_, reject) => { fail = () => reject(new Error("offline")); }));
+  const hook = await renderComposer("failed-send");
+  await attach(hook);
+  let sending!: Promise<MediaSend | null | undefined>;
+  await act(async () => { sending = hook.result.current.draft.prepare("caption"); });
+  await act(async () => { fail(); await expect(sending).rejects.toThrow("再試行"); });
+  expect(hook.result.current.draft.pendingItemId).toBeUndefined();
+  const [failed] = hook.result.current.draft.images;
+  expect(mockFiles.get(failed.uri!)).toBe("IMAGE-BYTES");
+  mockFiles.set(paste.uri, "IMAGE-2");
+  await act(async () => { await hook.result.current.draft.paste(paste); });
+  expect(hook.result.current.draft.error).toBe("offline");
+  await act(async () => hook.result.current.draft.remove(hook.result.current.draft.images[1].uploadId));
+  expect(hook.result.current.draft.error).toBe("offline");
+  await act(async () => { await hook.result.current.draft.retry(); });
+  expect(mockUpload.mock.calls[2][1]).toBe(failed.uploadId);
+  expect(hook.result.current.draft.error).toBe("");
+  expect(hook.result.current.draft.pendingItemId).toBeUndefined();
+  await hook.unmount();
+});
+
+test("reverting to the previous caption while its replacement is saving syncs the final edit", async () => {
+  const hook = await renderComposer("revert");
+  await attach(hook);
+  jest.useFakeTimers();
+  const request = mockRequest.getMockImplementation()!;
+  let finish!: () => void;
+  mockRequest.mockImplementation(async (connection, path, body) => {
+    if (body?.text === "replacement") await new Promise<void>((resolve) => { finish = resolve; });
+    return request(connection, path, body);
+  });
+  await act(async () => hook.result.current.draft.changeText("replacement"));
+  await act(async () => { jest.advanceTimersByTime(600); });
+  await act(async () => hook.result.current.draft.changeText("caption"));
+  await act(async () => { jest.advanceTimersByTime(600); });
+  await act(async () => { finish(); });
+  expect(mockRemote.get("revert").text).toBe("caption");
+  await hook.unmount();
+});
+
 test("queue admission keeps the sent manifest pending until native consumption", async () => {
   const hook = await renderComposer(); await attach(hook);
   let send!: MediaSend;
   await act(async () => { send = (await hook.result.current.draft.prepare("caption"))!; });
+  expect(hook.result.current.draft.pendingItemId).toBe(`media-operation:${send.clientOperationId}`);
   await act(async () => { await hook.result.current.draft.admitted(send); });
   expect(mockRemote.get("session").text).toBe("caption");
   expect(mockRemote.get("session").mediaIds).toEqual(["image1"]);
   expect(hook.result.current.draft.pending).toBe(true);
+  expect(hook.result.current.draft.pendingItemId).toBe(`media-operation:${send.clientOperationId}`);
   expect(hook.result.current.draft.conflict).toBe(false);
   expect(hook.result.current.text).toBe("");
   await act(async () => hook.result.current.draft.changeText("after admission"));
   consume("session");
   await act(async () => { await hook.result.current.draft.accepted(send); });
   expect(hook.result.current.draft.pending).toBe(false);
+  expect(hook.result.current.draft.pendingItemId).toBeUndefined();
   expect(hook.result.current.text).toBe("after admission");
   expect(hook.result.current.draft.images).toEqual([]);
   await hook.unmount();
@@ -358,6 +471,7 @@ test("proven not_started releases protection and the next explicit send uses a f
   await act(async () => { first = (await hook.result.current.draft.prepare("caption"))!; });
   mockOperation = { status: "not_started", nativeAccepted: false };
   await act(async () => { await hook.result.current.draft.retry(); });
+  expect(hook.result.current.draft.pendingItemId).toBeUndefined();
   let next!: MediaSend;
   await act(async () => { next = (await hook.result.current.draft.prepare("caption"))!; });
   expect(next.clientOperationId).not.toBe(first.clientOperationId);
@@ -515,6 +629,7 @@ test("automatic checks ignore missing during submission and expose one same-ID r
   expect(hook.result.current.draft.retryReady).toBe(false); expect(hook.result.current.draft.error).toBe("");
   await act(async () => { await hook.result.current.draft.sendFinished(send); });
   expect(hook.result.current.draft.retryReady).toBe(true);
+  expect(hook.result.current.draft.pendingItemId).toBeUndefined();
   expect(hook.result.current.draft.error).toBe("送信できませんでした。");
   const queries = mockRequest.mock.calls.filter(([, path]) => path.startsWith("/operations/")).length;
   await act(async () => { jest.advanceTimersByTime(20000); });
@@ -522,6 +637,7 @@ test("automatic checks ignore missing during submission and expose one same-ID r
   let retried!: MediaSend;
   await act(async () => { retried = (await hook.result.current.draft.prepare("edited"))!; });
   expect(retried.clientOperationId).toBe(send.clientOperationId);
+  expect(hook.result.current.draft.pendingItemId).toBe(`media-operation:${retried.clientOperationId}`);
   expect(retried.input).toEqual(send.input); expect(hook.result.current.draft.error).toBe("");
   await hook.unmount();
 });
@@ -619,7 +735,9 @@ test("an updated app recovers the original text and image, writes stable paths a
   const saved = savedLocalDraft("legacy-container");
   const original = `file:///documents/${saved.relative}`;
   mockFiles.set(original, "IMAGE-BYTES");
+  mockUpload.mockRejectedValueOnce(new Error("offline"));
   const hook = await renderComposer("legacy-container");
+  expect(hook.result.current.draft.error).toBe("offline");
   expect(hook.result.current.text).toBe(saved.draft.text);
   expect(hook.result.current.draft.images[0]).toMatchObject({ uri: original, uploadId: "saved-upload" });
   await act(async () => hook.result.current.draft.changeText(saved.draft.text));
@@ -635,11 +753,15 @@ test("an updated app recovers the original text and image, writes stable paths a
   }
   jest.requireMock("expo-file-system/legacy").documentDirectory = documents;
   mockDraftFiles = createChatMediaDraftFiles();
+  let finish!: () => void;
+  mockUpload.mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve({ ...identity, image: descriptor }); }));
   const reopened = await renderComposer("legacy-container");
   expect(reopened.result.current.text).toBe(saved.draft.text);
   expect(reopened.result.current.draft.images[0].uri).toBe(`${documents}${saved.relative}`);
   expect(JSON.parse(mockFiles.get(`${documents}chat-media-drafts/files.json`)!)[0].created).toBe(saved.created);
-  await act(async () => { await reopened.result.current.draft.retry(); });
+  expect(reopened.result.current.draft.busy).toBe(true);
+  await act(async () => { finish(); });
+  expect(reopened.result.current.draft.images[0].image?.mediaId).toBe("image1");
   expect(mockUpload).toHaveBeenCalledWith(expect.anything(), "saved-upload", `${documents}${saved.relative}`, "image/png");
   expect(mockRemote.get("legacy-container").text).toBe(saved.draft.text);
   await reopened.unmount();
@@ -696,4 +818,54 @@ test.each(["traversal", "foreign scope", "duplicate original", "duplicate upload
   expect(mockFiles.get(saved.file)).toBe(serialized);
   expect(mockUpload).not.toHaveBeenCalled();
   await hook.unmount();
+});
+
+test("a transient media initialization failure recovers without discarding text edited during backoff", async () => {
+  jest.useFakeTimers();
+  mockRequest.mockRejectedValueOnce({ status: 503 });
+  mockRemote.set("retry-init", { draftId: "remote", revision: 1, text: "earlier text", images: [] });
+  const hook = await renderHook(() => {
+    const [text, setText] = useState("");
+    const draft = useChatMediaDraft({ runnerUrl: "https://runner", runnerToken: "token",
+      backendId: "codex", scopeId: "retry-init", text, setText, manager });
+    return { draft, text };
+  });
+  expect(hook.result.current.draft.identity).toBeUndefined();
+  await act(() => hook.result.current.draft.changeText("typed meanwhile"));
+  await act(() => jest.advanceTimersByTimeAsync(1000));
+  expect(hook.result.current.draft.identity).toEqual(identity);
+  expect(hook.result.current.text).toBe("typed meanwhile");
+  expect(mockUpload).not.toHaveBeenCalled();
+  await hook.unmount();
+});
+
+test("an edit made during reconnect cancels a waiting send in another panel sharing the draft", async () => {
+  let complete!: () => void;
+  mockUpload.mockImplementationOnce(() => new Promise((resolve) => {
+    complete = () => resolve({ ...identity, image: descriptor });
+  }));
+  const first = await renderComposer("retry-shared");
+  await attach(first);
+  let sending!: Promise<MediaSend | null | undefined>;
+  await act(async () => { sending = first.result.current.draft.prepare("caption"); });
+  expect(first.result.current.draft.preparing).toBe(true);
+  jest.useFakeTimers();
+  mockRequest.mockRejectedValueOnce({ status: 503 });
+  const second = await renderHook(() => {
+    const [text, setText] = useState("");
+    const draft = useChatMediaDraft({ runnerUrl: "https://runner", runnerToken: "token",
+      backendId: "codex", scopeId: "retry-shared", text, setText, manager });
+    return { draft, text };
+  });
+  await act(() => second.result.current.draft.changeText("new caption"));
+  await act(() => jest.advanceTimersByTimeAsync(1000));
+  expect(second.result.current.draft.identity).toEqual(identity);
+  expect(second.result.current.text).toBe("new caption");
+  expect(first.result.current.text).toBe("new caption");
+  expect(first.result.current.draft.preparing).toBe(false);
+  await expect(sending).resolves.toBeNull();
+  await act(async () => complete());
+  expect(mockRemote.get("retry-shared")).toMatchObject({ text: "new caption", mediaIds: ["image1"] });
+  expect(mockUpload).toHaveBeenCalledTimes(1);
+  await first.unmount(); await second.unmount();
 });

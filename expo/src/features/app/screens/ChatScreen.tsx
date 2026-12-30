@@ -1,17 +1,16 @@
 import { selectableQuestionId } from "../utils/sessionRuntimeStatus";
 import { parseSlashCommandInput } from "../utils/statusText";
 import { useRunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketContext";
+import { renameCallerFromChat } from "../../callerId/renameCallerFromChat";
 import { useChatMediaDraft } from "../hooks/useChatMediaDraft";
 import { useChatMediaSnapshot } from "../hooks/useChatMediaSnapshot";
 import { useChatUserInput } from "../hooks/useChatUserInput";
 import { UserInputForm } from "../components/UserInputForm";
 import { ReplyQuestions } from "../components/ReplyQuestions";
 import { ChatMediaImages } from "../components/ChatMediaImages";
-import { ComposerCameraButton } from "../components/ComposerCameraButton";
+import { useComposerImageInput } from "../components/ComposerImageButtons";
 import { ComposerImageAttachment } from "../components/ComposerImageAttachment";
-import type { PastedImage } from "../hooks/useComposerImagePaste";
 import type { MediaSend } from "../../agent/media";
-import * as FileSystem from "expo-file-system/legacy";
 import { getCloudflareAccessHeadersForUrl } from "../utils/cloudflareAccessFetch";
 import { resolveRunnerMarkdownImage } from "../utils/runnerFileResources";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
@@ -19,6 +18,7 @@ import {
   ActivityIndicator,
   Alert,
   Animated,
+  AppState,
   DeviceEventEmitter,
   Image,
   PanResponder,
@@ -122,6 +122,7 @@ type ChatScreenProps = {
   onPopupHeaderDragMove?: (offsetY: number) => void;
   onPopupHeaderDragEnd?: (offsetY: number, velocityY: number) => void;
   showPopupMessagesSkeleton?: boolean;
+  visible?: boolean;
 };
 type ChatScrollDiagnosticState = {
   contentHeight: number;
@@ -143,6 +144,7 @@ function isPanelScopedChatView(mode: ChatScreenMode, panelIdRaw: unknown) {
 }
 
 const CHAT_ESTIMATED_ITEM_SIZE = 120;
+const HISTORY_START_THRESHOLD = 0.1;
 const CHAT_INITIAL_SCROLL_SETTLE_MS = 350;
 const CHAT_BOTTOM_SETTLE_RETRY_DELAYS_MS = [96, 220] as const;
 const CHAT_BOTTOM_RESUME_THRESHOLD_PX = 4;
@@ -174,6 +176,7 @@ export function ChatScreen({
   onPopupHeaderDragMove,
   onPopupHeaderDragEnd,
   showPopupMessagesSkeleton = false,
+  visible = true,
 }: ChatScreenProps) {
   const styles = useAppStyles();
   const { theme } = useVisualTheme();
@@ -182,9 +185,7 @@ export function ChatScreen({
   const chatScreenStyle = isMiniBoardPopupMode
     ? [styles.chatScreen, styles.chatScreenPopup]
     : styles.chatScreen;
-  const chatHeaderStyle = isMiniBoardPopupMode
-    ? [styles.chatHeader, styles.chatHeaderPopup]
-    : styles.chatHeader;
+  const chatHeaderStyle = [styles.chatInset, styles.chatHeader, isMiniBoardPopupMode && styles.chatHeaderPopup];
   const isPanelRuntimeView = isPanelScopedChatView(mode, panelId);
   const { getSnapshot } = usePanelRuntimeStore();
   const {
@@ -285,6 +286,7 @@ export function ChatScreen({
   } = useChatScreen();
   const {
     hasSession: hasSkiaBoardSession,
+    acknowledgeAttention,
     addFile: addSkiaBoardFile,
     removeFile: removeSkiaBoardFile,
     hasFile: hasSkiaBoardFile,
@@ -393,6 +395,7 @@ export function ChatScreen({
   );
   const canStopLlmTurnForView = (isPanelRuntimeView ? panelReplyLoading : canStopLlmTurn) && !codexCompactRunningForView;
   const llmSessionRestoreLoadingForView = isPanelRuntimeView ? panelHydrating : llmSessionRestoreLoading;
+  const historyPending = llmSessionRestoreLoadingForView || panelSnapshot.historyVerified === false;
   const selectedThreadStatusTypeForView = isPanelRuntimeView
     ? deriveSessionExecutionStatusType({
       threadStatusType: panelSnapshot.selectedThreadStatusType,
@@ -448,7 +451,7 @@ export function ChatScreen({
   const { scheduledThreadIds } = useCodexSchedules();
   const hasScheduledExecution = backendIdForView === "codex" && scheduledThreadIds.has(selectedSessionIdForView);
   const sessionNoteForView = runnerSessionValue(sessionNotesById, backendIdForView, selectedSessionIdForView) || "";
-  const noteIdentity = JSON.stringify([runnerClientStateScopeId, backendIdForView, selectedSessionIdForView]);
+  const chatIdentity = JSON.stringify([runnerClientStateScopeId, backendIdForView, selectedSessionIdForView]);
   const selectedSessionMaterializedForView = isPanelSnapshotView
     ? panelSnapshot.sessionMaterialized !== false
     : selectedLlmSessionMaterialized;
@@ -466,7 +469,7 @@ export function ChatScreen({
     const sessionId = String(params.sessionId || "").trim();
     const directory = String(params.directory || "").trim();
     if (!sessionId || !directory) return;
-    const diagnosticCycleId = `chat-subagent-${Date.now().toString(36)}`;
+    const diagnosticCycleId = `chat-history-${Date.now().toString(36)}`;
     void hydratePanelFromSessionHistory({
       panelId,
       backendId: params.backendId,
@@ -477,14 +480,14 @@ export function ChatScreen({
     }).then((result) => {
       if (result === "superseded") return;
       if (result === "failed") {
-        showChatBottomToast("assistant", "サブエージェントのセッションを読み込めませんでした。");
+        showChatBottomToast("assistant", "セッションを読み込めませんでした。");
         return;
       }
       markSessionRead(sessionId, params.source, directory, params.backendId);
     }).catch((error) => {
       showChatBottomToast(
         "assistant",
-        `サブエージェントのセッション読込に失敗しました: ${error instanceof Error ? error.message : String(error)}`
+        `セッション読込に失敗しました: ${error instanceof Error ? error.message : String(error)}`
       );
     });
   }, [
@@ -495,6 +498,15 @@ export function ChatScreen({
     panelId,
     showChatBottomToast,
   ]);
+  function reloadSessionForView() {
+    if (!isPanelRuntimeView) return reloadSelectedSession();
+    openSessionHistoryEntryForView({
+      backendId: backendIdForView,
+      sessionId: selectedSessionIdForView,
+      directory: selectedDirectoryPathForView,
+      source: "all",
+    });
+  }
   const gitChangedFiles = useDirectoryGitChangedFiles(selectedDirectoryPathForView);
   const startNewSessionForView = useCallback(() => {
     if (isPanelRuntimeView) {
@@ -509,12 +521,14 @@ export function ChatScreen({
   const allConversationMessagesForView = isPanelSnapshotView
     ? [...miniInheritedSourceMessages, ...miniSourceMessages]
     : conversationMessages;
+  const previewingHistory = isPanelRuntimeView && panelHydrating && panelSnapshot.historyVerified === false
+    && allConversationMessagesForView.length > 0;
   const [directoryMenuOpen, setDirectoryMenuOpen] = useState(false);
   const [directoryMenuMode, setDirectoryMenuMode] = useState<DirectoryMenuMode>("actions");
   useEffect(() => {
     setDirectoryMenuOpen(false);
     setDirectoryMenuMode("actions");
-  }, [noteIdentity]);
+  }, [chatIdentity]);
   const [directoryRenameInput, setDirectoryRenameInput] = useState("");
   const [directorySessionTitleInput, setDirectorySessionTitleInput] = useState("");
   const [popupComposerFullscreenOpen, setPopupComposerFullscreenOpen] = useState(false);
@@ -550,20 +564,34 @@ export function ChatScreen({
   });
   const previousMessageCountRef = useRef(0);
   const previousLastMessageIdRef = useRef("");
+  const pendingOlderHistoryRef = useRef(false);
   const requestOlderSessionHistory = useCallback(() => {
     if (
       !didInitialScrollRef.current
       || initialSettlingRef.current
       || !chatAutoScrollPausedRef.current
+      || !visible
       || !selectedSessionIdForView
       || !selectedDirectoryPathForView
     ) return;
+    pendingOlderHistoryRef.current = previewingHistory;
+    if (historyPending) return;
     void loadOlderSessionHistory({
       backendId: backendIdForView,
       sessionId: selectedSessionIdForView,
       directory: selectedDirectoryPathForView,
     });
-  }, [backendIdForView, loadOlderSessionHistory, selectedDirectoryPathForView, selectedSessionIdForView]);
+  }, [backendIdForView, historyPending, loadOlderSessionHistory, previewingHistory, selectedDirectoryPathForView,
+    selectedSessionIdForView, visible]);
+  // LegendList won't emit a second start event while the user stays at the top.
+  useEffect(() => {
+    pendingOlderHistoryRef.current = false;
+  }, [chatIdentity, panelId, visible]);
+  useEffect(() => {
+    if (previewingHistory || !pendingOlderHistoryRef.current) return;
+    pendingOlderHistoryRef.current = false;
+    if (!historyPending) requestOlderSessionHistory();
+  }, [historyPending, previewingHistory, requestOlderSessionHistory]);
   const retryOlderSessionHistory = useCallback(() => {
     if (!selectedSessionIdForView || !selectedDirectoryPathForView) return;
     void loadOlderSessionHistory({
@@ -596,10 +624,16 @@ export function ChatScreen({
     setText: setPanelTranscript, setDraft: setComposerDraft,
   });
   const setTranscriptForView = mediaDraft.changeText;
-  const replyDraftScope = JSON.stringify([runnerClientStateScopeId, backendIdForView, selectedSessionIdForView]);
+  const replyDraftScope = chatIdentity;
   const replyDraftRef = useRef({ scope: replyDraftScope, text: transcriptForView, changeText: setTranscriptForView });
   replyDraftRef.current = { scope: replyDraftScope, text: transcriptForView, changeText: setTranscriptForView };
   const [composerSubmitRequestId, setComposerSubmitRequestId] = useState(0);
+  const imageInput = useComposerImageInput({
+    scope: JSON.stringify([runnerUrl, backendIdForView, selectedSessionIdForView, mediaDraft.identity]),
+    paste: mediaDraft.paste,
+    onError: (message) => showChatBottomToast("assistant", message),
+    selectionLimit: mediaDraft.selectionLimit,
+  });
   const hasComposerTextForView = Boolean(transcriptForView.trim() || mediaDraft.images.length);
   const showComposerFullscreenToggleForView = usesPanelComposerState
     ? Platform.OS === "macos" || panelComposerFocused
@@ -607,14 +641,14 @@ export function ChatScreen({
   const hasRunnerWsEndpoint = !!suggestRunnerWsUrlFromRunnerUrl(runnerUrl);
   const replyRequest = replyLoadingForView && !codexCompactRunningForView && !userInput.requests.length
     ? userInput.replyRequest : undefined;
-  const draftReady = !llmSessionRestoreLoadingForView && hasRunnerWsEndpoint && panelSnapshot.historyVerified !== false
-    && !mediaDraft.busy && !mediaDraft.conflict && !mediaDraft.pending;
+  const draftReady = !historyPending && hasRunnerWsEndpoint
+    && !imageInput.busy && !mediaDraft.preparing && !mediaDraft.conflict && !mediaDraft.pending;
   const canSendForView = draftReady && hasComposerTextForView && (!replyLoadingForView || codexCompactRunningForView)
     && (!mediaDraft.unknown || mediaDraft.retryReady);
   const [sendingReply, setSendingReply] = useState<typeof replyRequest>();
   const submittingReply = sendingReply && sendingReply.requestId === replyRequest?.requestId;
   const canReply = draftReady && userInput.connected && !mediaDraft.unknown && !mediaDraft.images.length && !submittingReply;
-  const selectableQuestion = submittingReply || (replyLoadingForView && !replyRequest)
+  const selectableQuestion = historyPending || submittingReply || (replyLoadingForView && !replyRequest)
     ? undefined : selectableQuestionId(allConversationMessagesForView, replyRequest);
   const replyDisabled = !canReply || !hasComposerTextForView;
   const selectedSessionExecutionFactForView = useMemo(() => {
@@ -661,8 +695,20 @@ export function ChatScreen({
   const browserTyping = useBrowserControlTyping(browserInputs);
   const timelineItems = useMemo(() => browserControlTimeline(conversationMessagesForView, browserInputs), [conversationMessagesForView, browserInputs]);
   const messageIndexById = useMemo(() => new Map(conversationMessagesForView.map((message, index) => [message.id, index])), [conversationMessagesForView]);
-  const showMessagesSkeletonForView = isMiniBoardPopupMode && (showPopupMessagesSkeleton || panelHydrating)
-    && !(panelSnapshot.historyVerified === false && conversationMessagesForView.length > 0);
+  const showMessagesSkeletonForView = isMiniBoardPopupMode && (showPopupMessagesSkeleton || panelHydrating) && !previewingHistory;
+  useEffect(() => {
+    if (!visible || !selectedSessionIdForView || !selectedSessionMaterializedForView
+      || showMessagesSkeletonForView || historyPending) return;
+    if (AppState.currentState === "active") {
+      acknowledgeAttention(backendIdForView, selectedSessionIdForView);
+      return;
+    }
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") acknowledgeAttention(backendIdForView, selectedSessionIdForView);
+    });
+    return () => subscription.remove();
+  }, [acknowledgeAttention, backendIdForView, historyPending, selectedSessionIdForView,
+    selectedSessionMaterializedForView, showMessagesSkeletonForView, visible]);
   const connectionDataSync = useMemo<RunnerWsDataSyncStatus>(() => {
     const selectedSessionIdForSync = isPanelSnapshotView
       ? String(panelSnapshot.selectedSessionId || "").trim()
@@ -674,7 +720,7 @@ export function ChatScreen({
     if (llmSessionRestoreLoadingForView) {
       return {
         status: "loading",
-        label: "取得中",
+        label: previewingHistory ? "同期中" : "取得中",
         detail: selectedSessionIdForSync ? "選択セッション取得中" : "セッション取得中",
         totalCount,
         loadingCount: 1,
@@ -683,7 +729,9 @@ export function ChatScreen({
         lastUpdatedAtMs,
       };
     }
-    const restoreError = isPanelSnapshotView ? "" : String(llmSessionRestoreError || "").trim();
+    const restoreError = isPanelSnapshotView
+      ? (panelSnapshot.historyVerified === false ? "セッションの同期に失敗しました" : "")
+      : String(llmSessionRestoreError || "").trim();
     if (restoreError) {
       return {
         status: "error",
@@ -748,6 +796,8 @@ export function ChatScreen({
     isPanelSnapshotView,
     llmSessionRestoreError,
     llmSessionRestoreLoadingForView,
+    previewingHistory,
+    panelSnapshot.historyVerified,
     panelSnapshot.selectedSessionId,
     selectedLlmSessionId,
   ]);
@@ -955,7 +1005,7 @@ export function ChatScreen({
     }
   }, [chatFindCurrentIndex, chatFindMatches.length]);
 
-  const chatListExtraData = `${chatListLayoutVersion}|find:${chatFindOpen ? activeChatFindMatch?.messageId || "" : ""}:${activeChatFindMatch?.offset ?? -1}|browser:${browserInputs.map((request) => `${request.requestId}:${request.status}`).join(",")}`;
+  const chatListRevision = `${chatListLayoutVersion}|find:${chatFindOpen ? activeChatFindMatch?.messageId || "" : ""}:${activeChatFindMatch?.offset ?? -1}|browser:${browserInputs.map((request) => `${request.requestId}:${request.status}`).join(",")}`;
   const scrollChatListToBottomSettled = useCallback((animated = false) => {
     clearPendingBottomScrollFrames();
     const scrollToBottomOnNextFrame = (nextAnimated: boolean) => {
@@ -1053,6 +1103,7 @@ export function ChatScreen({
     const offsetY = Number(event?.nativeEvent?.contentOffset?.y || 0);
     const contentHeight = Number(event?.nativeEvent?.contentSize?.height || 0);
     const viewportHeight = Number(event?.nativeEvent?.layoutMeasurement?.height || 0);
+    if (offsetY > viewportHeight * HISTORY_START_THRESHOLD) pendingOlderHistoryRef.current = false;
     const distanceToBottom = Math.max(0, contentHeight - (offsetY + viewportHeight));
     chatScrollDiagnosticRef.current.contentHeight = contentHeight;
     chatScrollDiagnosticRef.current.viewportHeight = viewportHeight;
@@ -1177,7 +1228,9 @@ export function ChatScreen({
   ]);
   const sendReplyTranscriptByPanel = useCallback(async (transcriptOverride?: string, onAccepted?: () => void) => {
     const text = (transcriptOverride ?? transcriptForView).trim();
-    const blockedReason = panelSnapshot.historyVerified === false ? "history_verifying"
+    const blockedReason = imageInput.busy ? "picking_images"
+      : mediaDraft.preparing ? "waiting_for_images"
+      : panelSnapshot.historyVerified === false ? "history_verifying"
       : !text && !mediaDraft.images.length ? "empty_text"
       : llmSessionRestoreLoadingForView ? "session_restoring"
       : !hasRunnerWsEndpoint ? "runner_endpoint_missing"
@@ -1190,7 +1243,11 @@ export function ChatScreen({
     }
     let media: MediaSend | undefined;
     try {
-      const prepared = await mediaDraft.prepare(text); media = prepared;
+      const prepared = await mediaDraft.prepare(text);
+      if (prepared === null) return;
+      media = prepared;
+      if (prepared && replyDraftRef.current.scope !== replyDraftScope) return;
+      if (!prepared && mediaDraft.images.length) throw new Error("画像の準備ができませんでした。接続を確認してください。");
       const sentText = prepared ? prepared.input.blocks.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n") : text;
       const managedCommand = mediaDraft.managed && !prepared && Boolean(parseSlashCommandInput(text));
       const sendOptions = prepared || onAccepted || managedCommand ? { ...(prepared ? { media: prepared } : {}), onAccepted: () => {
@@ -1200,15 +1257,18 @@ export function ChatScreen({
       }, ...(prepared ? { onNativeAccepted: () => void mediaDraft.accepted(prepared).catch((error) => showChatBottomToast("assistant", error.message)) } : {}) } : undefined;
       return await (usesPanelComposerState ? sendReplyTranscriptForPanel(panelId, sentText, sendOptions) : sendReplyTranscript(media ? sentText : transcriptOverride, sendOptions));
     } catch (error) {
-      showChatBottomToast("assistant", error instanceof Error ? error.message : String(error));
+      if (replyDraftRef.current.scope === replyDraftScope) {
+        showChatBottomToast("assistant", error instanceof Error ? error.message : String(error));
+      }
     } finally {
       if (media) void mediaDraft.sendFinished(media).catch(() => {});
     }
   }, [
-    mediaDraft, showChatBottomToast,
+    mediaDraft, imageInput.busy, replyDraftScope, showChatBottomToast,
     codexCompactRunningForView,
     hasRunnerWsEndpoint,
     llmSessionRestoreLoadingForView,
+    panelSnapshot.historyVerified,
     logSessionDiag,
     panelId,
     replyLoadingForView,
@@ -1217,6 +1277,33 @@ export function ChatScreen({
     transcriptForView,
     usesPanelComposerState,
   ]);
+  // Only the iPhone composer button can change caller labels. Dictation,
+  // queued sends, retries and replies to agent questions use the regular path.
+  const choosingCaller = useRef(false);
+  const sendComposerText = async () => {
+    if (Platform.OS === "macos") {
+      setComposerSubmitRequestId((requestId) => requestId + 1);
+      return;
+    }
+    chatComposerInputRef.current?.blur();
+    if (choosingCaller.current) return;
+    const current = () => replyDraftRef.current.scope === replyDraftScope && replyDraftRef.current.text === transcriptForView;
+    const rename = mediaDraft.images.length || mediaDraft.retryReady || mediaDraft.unknown || replyRequest
+      ? undefined : renameCallerFromChat(transcriptForView, current);
+    if (!rename) return sendReplyTranscriptByPanel();
+    choosingCaller.current = true;
+    try {
+      const result = await rename;
+      if (result === "cancel" || !current()) return;
+      if (result === "chat") return sendReplyTranscriptByPanel();
+      replyDraftRef.current.changeText("");
+      showChatBottomToast("assistant", result.message);
+    } catch {
+      showChatBottomToast("assistant", "着信名を変更できませんでした。設定の「着信識別」を確認してください。");
+    } finally {
+      choosingCaller.current = false;
+    }
+  };
   const sendAnswer = async (value = transcriptForView, onAccepted?: () => void) => {
     if (!replyRequest || !canReply || !value.trim()) return;
     setSendingReply(replyRequest);
@@ -1282,6 +1369,35 @@ export function ChatScreen({
     ttsPlaybackActive: isTtsPlaybackActive,
     voiceInputDuringTtsAllowed,
   });
+  const stopComposerTurn = () => {
+    logSessionDiag("chat_stop_llm_pressed", {
+      panelId: String(panelId || "").trim() || undefined,
+      sessionId: isMiniBoardPopupMode
+        ? (String(panelSnapshot.selectedSessionId || "").trim() || undefined)
+        : undefined,
+      directory: isMiniBoardPopupMode
+        ? (String(panelSnapshot.selectedDirectoryPath || "").trim() || undefined)
+        : undefined,
+      route: isPanelRuntimeView ? "cancelReplyRequestForPanel" : "stopLlmTurn",
+    }, { throttleMs: 0 });
+    if (isPanelRuntimeView) cancelReplyRequestForPanel(panelId, selectedSessionIdForView);
+    else void stopLlmTurn();
+  };
+  const composerAction = canStopLlmTurnForView
+    ? {
+        icon: "stop" as const, label: "応答を停止",
+        disabled: false, onPress: stopComposerTurn,
+      }
+    : hasComposerTextForView
+      ? {
+          icon: "caret-forward" as const, label: "送信",
+          disabled: !canSendForView, onPress: () => void sendComposerText(),
+        }
+      : {
+          icon: "mic-outline" as const, label: "音声入力を開始",
+          disabled: replyLoadingForView, onPress: streamingStt.start,
+        };
+  const showComposerMic = composerAction.icon === "mic-outline";
   const [editingSttTranscript, setEditingSttTranscript] = useState(false);
   const [voiceGlowVisible, setVoiceGlowVisible] = useState(streamingStt.active);
   useEffect(() => {
@@ -1315,6 +1431,7 @@ export function ChatScreen({
   }, []);
   const selectPopupSlashCommand = useCallback((command: string) => {
     setPopupSlashCommandSelectOpen(false);
+    if (historyPending) return;
     if (isMiniBoardPopupMode && panelId) {
       logSessionDiag("popup_slash_command_selected", {
         miniBoardCycleId,
@@ -1336,6 +1453,7 @@ export function ChatScreen({
     panelSnapshot.selectedDirectoryPath,
     panelSnapshot.selectedSessionId,
     sendReplyRequestForPanelWithTranscript,
+    historyPending,
   ]);
   const selectThinkOptionForView = useCallback((nextReasoningEffort: ReasoningEffort) => {
     if (isPanelRuntimeView) {
@@ -1772,23 +1890,27 @@ export function ChatScreen({
   ]);
 
   const mediaSnapshot = useChatMediaSnapshot({ runnerUrl, runnerToken, backendId: backendIdForView,
-    sessionId: selectedSessionIdForView, messages: conversationMessagesForView, identity: mediaDraft.identity });
-  const handlePastedImage = useCallback((image: PastedImage) => {
-    void mediaDraft.paste(image).catch(async (error) => {
-      if (image.uri.startsWith(`${FileSystem.documentDirectory}chat-media-staging/`)) await FileSystem.deleteAsync(image.uri, { idempotent: true }).catch(() => {});
-      showChatBottomToast("assistant", error instanceof Error ? error.message : String(error));
-    });
-  }, [mediaDraft.paste, showChatBottomToast]);
+    sessionId: selectedSessionIdForView, messages: conversationMessagesForView, identity: mediaDraft.identity,
+    pendingItemId: mediaDraft.pendingItemId });
+  const chatListExtraData = useMemo(() => ({
+    chatListRevision, mediaRevision: mediaSnapshot.revisionKey, selectableQuestion, resolveChatImageSource, historyPending,
+  }), [chatListRevision, mediaSnapshot.revisionKey, selectableQuestion, resolveChatImageSource, historyPending]);
   const composerAttachments = mediaDraft.images.length || mediaDraft.error ? (
     <View style={{ paddingHorizontal: 8, paddingVertical: 6, gap: 4 }}>
       <ScrollView horizontal keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 8 }}>
         {mediaDraft.images.map((entry, index) => <ComposerImageAttachment
           key={JSON.stringify([backendIdForView, selectedSessionIdForView, entry.uploadId])}
           uri={entry.uri} image={entry.image} identity={mediaDraft.identity} connection={{ runnerUrl, runnerToken }}
-          label={`画像 ${index + 1}`} disabled={mediaDraft.busy || mediaDraft.unknown || mediaDraft.pending}
+          label={`画像 ${index + 1}`} disabled={mediaDraft.busy || mediaDraft.preparing || mediaDraft.unknown || mediaDraft.pending}
           onRemove={() => mediaDraft.remove(entry.uploadId)} />)}
       </ScrollView>
-      {mediaDraft.busy ? <Text style={{ color: theme.colors.textSecondary }}>画像をアップロード中…</Text> : null}
+      {mediaDraft.busy ? <Text style={{ color: theme.colors.textSecondary }}>
+        {mediaDraft.preparing ? "画像のアップロード後に送信します" : "画像をアップロード中"}
+        {`（${mediaDraft.images.filter((entry) => entry.image).length}/${mediaDraft.images.length}）`}
+      </Text> : null}
+      {mediaDraft.preparing && !mediaDraft.unknown ? <TouchableOpacity accessibilityRole="button" onPress={mediaDraft.cancelSend}>
+        <Text style={{ color: theme.colors.primaryAction }}>送信を取り消す</Text>
+      </TouchableOpacity> : null}
       {mediaDraft.error ? <Text style={{ color: theme.colors.textSecondary }}>{mediaDraft.error}</Text> : null}
       {mediaDraft.conflict ? <TouchableOpacity accessibilityLabel="下書きの競合を解決"
         onPress={() => Alert.alert("別の端末で下書きが更新されています", "どちらの下書きを使うか選んでください。", [
@@ -1796,7 +1918,7 @@ export function ChatScreen({
           { text: "接続先の下書きを使う", onPress: () => void mediaDraft.resolveConflict(true).catch((error) => showChatBottomToast("assistant", error.message)) },
           { text: "この端末の下書きを保存", onPress: () => void mediaDraft.resolveConflict(false).catch((error) => showChatBottomToast("assistant", error.message)) },
         ])}><Text style={{ color: theme.colors.primaryAction }}>下書きを選ぶ</Text></TouchableOpacity> : null}
-      {!mediaDraft.busy && !mediaDraft.conflict && mediaDraft.error ? <TouchableOpacity
+      {!mediaDraft.busy && !mediaDraft.preparing && !mediaDraft.conflict && mediaDraft.error ? <TouchableOpacity
         accessibilityLabel="再試行"
         onPress={() => {
           if (mediaDraft.retryReady) void sendReplyTranscriptByPanel();
@@ -1845,7 +1967,7 @@ export function ChatScreen({
     const codexQueue = isUser ? message.codexQueue : null;
     const queuedTurnId = String(codexQueue?.queuedTurnId || "").trim();
     const queueStatus = String(codexQueue?.status || "").trim();
-    const queueCanCancel = !!queuedTurnId && (queueStatus === "queued" || queueStatus === "waiting_compact");
+    const queueCanCancel = !historyPending && !!queuedTurnId && (queueStatus === "queued" || queueStatus === "waiting_compact");
     const isChatFindFocused = chatFindOpen && activeChatFindMatch?.messageIndex === index;
     return (
       <View
@@ -1996,6 +2118,7 @@ export function ChatScreen({
             ) : null}
             <TouchableOpacity
               style={styles.chatMessageMetaIconButton}
+              disabled={historyPending}
               onPress={markSessionUnreadForView}
               accessibilityRole="button"
               accessibilityLabel="セッションを未読にする"
@@ -2069,7 +2192,7 @@ export function ChatScreen({
           keyboardVerticalOffset={keyboardVerticalOffset}
         >
           <View style={styles.chatKeyboardAvoidingBody}>
-            <View style={styles.chatSelectionRequiredWrap}>
+            <View style={[styles.chatInset, styles.chatSelectionRequiredWrap]}>
               <Text style={styles.chatSelectionRequiredTitle}>ディレクトリーを選択してください</Text>
               <Text style={styles.chatSelectionRequiredHint}>
                 左メニューから「+ 追加」で登録し、ディレクトリーを選択するとチャットを開始できます。
@@ -2271,11 +2394,17 @@ export function ChatScreen({
       >
         <View style={styles.chatKeyboardAvoidingBody}>
         {activeYouTubeQueuePositionLabel ? (
-          <Text style={styles.chatYouTubeQueueHint}>YouTube キュー: {activeYouTubeQueuePositionLabel}</Text>
+          <Text style={[styles.chatInset, styles.chatYouTubeQueueHint]}>YouTube キュー: {activeYouTubeQueuePositionLabel}</Text>
+        ) : null}
+        {isPanelRuntimeView && !panelHydrating && panelSnapshot.historyVerified === false ? (
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="セッションを再読み込み"
+            style={[styles.chatSessionRestoreReloadButton, { alignSelf: "center" }]} onPress={reloadSessionForView}>
+            <Text style={styles.chatSessionRestoreReloadButtonText}>同期に失敗しました。タップして再読み込み</Text>
+          </TouchableOpacity>
         ) : null}
         <View
           ref={chatContentRef}
-          style={styles.chatScroll}
+          style={[styles.chatInset, styles.chatScroll]}
           onLayout={() => {
             updateYouTubeInlineLayoutFromAnchor();
           }}
@@ -2297,10 +2426,10 @@ export function ChatScreen({
               keyExtractor={(message) => message.id}
               maintainVisibleContentPosition
               onStartReached={requestOlderSessionHistory}
-              onStartReachedThreshold={0.1}
+              onStartReachedThreshold={HISTORY_START_THRESHOLD}
               estimatedItemSize={CHAT_ESTIMATED_ITEM_SIZE}
               estimatedListSize={estimatedChatListSize}
-              extraData={`${chatListExtraData}|media:${mediaSnapshot.revisionKey}|question:${selectableQuestion || ""}`}
+              extraData={chatListExtraData}
               getItemType={(item) => "browserInput" in item ? "browser_input" : getConversationMessageItemType(item)}
               getEstimatedItemSize={(index, item, type) => "browserInput" in item ? 280 : getEstimatedConversationMessageSize(index, item, type)}
               suggestEstimatedItemSize={__DEV__}
@@ -2332,7 +2461,7 @@ export function ChatScreen({
               ListEmptyComponent={timelineItems.length === 0 && !replyLoadingForView ? (
                 <Text style={styles.chatEmpty}>まだ会話がありません。下の入力欄から送信してください。</Text>
               ) : null}
-              ListHeaderComponent={sessionHistoryPagingState ? (
+              ListHeaderComponent={!historyPending && sessionHistoryPagingState ? (
                 <View style={{ height: 44, justifyContent: "center" }}>
                   {sessionHistoryPagingState.loading ? (
                     <ActivityIndicator size="small" color={theme.colors.primaryAction} />
@@ -2357,7 +2486,7 @@ export function ChatScreen({
                   {userInput.requests.map((request) => <View key={`${request.runId}:${request.requestId}`} style={styles.chatMessageGroup}>
                     <View style={[styles.chatBubble, styles.chatBubbleAssistant]}>
                       <Text style={[styles.chatBubbleLabel, styles.chatBubbleLabelAssistant]}>ASSISTANT</Text>
-                      <UserInputForm questions={request.questions} disabled={!userInput.connected}
+                      <UserInputForm questions={request.questions} disabled={historyPending || !userInput.connected}
                         onDecide={(response) => userInput.respond(request, response)} />
                     </View>
                   </View>)}
@@ -2408,15 +2537,21 @@ export function ChatScreen({
               )}
             />
           )}
+          {mediaSnapshot.retry || mediaDraft.retryInitialization ? (
+            <TouchableOpacity accessibilityRole="button" onPress={mediaSnapshot.retry ?? mediaDraft.retryInitialization}
+              style={{ position: "absolute", bottom: 0, alignSelf: "center", paddingHorizontal: 8, backgroundColor: theme.colors.surface }}>
+              <Text style={styles.chatEmpty}>画像情報を取得できませんでした。タップして再読み込み</Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
-        {llmSessionRestoreLoadingForView ? (
-          <View pointerEvents="auto" style={styles.chatSessionRestoreOverlay}>
+        {llmSessionRestoreLoadingForView && !previewingHistory ? (
+          <View pointerEvents="auto" style={[styles.chatInset, styles.chatSessionRestoreOverlay]}>
             <View style={styles.chatSessionRestoreCard}>
               <ActivityIndicator size="large" color={theme.colors.primaryAction} />
               <Text style={styles.chatSessionRestoreText}>セッションを復元中...</Text>
               <TouchableOpacity
                 style={styles.chatSessionRestoreReloadButton}
-                onPress={reloadSelectedSession}
+                onPress={reloadSessionForView}
                 accessibilityRole="button"
                 accessibilityLabel="セッションを再読み込み"
               >
@@ -2426,7 +2561,7 @@ export function ChatScreen({
           </View>
         ) : null}
         {showYouTubeOverlayPlayer ? (
-          <View pointerEvents="box-none" style={styles.youtubeOverlayWrap}>
+          <View pointerEvents="box-none" style={[styles.chatInset, styles.youtubeOverlayWrap]}>
             <Animated.View
               style={[
                 styles.youtubeFloatingContainer,
@@ -2521,40 +2656,42 @@ export function ChatScreen({
           onSave={writeChatFileContent}
         />
         <View testID="chat-composer" accessibilityElementsHidden={browserTyping} importantForAccessibility={browserTyping ? "no-hide-descendants" : "auto"}
-          style={[styles.chatComposer, browserTyping && { display: "none" }]}>
-          <View style={styles.connectionStatusArea}>
-            <View style={styles.chatScrollControls}>
-              <TouchableOpacity
-                style={styles.chatScrollControlButton}
-                onPress={scrollChatListToPreviousUser}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel="前のユーザーメッセージまでスクロール"
-              >
-                <Ionicons name="chevron-up" size={14} color={theme.colors.textMuted} />
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.chatScrollControlButton}
-                onPress={resumeChatAtBottom}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel="チャットの末尾までスクロール"
-              >
-                <Ionicons name="chevron-down" size={14} color={theme.colors.textMuted} />
-              </TouchableOpacity>
+          style={browserTyping && { display: "none" }}>
+          <View style={[styles.chatInset, styles.chatComposerDivider]}>
+            <View style={styles.connectionStatusArea}>
+              <View style={styles.chatScrollControls}>
+                <TouchableOpacity
+                  style={styles.chatScrollControlButton}
+                  onPress={scrollChatListToPreviousUser}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="前のユーザーメッセージまでスクロール"
+                >
+                  <Ionicons name="chevron-up" size={14} color={theme.colors.textMuted} />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.chatScrollControlButton}
+                  onPress={resumeChatAtBottom}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="チャットの末尾までスクロール"
+                >
+                  <Ionicons name="chevron-down" size={14} color={theme.colors.textMuted} />
+                </TouchableOpacity>
+              </View>
+              <RunnerWsConnectionStatus
+                turnState={replyLoadingForView ? "running" : selectedThreadStatusTypeForView}
+                dataSync={connectionDataSync}
+                selectedRoute={runnerRouteSelection.selectedRoute}
+                sessionBackendId={backendIdForView}
+                sessionId={selectedSessionIdForView}
+                sessionMaterialized={selectedSessionMaterializedForView}
+                onCopySessionHistoryReference={copySessionHistoryReference}
+              />
             </View>
-            <RunnerWsConnectionStatus
-              turnState={replyLoadingForView ? "running" : selectedThreadStatusTypeForView}
-              dataSync={connectionDataSync}
-              selectedRoute={runnerRouteSelection.selectedRoute}
-              sessionBackendId={backendIdForView}
-              sessionId={selectedSessionIdForView}
-              sessionMaterialized={selectedSessionMaterializedForView}
-              onCopySessionHistoryReference={copySessionHistoryReference}
-            />
           </View>
           {streamingStt.active || editingSttTranscript ? (
-            <Reanimated.View testID="streaming-stt-transition" entering={voicePanelFadeIn} exiting={voicePanelFadeOut}>
+            <Reanimated.View style={styles.chatInset} testID="streaming-stt-transition" entering={voicePanelFadeIn} exiting={voicePanelFadeOut}>
               <StreamingSttFooter
                 ref={streamingSttFooterRef}
                 transcript={transcriptForView}
@@ -2584,21 +2721,23 @@ export function ChatScreen({
               />
             </Reanimated.View>
           ) : (
-          <View>
-          {composerAttachments}
-          {replyRequest ? (
-            <View style={styles.chatActionRow}>
-              <TouchableOpacity style={[styles.chatPrimaryButton, replyDisabled && styles.buttonDisabled]}
-                accessibilityRole="button" disabled={replyDisabled} onPress={() => void sendAnswer()}>
-                <Text style={styles.chatButtonText}>{mediaDraft.images.length ? "回答には画像を添付できません" : "入力欄の回答を送信"}</Text>
-              </TouchableOpacity>
+          <>
+            <View style={styles.chatInset}>
+              {composerAttachments}
+              {replyRequest ? (
+                <View style={styles.chatActionRow}>
+                  <TouchableOpacity style={[styles.chatPrimaryButton, replyDisabled && styles.buttonDisabled]}
+                    accessibilityRole="button" disabled={replyDisabled} onPress={() => void sendAnswer()}>
+                    <Text style={styles.chatButtonText}>{mediaDraft.images.length ? "回答には画像を添付できません" : "入力欄の回答を送信"}</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : null}
             </View>
-          ) : null}
-          <View testID="chat-composer-input-wrapper" style={[styles.chatInputWrapper, fastModeActive && styles.chatInputWrapperFast]}>
-            <ChatComposerInput
-                pasteScope={JSON.stringify([runnerUrl, backendIdForView, selectedSessionIdForView, mediaDraft.identity])}
-                onImagePaste={handlePastedImage}
-                onImagePasteError={(message) => showChatBottomToast("assistant", message)}
+            <View style={styles.chatComposerRow}>
+              <ChatComposerInput
+                imageInput={imageInput}
+                onOpenSlashCommands={openSlashCommandSelectForView}
+                fastModeActive={fastModeActive}
                 inputRef={chatComposerInputRef}
                 value={transcriptForView}
                 showFullscreenButton={showComposerFullscreenToggleForView}
@@ -2615,83 +2754,38 @@ export function ChatScreen({
                 submitRequestId={composerSubmitRequestId}
                 onOpenFullscreen={openComposerFullscreenForView}
               />
-            <View style={styles.chatComposerIconRow}>
-              {(() => {
-                const shouldStopLlmTurn = canStopLlmTurnForView;
-                const showSendAction = !shouldStopLlmTurn && hasComposerTextForView;
-                const disabled = shouldStopLlmTurn
-                    ? false
-                    : showSendAction
-                      ? !canSendForView
-                      : replyLoadingForView;
-                const iconName = shouldStopLlmTurn
-                  ? "stop"
-                  : (showSendAction ? "caret-forward" : "mic");
-                const onPress = () => {
-                  if (shouldStopLlmTurn) {
-                    logSessionDiag("chat_stop_llm_pressed", {
-                      panelId: String(panelId || "").trim() || undefined,
-                      sessionId: isMiniBoardPopupMode
-                        ? (String(panelSnapshot.selectedSessionId || "").trim() || undefined)
-                        : undefined,
-                      directory: isMiniBoardPopupMode
-                        ? (String(panelSnapshot.selectedDirectoryPath || "").trim() || undefined)
-                        : undefined,
-                      route: isPanelRuntimeView ? "cancelReplyRequestForPanel" : "stopLlmTurn",
-                    }, { throttleMs: 0 });
-                    if (isPanelRuntimeView) {
-                      cancelReplyRequestForPanel(panelId, selectedSessionIdForView);
-                      return;
-                    }
-                    void stopLlmTurn();
-                    return;
-                  }
-                  if (showSendAction) {
-                    if (Platform.OS === "macos") {
-                      setComposerSubmitRequestId((requestId) => requestId + 1);
-                      return;
-                    }
-                    chatComposerInputRef.current?.blur();
-                    sendReplyTranscriptByPanel();
-                    return;
-                  }
-                  streamingStt.start();
-                };
-                return (
-                  <>
-                    <ComposerCameraButton
-                      scope={JSON.stringify([runnerUrl, backendIdForView, selectedSessionIdForView, mediaDraft.identity])}
-                      onImage={handlePastedImage}
-                      onError={(message) => showChatBottomToast("assistant", message)}
-                      disabled={!mediaDraft.supported || mediaDraft.busy || mediaDraft.unknown || mediaDraft.pending || mediaDraft.conflict}
-                      style={[styles.chatIconButton, styles.chatSlashIconButton]}
-                    />
-                    <TouchableOpacity
-                      style={[styles.chatIconButton, styles.chatSlashIconButton]}
-                      onPress={openSlashCommandSelectForView}
-                      accessibilityRole="button"
-                      accessibilityLabel="スラッシュコマンドを開く"
-                    >
-                      <Text style={styles.chatSlashIconText}>/</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[styles.chatIconButton, styles.chatRecordIconButton, disabled && styles.buttonDisabled]}
-                      onPress={onPress}
-                      disabled={disabled}
-                      testID="chat-composer-action"
-                    >
-                      <Ionicons name={iconName as keyof typeof Ionicons.glyphMap} size={18} color={theme.colors.textOnAccent} />
-                    </TouchableOpacity>
-                  </>
-                );
-              })()}
+              <TouchableOpacity
+                testID="chat-composer-action"
+                accessibilityRole="button"
+                accessibilityLabel={composerAction.label}
+                style={[
+                  styles.chatComposerActionButton,
+                  !showComposerMic && { marginHorizontal: 4 },
+                  composerAction.disabled && styles.buttonDisabled,
+                ]}
+                disabled={composerAction.disabled}
+                onPress={composerAction.onPress}
+              >
+                {!showComposerMic && (
+                  <View testID="chat-composer-action-background" pointerEvents="none" style={styles.chatComposerActionBackground} />
+                )}
+                <Ionicons
+                  name={composerAction.icon}
+                  size={showComposerMic ? 24 : 18}
+                  color={showComposerMic ? theme.colors.textSecondary : theme.colors.textOnAccent}
+                />
+              </TouchableOpacity>
             </View>
-          </View>
-          </View>
+          </>
           )}
         </View>
         <View accessibilityElementsHidden={browserTyping} importantForAccessibility={browserTyping ? "no-hide-descendants" : "auto"}
-          style={[styles.chatFooterSettingsRow, browserTyping && { display: "none" }]}>
+          style={[
+            styles.chatInset,
+            styles.chatFooterSettingsRow,
+            Platform.OS === "ios" && showComposerFullscreenToggleForView && { marginBottom: 8 },
+            browserTyping && { display: "none" },
+          ]}>
           <View style={styles.chatFooterSettingsInline}>
             <View ref={modelSelectTriggerRef} collapsable={false}>
               <TouchableOpacity
@@ -2726,10 +2820,8 @@ export function ChatScreen({
           </View>
         </View>
         <ComposerFullscreenEditor
-          pasteScope={JSON.stringify([runnerUrl, backendIdForView, selectedSessionIdForView, mediaDraft.identity])}
-          onImagePaste={handlePastedImage} onImagePasteError={(message) => showChatBottomToast("assistant", message)}
+          imageInput={imageInput}
           attachments={composerAttachments} hasAttachments={mediaDraft.images.length > 0}
-          imageInputDisabled={!mediaDraft.supported || mediaDraft.busy || mediaDraft.unknown || mediaDraft.pending || mediaDraft.conflict}
           visible={popupComposerFullscreenOpen && !approvalDialogPending && !browserTyping}
           inputRef={popupComposerFullscreenInputRef}
           value={transcriptForView}
@@ -2872,7 +2964,7 @@ export function ChatScreen({
                 </View>
               {directoryMenuMode === "edit_note" ? (
                 <SessionNoteEditor
-                  key={noteIdentity}
+                  key={chatIdentity}
                   note={sessionNoteForView}
                   onSave={(note, expectedNote) => saveSessionNote(backendIdForView, selectedSessionIdForView, note, expectedNote, runnerClientStateScopeId)}
                   onClose={() => {

@@ -3,7 +3,7 @@ import { readCodexAppServerThread } from "../../codex/codexAppServerClient";
 import type { RunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketManager";
 import type { PanelRuntimeSnapshot } from "../contexts/PanelRuntimeStoreContext";
 import type { ConversationMessage, LlmSessionMessage } from "../types/appTypes";
-import { deriveRestoredSessionThreadStatusType } from "../utils/sessionRestoreRuntimeSnapshot";
+import { deriveRestoredSessionThreadStatusType, isCompletedRestoredTurn } from "../utils/sessionRestoreRuntimeSnapshot";
 import type { RunnerSessionMessagesResult } from "./useLlmSessionExplorer";
 import type { PanelRuntimeEntry } from "./usePanelNewSessionController";
 
@@ -57,7 +57,7 @@ export function useSessionLiveStateController(options: {
   hasOwnedRequest?: (sessionId: string) => boolean;
   getRuntime: (sessionId: string) => {
     conversationMessages: ConversationMessage[];
-    request?: { startedAtMs?: number } | null;
+    request?: { startedAtMs?: number; lifecycle?: string; completedAtMs?: number | null } | null;
     executionGeneration?: number;
     isResponding?: boolean;
   } | null;
@@ -78,8 +78,9 @@ export function useSessionLiveStateController(options: {
   setActiveResponding: (isResponding: boolean) => void;
   setActiveThreadStatus: (status: string) => void;
   startRelay: (sessionId: string, options: {
+    agentBackendId?: string;
     directory: string;
-    startedAtMs?: number;
+    startedAtMs: number;
     ignoreWatermark?: boolean;
     reason: string;
   }) => boolean;
@@ -303,14 +304,10 @@ export function useSessionLiveStateController(options: {
         && activeSessionId !== params.nextSessionId
         && activeSessionId !== liveState.threadId
       ) return;
-      const currentRequestStartedAtMs = Number(
-        currentOptions.getRuntime(params.nextSessionId)?.request?.startedAtMs
-      ) || null;
-      if (currentRequestStartedAtMs !== params.requestStartedAtMsAtRestoreApply) return;
-      const executionGeneration = Number(
-        currentOptions.getRuntime(params.nextSessionId)?.executionGeneration
-      ) || 0;
-      if (executionGeneration !== params.executionGenerationAtRestoreApply) return;
+      const runtime = currentOptions.getRuntime(params.nextSessionId);
+      if ((Number(runtime?.request?.startedAtMs) || null) !== params.requestStartedAtMsAtRestoreApply
+        || (Number(runtime?.executionGeneration) || 0) !== params.executionGenerationAtRestoreApply
+        || isCompletedRestoredTurn(liveState, runtime?.request)) return;
       const restored = { ...params.restored, ...liveState, liveStatePromise: undefined };
       currentOptions.applyRestoredRuntime({
         restored,
@@ -337,28 +334,53 @@ export function useSessionLiveStateController(options: {
     snapshot: PanelRuntimeSnapshot;
     panelId: string;
     directory: string;
+    diagnosticCycleId?: string;
     requestStartedAtMsAtHydrationApply: number | null;
     executionGenerationAtHydrationApply: number;
     isCurrent: () => boolean;
   }) => {
+    const sessionId = params.snapshot.selectedSessionId;
+    const attachRelay = (restored: RunnerSessionMessagesResult, selectedThreadStatusType: string) => {
+      const current = optionsRef.current;
+      // 端末が実行中のリクエストをサーバー側の開始時刻で置き換えると、端末から届く完了が古いターンとして破棄される。
+      if (!restored.hasRunningTurn || !sessionId || current.hasOwnedRequest?.(sessionId)) return;
+      const runningStartedAtMs = Date.parse(String(restored.runningTurn?.startedAt || ""));
+      const relayAttached = current.startRelay(sessionId, {
+        directory: params.directory,
+        agentBackendId: restored.sourceKind === "agent" ? restored.backendId : undefined,
+        startedAtMs: Number.isFinite(runningStartedAtMs) ? runningStartedAtMs : Date.now(),
+        reason: "session_restored_running_turn",
+        // 承認待ち復元はpending approvalのreplayが必要(seq≦watermarkは再送されない)。
+        ignoreWatermark: selectedThreadStatusType === "waiting_approval",
+      });
+      current.log("panel_runtime_hydrate_session_player_attach", {
+        diagnosticCycleId: params.diagnosticCycleId,
+        panelId: params.panelId,
+        sessionId,
+        directory: params.directory,
+        relayAttached,
+        selectedThreadStatusType,
+      }, { throttleMs: 0 });
+    };
+    attachRelay(params.restored, params.snapshot.selectedThreadStatusType);
     if (!params.restored.liveStatePromise) return;
     void params.restored.liveStatePromise.then((liveState) => {
       const currentOptions = optionsRef.current;
       if (!params.isCurrent()) return;
       const currentEntry = currentOptions.panelEntriesRef.current[params.panelId];
-      if (currentEntry?.snapshot.selectedSessionId !== params.snapshot.selectedSessionId) return;
+      if (currentEntry?.snapshot.selectedSessionId !== sessionId) return;
       if (!liveState || !shouldApplyLateLiveState(liveState)) {
         if (liveState && isConfirmedTerminalLiveState(liveState)
-          && !currentOptions.hasOwnedRequest?.(params.snapshot.selectedSessionId)
+          && !currentOptions.hasOwnedRequest?.(sessionId)
           && applyProbe({
-            sessionId: params.snapshot.selectedSessionId, liveState, probeStartedAtMs: Date.now(),
+            sessionId, liveState, probeStartedAtMs: Date.now(),
             expectedExecution: {
               requestStartedAtMs: params.requestStartedAtMsAtHydrationApply,
               generation: params.executionGenerationAtHydrationApply,
             },
           })) return;
         currentOptions.onLiveStateNotRunning?.({
-          sessionId: params.snapshot.selectedSessionId,
+          sessionId,
           panelId: params.panelId,
           hadRunningBelief: params.snapshot.isResponding || params.requestStartedAtMsAtHydrationApply !== null,
           reason: liveState ? "idle" : "unavailable",
@@ -367,12 +389,13 @@ export function useSessionLiveStateController(options: {
       }
       const restored = { ...params.restored, ...liveState, liveStatePromise: undefined };
       const selectedThreadStatusType = deriveRestoredSessionThreadStatusType(restored);
-      const currentRuntime = currentOptions.getRuntime(params.snapshot.selectedSessionId);
+      const currentRuntime = currentOptions.getRuntime(sessionId);
       if (
         (Number(currentRuntime?.executionGeneration) || 0) !== params.executionGenerationAtHydrationApply
+        || isCompletedRestoredTurn(liveState, currentRuntime?.request)
       ) return;
       const runtime = currentOptions.upsertRuntime({
-        sessionId: params.snapshot.selectedSessionId,
+        sessionId,
         conversationMessages: currentRuntime?.conversationMessages ?? params.snapshot.conversationMessages,
         isResponding: restored.hasRunningTurn,
         selectedThreadStatusType,
@@ -382,7 +405,7 @@ export function useSessionLiveStateController(options: {
       if (!runtime) return;
       currentOptions.setPanelEntries((entries) => {
         const current = entries[params.panelId];
-        if (current?.snapshot.selectedSessionId !== params.snapshot.selectedSessionId) return entries;
+        if (current?.snapshot.selectedSessionId !== sessionId) return entries;
         return {
           ...entries,
           [params.panelId]: {
@@ -394,19 +417,10 @@ export function useSessionLiveStateController(options: {
           },
         };
       });
-      if (restored.hasRunningTurn) {
-        const runningStartedAtMs = Date.parse(String(restored.runningTurn?.startedAt || ""));
-        currentOptions.startRelay(params.snapshot.selectedSessionId, {
-          directory: params.directory,
-          startedAtMs: Number.isFinite(runningStartedAtMs) ? runningStartedAtMs : Date.now(),
-          reason: "session_restored_running_turn",
-          // 承認待ち復元はpending approvalのreplayが必要(seq≦watermarkは再送されない)。
-          ignoreWatermark: selectedThreadStatusType === "waiting_approval",
-        });
-      }
+      attachRelay(restored, selectedThreadStatusType);
       currentOptions.log("panel_runtime_late_live_state_applied", {
         panelId: params.panelId,
-        sessionId: params.snapshot.selectedSessionId,
+        sessionId,
         selectedThreadStatusType,
         hasRunningTurn: restored.hasRunningTurn,
       }, { throttleMs: 0 });

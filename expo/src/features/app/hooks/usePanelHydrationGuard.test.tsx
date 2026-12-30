@@ -1,33 +1,29 @@
-import { act, renderHook } from "@testing-library/react-native";
+import { renderHook } from "@testing-library/react-native";
 import { usePanelHydrationGuard } from "./usePanelHydrationGuard";
 
 describe("usePanelHydrationGuard", () => {
-  it("supersedes an older hydration for the same panel", async () => {
+  it("tracks only the latest request and still accepts its live state after it finishes", async () => {
     const { result } = await renderHook(() => usePanelHydrationGuard());
-    let firstIsCurrent = () => false;
-    let secondIsCurrent = () => false;
+    const first = result.current.beginPanelHydration("popup");
+    const second = result.current.beginPanelHydration("popup");
+    first.finish();
 
-    await act(async () => {
-      firstIsCurrent = result.current.beginPanelHydration("popup");
-      secondIsCurrent = result.current.beginPanelHydration("popup");
-    });
-
-    expect(firstIsCurrent()).toBe(false);
-    expect(secondIsCurrent()).toBe(true);
+    expect(first.isCurrent()).toBe(false);
+    expect(result.current.isPanelHydrationPending("popup")).toBe(true);
+    second.finish();
+    expect(result.current.isPanelHydrationPending("popup")).toBe(false);
+    expect(second.isCurrent()).toBe(true);
   });
 
   it("invalidates pending hydration without affecting another panel", async () => {
     const { result } = await renderHook(() => usePanelHydrationGuard());
-    let popupIsCurrent = () => false;
-    let previewIsCurrent = () => false;
+    const popup = result.current.beginPanelHydration("popup");
+    const preview = result.current.beginPanelHydration("preview");
+    result.current.invalidatePanelHydration("popup");
 
-    await act(async () => {
-      popupIsCurrent = result.current.beginPanelHydration("popup");
-      previewIsCurrent = result.current.beginPanelHydration("preview");
-      result.current.invalidatePanelHydration("popup");
-    });
-
-    expect(popupIsCurrent()).toBe(false);
-    expect(previewIsCurrent()).toBe(true);
+    expect(popup.isCurrent()).toBe(false);
+    expect(result.current.isPanelHydrationPending("popup")).toBe(false);
+    expect(preview.isCurrent()).toBe(true);
+    expect(result.current.isPanelHydrationPending("preview")).toBe(true);
   });
 });

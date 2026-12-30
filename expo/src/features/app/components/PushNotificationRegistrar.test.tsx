@@ -146,6 +146,33 @@ describe("PushNotificationRegistrar", () => {
     expect(mockHandlePushApprovalAction).not.toHaveBeenCalled();
   });
 
+  it("does not replay a warm tap when the registrar remounts", async () => {
+    const first = await render(<PushNotificationRegistrar />);
+    const response = { actionIdentifier: Notifications.DEFAULT_ACTION_IDENTIFIER,
+      notification: { request: { identifier: "tap", content: { data: { sessionId: "chat" } } } } };
+    const getLast = Notifications.getLastNotificationResponse as jest.Mock;
+    getLast.mockReturnValue(response);
+    (Notifications.clearLastNotificationResponse as jest.Mock).mockImplementationOnce(() => getLast.mockReturnValue(null));
+    capturedResponseListener?.(response);
+    await first.unmount();
+    await render(<PushNotificationRegistrar />);
+    expect(mockSetPendingPushSessionTarget).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([["newer", Notifications.DEFAULT_ACTION_IDENTIFIER], ["tap", "approve"]])(
+    "preserves a different pending native response (%s, %s)",
+    async (identifier, actionIdentifier) => {
+      await render(<PushNotificationRegistrar />);
+      (Notifications.getLastNotificationResponse as jest.Mock).mockReturnValue({
+        actionIdentifier, notification: { request: { identifier } },
+      });
+      capturedResponseListener?.({ actionIdentifier: Notifications.DEFAULT_ACTION_IDENTIFIER,
+        notification: { request: { identifier: "tap", content: { data: { sessionId: "chat" } } } } });
+      expect(mockSetPendingPushSessionTarget).toHaveBeenCalledTimes(1);
+      expect(Notifications.clearLastNotificationResponse).not.toHaveBeenCalled();
+    },
+  );
+
   it("routes a cold-start voice completion tap to its logical orchestrator once", async () => {
     const response = { actionIdentifier: Notifications.DEFAULT_ACTION_IDENTIFIER,
       notification: { request: { identifier: "voice-1", content: {

@@ -2,9 +2,8 @@ import { createStylesByTheme, type VisualTheme } from "../theme/visualThemes";
 
 export function createChatComposerStyles(theme: VisualTheme) {
   return {
-  chatComposer: {
+  chatComposerDivider: {
     position: "relative",
-    gap: 8,
     paddingTop: 8,
     borderTopWidth: theme.borders.thin,
     borderTopColor: theme.colors.borderSubtle,
@@ -47,8 +46,12 @@ export function createChatComposerStyles(theme: VisualTheme) {
   chatInputWrapperFast: {
     backgroundColor: theme.id === "cyberpunk" ? theme.colors.surfaceActionSelected : "#fff2cc",
   },
+  chatComposerRow: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+  },
   chatInput: {
-    minHeight: 44,
+    minHeight: 42,
     maxHeight: 160,
     borderRadius: 0,
     borderWidth: 0,
@@ -56,32 +59,30 @@ export function createChatComposerStyles(theme: VisualTheme) {
     backgroundColor: "transparent",
     color: theme.colors.controlTextPrimary,
     fontSize: theme.typography.input.fontSize,
-    paddingHorizontal: 0,
-    paddingVertical: 0,
-  },
-  chatComposerInput: {
-    flex: 1,
+    paddingHorizontal: 12,
+    paddingTop: 12,
+    paddingBottom: 8,
   },
   chatComposerInputArea: {
     flex: 1,
     minWidth: 0,
-    position: "relative",
+    borderRadius: 12,
+    borderWidth: theme.borders.thin,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surface,
   },
   chatComposerInputWithExpandButton: {
     // paddingではなくmarginで空ける: TextInput(NSTextView)のフレームがボタンの
     // 下まで伸びていると、macOSではクリックが選択トラッキングに飲まれる。
     marginRight: 34,
+    paddingRight: 4,
   },
   chatComposerExpandButton: {
     position: "absolute",
     right: 0,
     top: 0,
-    width: 28,
-    height: 28,
-    borderRadius: 8,
-    borderWidth: theme.borders.thin,
-    borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface,
+    width: 34,
+    height: 42,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -121,9 +122,8 @@ export function createChatComposerStyles(theme: VisualTheme) {
   },
   chatComposerIconRow: {
     flexDirection: "row",
-    gap: 8,
     justifyContent: "flex-end",
-    alignSelf: "flex-end",
+    overflow: "hidden",
   },
   chatAbButton: {
     minWidth: 56,
@@ -150,26 +150,24 @@ export function createChatComposerStyles(theme: VisualTheme) {
     color: theme.colors.dangerTextStrong,
   },
   chatIconButton: {
-    width: 42,
-    height: 42,
-    borderRadius: 12,
+    width: 36,
+    height: 44,
     alignItems: "center",
     justifyContent: "center",
-    borderWidth: theme.borders.thin,
   },
-  chatRecordIconButton: {
+  chatComposerActionButton: {
+    width: 42,
+    height: 42,
+    marginVertical: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  chatComposerActionBackground: {
+    position: "absolute",
+    width: 38,
+    height: 38,
+    borderRadius: 11,
     backgroundColor: theme.colors.textSecondary,
-    borderColor: theme.colors.textSecondary,
-  },
-  chatSlashIconButton: {
-    backgroundColor: theme.colors.surface,
-    borderColor: theme.colors.border,
-  },
-  chatSlashIconText: {
-    color: theme.colors.textSecondary,
-    fontSize: theme.typography.title.fontSize,
-    fontWeight: "800",
-    marginTop: -1,
   },
   chatActionRow: {
     flexDirection: "row",

@@ -1,24 +1,16 @@
 import { Ionicons } from "@expo/vector-icons";
-import { Platform, Pressable, Switch, Text, TextInput, View } from "react-native";
+import { Platform, Switch, Text, TextInput, View } from "react-native";
 import { useAppSettings } from "../contexts/AppSettingsContext";
-import { effortOptionsForModel } from "../modelOptions";
+import { REASONING_LABELS } from "../modelOptions";
 import { useAppStyles } from "../styles";
 import { useVisualTheme } from "../theme/VisualThemeContext";
+import { CodexModelSettings } from "./CodexModelSettings";
 import { SettingsSelect } from "./SettingsSelect";
 
 const APPROVAL_OPTIONS = [
   { value: "on-request", label: "必要時に確認" },
   { value: "never", label: "確認しない" },
 ] as const;
-
-const REASONING_LABELS = {
-  low: "低",
-  medium: "中",
-  high: "高",
-  xhigh: "非常に高い",
-  max: "最大",
-  ultra: "Ultra",
-} as const;
 
 export function ConnectionSettings() {
   const styles = useAppStyles();
@@ -55,12 +47,6 @@ export function ConnectionSettings() {
     value: effort,
     label: REASONING_LABELS[effort],
   }));
-  const titleModels = modelOptions.filter((option) => option.backendId === "codex" &&
-    option.selectable !== false && option.supportsReasoningEffort &&
-    (!option.effortOptions || option.effortOptions.length > 0));
-  const selectedTitleModel = titleModels.find((option) => option.modelId === titleModelId);
-  const titleEfforts = selectedTitleModel
-    ? effortOptionsForModel(selectedTitleModel) : (["low"] as const);
 
   return (
     <>
@@ -155,28 +141,12 @@ export function ConnectionSettings() {
         <Text style={styles.settingsSectionTitle}>タイトル生成</Text>
       </View>
       <View style={styles.settingsGroup}>
-        <SettingsSelect
-          icon="text-outline"
-          label="タイトル生成モデル"
+        <CodexModelSettings
+          purpose="タイトル生成"
           description="新しいチャットの初回送信からタイトルを作成します"
-          options={titleModels.map((option) => ({ value: option.modelId, label: option.label }))}
-          selectedValue={titleModelId}
-          selectedLabel={selectedTitleModel?.label || (titleModelId === "gpt-6-luna" ? "GPT-6 Luna" : titleModelId)}
-          onSelect={(modelId) => {
-            const model = titleModels.find((option) => option.modelId === modelId);
-            const supportedEfforts = effortOptionsForModel(model);
-            const effort = supportedEfforts.includes(titleReasoningEffort)
-              ? titleReasoningEffort : supportedEfforts[0] || "low";
-            selectTitleSettings(modelId, effort);
-          }}
-        />
-        <SettingsSelect
-          icon="bulb-outline"
-          label="タイトル生成の推論レベル"
-          description="選択したモデルに対応する推論レベル"
-          options={titleEfforts.map((effort) => ({ value: effort, label: REASONING_LABELS[effort] }))}
-          selectedValue={titleReasoningEffort}
-          onSelect={(effort) => selectTitleSettings(titleModelId, effort)}
+          model={titleModelId}
+          effort={titleReasoningEffort}
+          onChange={selectTitleSettings}
         />
       </View>
     </View>

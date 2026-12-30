@@ -1,7 +1,7 @@
 import { configureCloudflareAccessFetch } from "../utils/cloudflareAccessFetch";
 import React from "react";
 import { act, fireEvent, render, userEvent, waitFor, within } from "@testing-library/react-native";
-import { Alert, AppState, DeviceEventEmitter, NativeModules, Platform, ScrollView, StyleSheet, View, type LayoutChangeEvent } from "react-native";
+import { Alert, AppState, DeviceEventEmitter, Keyboard, NativeModules, Platform, ScrollView, StyleSheet, View, type LayoutChangeEvent } from "react-native";
 import { CHAT_FIND_CANCEL_EVENT, CHAT_FIND_REQUEST_EVENT, ChatScreen } from "./ChatScreen";
 import { CHAT_CONTENT_MAX_WIDTH } from "../styles/layoutConstants";
 import { VisualThemeProvider } from "../theme/VisualThemeContext";
@@ -13,6 +13,7 @@ import type { BrowserControlRequest } from "../hooks/useBrowserControl";
 jest.mock("expo-image-picker", () => ({
   requestCameraPermissionsAsync: jest.fn(async () => ({ granted: true })),
   launchCameraAsync: jest.fn(async () => ({ canceled: false, assets: [{ uri: "file:///camera.jpg" }] })),
+  launchImageLibraryAsync: jest.fn(async () => ({ canceled: false, assets: [{ uri: "file:///a.jpg" }, { uri: "file:///b.jpg" }] })),
 }));
 jest.mock("../components/ChatMediaImages", () => ({ ChatMediaImages: () => null }));
 let mockChatInput: ReturnType<typeof import("../hooks/useChatUserInput").useChatUserInput> | undefined;
@@ -21,6 +22,17 @@ jest.mock("../hooks/useChatUserInput", () => ({ useChatUserInput: (...args: unkn
 let mockMediaDraft: ReturnType<typeof import("../hooks/useChatMediaDraft").useChatMediaDraft> | undefined;
 jest.mock("../hooks/useChatMediaDraft", () => ({ useChatMediaDraft: (...args: unknown[]) =>
   mockMediaDraft || jest.requireActual("../hooks/useChatMediaDraft").useChatMediaDraft(...args) }));
+
+const mockCallerStatus = jest.fn();
+const mockRenameCaller = jest.fn();
+const mockShowChatBottomToast = jest.fn();
+jest.mock("../../callerId/callerDirectory", () => ({
+  CALLER_SYNC_FINISHED: "BittyCallerSyncFinished",
+  callerDirectory: {
+    getAutomaticStatus: () => mockCallerStatus(),
+    renameEntry: (...args: unknown[]) => mockRenameCaller(...args),
+  },
+}));
 
 let mockImageResolver: ((url: string) => any) | undefined;
 const mockStartStreamingStt = jest.fn(async () => undefined);
@@ -55,6 +67,7 @@ const mockMarkFileUnavailable = jest.fn();
 const mockRenameBoardFile = jest.fn();
 const mockMarkSessionReadManually = jest.fn();
 const mockAddSkiaBoardSession = jest.fn();
+let mockAcknowledgeAttention = jest.fn();
 const mockMarkSessionRead = jest.fn();
 const mockMarkSessionUnread = jest.fn();
 const mockHydratePanelFromSessionHistory = jest.fn(async () => "applied");
@@ -74,6 +87,8 @@ const mockUpdatePanelSettings = jest.fn();
 let mockPanelBackendId = "codex";
 let mockPanelSessionId = "session-1";
 let mockPanelResponding = false;
+let mockPanelHydrating = false;
+let mockHistoryVerified: boolean | undefined;
 let mockPanelSessionMaterialized: boolean | undefined = true;
 let mockSelectedLlmSessionMaterialized = true;
 let mockScheduledThreadIds = new Set<string>();
@@ -278,6 +293,7 @@ jest.mock("../hooks/useWorkspaceFileMutations", () => ({
 jest.mock("../contexts/SkiaBoardContext", () => ({
   useSkiaBoard: () => ({
     addSession: mockAddSkiaBoardSession,
+    acknowledgeAttention: mockAcknowledgeAttention,
     hasSession: (sessionId: string) => mockSkiaBoardSessionIds.has(sessionId),
     addFile: mockAddSkiaBoardFile,
     removeFile: mockRemoveSkiaBoardFile,
@@ -342,6 +358,8 @@ jest.mock("../contexts/PanelRuntimeStoreContext", () => ({
       serviceTier: mockPanelServiceTier,
       contextUsedPct: 0,
       isResponding: mockPanelResponding,
+      isHydrating: mockPanelHydrating,
+      historyVerified: mockHistoryVerified,
       inheritedConversationMessages: [],
       conversationMessages: mockPanelConversationMessages,
     }),
@@ -522,7 +540,7 @@ jest.mock("../contexts/ConversationContext", () => ({
     markSessionRead: mockMarkSessionRead,
     markSessionReadManually: mockMarkSessionReadManually,
     markSessionUnread: mockMarkSessionUnread,
-    showChatBottomToast: jest.fn(),
+    showChatBottomToast: mockShowChatBottomToast,
     setTranscript: jest.fn(),
     sendReplyTranscript: mockSendReplyTranscript,
     sendReplyRequestForPanelWithTranscript: jest.fn(),
@@ -564,6 +582,8 @@ describe("ChatScreen voice input", () => {
     mockPanelBackendId = "codex";
     mockPanelSessionId = "session-1";
     mockPanelResponding = false;
+    mockPanelHydrating = false;
+    mockHistoryVerified = undefined;
     mockPanelSessionMaterialized = true;
     mockSelectedLlmSessionMaterialized = true;
     configureCloudflareAccessFetch({ runnerUrl: "", cloudflareRunnerUrl: "", credentials: { clientId: "", clientSecret: "" } });
@@ -578,28 +598,87 @@ describe("ChatScreen voice input", () => {
     if (platformOSDescriptor) Object.defineProperty(Platform, "OS", platformOSDescriptor);
   });
 
-  it.each(["inline", "fullscreen"])("%s camera sends the normalized image into the existing media draft", async (editor) => {
+  it("renames a recent unknown caller locally from the composer and keeps regular chat intact", async () => {
+    const phone = "09000000001";
+    mockCallerStatus.mockResolvedValueOnce({ enabled: true, entries: [
+      { phone, name: "不明", automatic: true, lookedUpAt: Date.now() },
+    ] });
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    const input = screen.getByTestId("chat-composer-input");
+    const send = screen.getByTestId("chat-composer-action");
+    await fireEvent.changeText(input, "さっきの電話、田中さんでした");
+    await fireEvent.press(send);
+    expect(mockRenameCaller).toHaveBeenCalledWith(phone, "不明", "田中さん");
+    expect(mockShowChatBottomToast).toHaveBeenCalledWith("assistant", expect.stringContaining("田中さん"));
+    expect(input.props.value).toBe("");
+    expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
+    expect(mockSendReplyTranscript).not.toHaveBeenCalled();
+    const message = "「さっきの電話、田中さんでした」を英訳して";
+    await fireEvent.changeText(input, message);
+    await fireEvent.press(send);
+    expect(mockCallerStatus).toHaveBeenCalledTimes(1);
+    expect(mockSendReplyTranscriptForPanel).toHaveBeenCalledWith("panel-a", message, undefined);
+    await screen.unmount();
+  });
+
+  it("does not interpret automatically transmitted speech as a caller rename", async () => {
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    mockSendReplyTranscriptForPanel.mockImplementationOnce(async (_, __, options) => { options?.onAccepted?.(); });
+    const text = "さっきの電話、田中さんでした";
+    await act(async () => { await mockStreamingSttOptions.current?.sendTranscript(text, jest.fn()); });
+    expect(mockCallerStatus).not.toHaveBeenCalled();
+    expect(mockSendReplyTranscriptForPanel).toHaveBeenCalledWith("panel-a", text, expect.anything());
+    await screen.unmount();
+  });
+
+  it.each(["inline", "fullscreen"])("%s camera and multiple photos enter the existing media draft", async (editor) => {
     Object.defineProperty(Platform, "OS", { configurable: true, value: "ios" });
     const image = { uri: "file:///staging/camera", mimeType: "image/jpeg", width: 3024, height: 4032 };
     const previousModule = NativeModules.BittyComposerPaste;
     NativeModules.BittyComposerPaste = { stageImage: jest.fn(async () => image), addListener: jest.fn(), removeListeners: jest.fn() };
     const paste = jest.fn(async () => {});
     mockMediaDraft = { images: [], busy: false, managed: true, supported: true, conflict: false,
-      pending: false, unknown: false, retryReady: false, error: "", paste } as unknown as typeof mockMediaDraft;
+      pending: false, unknown: false, retryReady: false, error: "", selectionLimit: 8, paste } as unknown as typeof mockMediaDraft;
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
     if (editor === "fullscreen") {
       await fireEvent(screen.getByTestId("chat-composer-input"), "focus");
       await fireEvent.press(screen.getByLabelText("入力欄を全画面表示"));
     }
-    const cameras = screen.getAllByLabelText("カメラで撮影して添付");
-    expect(cameras).toHaveLength(editor === "fullscreen" ? 2 : 1);
     if (editor === "fullscreen") expect(screen.getByTestId("composer-fullscreen-input")).toBeTruthy();
-    await act(async () => { fireEvent.press(cameras.at(-1)!); });
+    await act(async () => { fireEvent.press(screen.getByLabelText("カメラで撮影して添付")); });
     expect(paste).toHaveBeenCalledWith(image);
+    mockMediaDraft!.images = [{ ...image, uploadId: "camera" }];
+    let finishUpload!: () => void;
+    paste.mockImplementationOnce(() => new Promise<void>((resolve) => { finishUpload = resolve; }));
+    await act(async () => { fireEvent.press(screen.getByLabelText("写真を選択して添付")); });
+    expect(paste).toHaveBeenCalledTimes(2);
+    if (editor === "fullscreen") await fireEvent.press(screen.getByLabelText("全画面入力を閉じる"));
+    expect(screen.getByTestId("chat-composer-action")).toBeDisabled();
+    await act(async () => { finishUpload(); });
+    expect(paste).toHaveBeenCalledTimes(3);
+    expect(screen.getByTestId("chat-composer-action")).toBeEnabled();
     expect(mockSendReplyTranscript).not.toHaveBeenCalled();
     expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
     await screen.unmount();
     NativeModules.BittyComposerPaste = previousModule;
+  });
+
+  it("accepts an image-only send during upload, shows progress and can cancel without sending text", async () => {
+    let cancel!: () => void;
+    const prepare = jest.fn(() => new Promise<null>((resolve) => { cancel = () => resolve(null); }));
+    mockMediaDraft = { images: [{ uploadId: "image", mimeType: "image/png" }], busy: true, managed: true,
+      preparing: false, prepare, cancelSend: () => cancel() } as unknown as typeof mockMediaDraft;
+    const screen = await render(<ChatScreen />);
+    await fireEvent.press(screen.getByTestId("chat-composer-action"));
+    expect(prepare).toHaveBeenCalledWith("");
+    mockMediaDraft!.preparing = true;
+    await screen.rerender(<ChatScreen />);
+    expect(screen.getByTestId("chat-composer-action")).toBeDisabled();
+    expect(screen.getByText("画像のアップロード後に送信します（0/1）")).toBeTruthy();
+    await fireEvent.press(screen.getByText("送信を取り消す"));
+    expect(mockSendReplyTranscript).not.toHaveBeenCalled();
+    expect(mockShowChatBottomToast).not.toHaveBeenCalled();
+    await screen.unmount();
   });
 
   it.each(["pending", "unknown"] as const)("keeps ordinary %s image submission silent", async (phase) => {
@@ -749,6 +828,123 @@ describe("ChatScreen voice input", () => {
     expect(screen.getByTestId("running-session-count").props.children).toBe("--");
   });
 
+  it("retries the visible popup after a failed sync and only marks it read after success", async () => {
+    mockPanelBackendId = "claude";
+    mockPanelSessionId = "popup-session";
+    mockHistoryVerified = false;
+    mockPanelConversationMessages = [];
+    const screen = await render(<ChatScreen panelId="panel-a" />);
+    await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "pending");
+    expect(screen.getByTestId("chat-composer-action")).toBeDisabled();
+    mockHydratePanelFromSessionHistory.mockResolvedValueOnce("failed");
+    const retry = screen.getByLabelText("セッションを再読み込み");
+    await fireEvent.press(retry);
+    expect(mockHydratePanelFromSessionHistory).toHaveBeenCalledWith(expect.objectContaining({
+      panelId: "panel-a", sessionId: "popup-session", backendId: "claude", directory: "/workspace",
+    }));
+    expect(mockMarkSessionRead).not.toHaveBeenCalled();
+    await fireEvent.press(retry);
+    expect(mockMarkSessionRead).toHaveBeenCalledWith("popup-session", "all", "/workspace", "claude");
+  });
+
+  it("previews scoped popup history without sending, paging or acknowledging before sync", async () => {
+    const previous = AppState.currentState;
+    AppState.currentState = "active";
+    mockPanelHydrating = true;
+    mockPanelConversationMessages = [];
+    const chat = () => <ChatScreen panelId="panel-a" />;
+    try {
+      const screen = await render(chat());
+      expect(screen.getByLabelText("セッションを再読み込み")).toBeTruthy();
+      expect(screen.queryByTestId("legend-list")).toBeNull();
+
+      mockRenderMessageRows = true;
+      mockPanelConversationMessages = [{ id: "unscoped", role: "assistant", content: "shared runtime" }];
+      await screen.rerender(chat());
+      expect(screen.queryByTestId("legend-list")).toBeNull();
+
+      mockHistoryVerified = false;
+      mockPanelConversationMessages = [{ id: "preview", role: "assistant", content: "saved" }];
+      await screen.rerender(chat());
+      const list = screen.getByTestId("legend-list");
+      expect(mockLegendListProps.current?.data).toEqual(mockPanelConversationMessages);
+      expect(screen.queryByText("セッションを復元中...")).toBeNull();
+      expect(mockRunnerWsConnectionStatusProps.current?.dataSync.label).toBe("同期中");
+      expect(screen.getByLabelText("セッションを未読にする")).toBeDisabled();
+      await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "pending");
+      expect(screen.getByTestId("chat-composer-action")).toBeDisabled();
+      mockLegendListProps.current?.onTouchStart();
+      mockLegendListProps.current?.onStartReached?.();
+      expect(mockLoadOlderSessionHistory).not.toHaveBeenCalled();
+      expect(mockAcknowledgeAttention).not.toHaveBeenCalled();
+
+      mockPanelHydrating = false;
+      mockHistoryVerified = true;
+      mockPanelConversationMessages = [...mockPanelConversationMessages, { id: "delta", role: "assistant", content: "latest" }];
+      await screen.rerender(chat());
+      expect(screen.getByTestId("legend-list")).toBe(list);
+      expect(mockLegendListProps.current?.data).toEqual(mockPanelConversationMessages);
+      expect(mockRunnerWsConnectionStatusProps.current?.dataSync.status).toBe("ok");
+      expect(screen.getByTestId("chat-composer-action")).toBeEnabled();
+      expect(screen.getAllByLabelText("セッションを未読にする")[0]).toBeEnabled();
+      expect(mockAcknowledgeAttention).toHaveBeenCalledWith("codex", "session-1");
+      expect(mockLoadOlderSessionHistory).toHaveBeenCalledTimes(1);
+      await screen.rerender(chat());
+      expect(mockLoadOlderSessionHistory).toHaveBeenCalledTimes(1);
+    } finally {
+      AppState.currentState = previous;
+    }
+  });
+
+  it("keeps a failed preview read-only and discards its deferred paging request even after a successful retry", async () => {
+    const previous = AppState.currentState;
+    AppState.currentState = "active";
+    mockPanelHydrating = true;
+    mockHistoryVerified = false;
+    const chat = () => <ChatScreen panelId="panel-a" />;
+    try {
+      const screen = await render(chat());
+      await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "pending");
+      mockLegendListProps.current?.onTouchStart();
+      mockLegendListProps.current?.onStartReached();
+      mockPanelHydrating = false;
+      await screen.rerender(chat());
+      expect(mockRunnerWsConnectionStatusProps.current?.dataSync.status).toBe("error");
+      expect(screen.getByTestId("chat-composer-action")).toBeDisabled();
+      expect(mockAcknowledgeAttention).not.toHaveBeenCalled();
+      expect(mockLoadOlderSessionHistory).not.toHaveBeenCalled();
+
+      mockPanelHydrating = true;
+      await screen.rerender(chat());
+      mockPanelHydrating = false;
+      mockHistoryVerified = true;
+      await screen.rerender(chat());
+      expect(screen.getByTestId("chat-composer-action")).toBeEnabled();
+      expect(mockLoadOlderSessionHistory).not.toHaveBeenCalled();
+    } finally {
+      AppState.currentState = previous;
+    }
+  });
+
+  it.each(["scroll", "switch", "hide"])("discards a deferred history request after %s", async (action) => {
+    mockPanelHydrating = true;
+    mockHistoryVerified = false;
+    const chat = (visible = true) => <ChatScreen panelId="panel-a" visible={visible} />;
+    const screen = await render(chat());
+    mockLegendListProps.current?.onTouchStart();
+    mockLegendListProps.current?.onStartReached();
+    expect(mockLoadOlderSessionHistory).not.toHaveBeenCalled();
+    if (action === "scroll") mockLegendListProps.current?.onScroll({ nativeEvent: {
+      contentOffset: { y: 200 }, contentSize: { height: 2000 }, layoutMeasurement: { height: 500 },
+    } });
+    if (action === "switch") mockPanelBackendId = "claude";
+    if (action === "hide") await screen.rerender(chat(false));
+    mockPanelHydrating = false;
+    mockHistoryVerified = true;
+    await screen.rerender(chat());
+    expect(mockLoadOlderSessionHistory).not.toHaveBeenCalled();
+  });
+
   it("starts bottom settling when a delayed popup skeleton reveals the list", async () => {
     jest.useFakeTimers();
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" showPopupMessagesSkeleton />);
@@ -840,26 +1036,59 @@ describe("ChatScreen voice input", () => {
     }
   });
 
-  it("updates the image resolver for same-ID Access secret rotation and emits only safe source diagnostics", async () => {
+  it("updates popup image sources when the Runner becomes available and Access credentials rotate", async () => {
+    mockUseActualLegendList = true;
+    mockRunnerUrl = "";
+    mockPanelConversationMessages[0].content = "![screen](/private/tmp/sensitive.jpg)";
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    await fireEvent(screen.getByTestId("actual-legend-list"), "layout", {
+      nativeEvent: { layout: { x: 0, y: 0, width: 350, height: 600 } },
+    });
+    expect(mockImageResolver!("/private/tmp/sensitive.jpg")).toBeNull();
     mockRunnerUrl = "https://runner.test";
     configureCloudflareAccessFetch({ runnerUrl: mockRunnerUrl, cloudflareRunnerUrl: mockRunnerUrl, credentials: { clientId: "access-id", clientSecret: "secret-first" } });
     const events: unknown[] = [];
     const subscription = DeviceEventEmitter.addListener("BittyRunnerImageDiagnostic", (payload) => events.push(payload));
-    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
-    const row = await render(mockLegendListProps.current?.renderItem?.({ item: mockPanelConversationMessages[0], index: 0 }));
+    await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
     const first = mockImageResolver!;
     expect(first("/private/tmp/sensitive.jpg").headers["CF-Access-Client-Secret"]).toBe("secret-first");
     configureCloudflareAccessFetch({ runnerUrl: mockRunnerUrl, cloudflareRunnerUrl: mockRunnerUrl, credentials: { clientId: "access-id", clientSecret: "secret-second" } });
     await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
-    await row.rerender(mockLegendListProps.current?.renderItem?.({ item: mockPanelConversationMessages[0], index: 0 }));
     expect(mockImageResolver).not.toBe(first);
     expect(mockImageResolver!("/private/tmp/sensitive.jpg").headers["CF-Access-Client-Secret"]).toBe("secret-second");
     expect(events).toHaveLength(2);
     expect(events[1]).toEqual({ transportStage: "image-source", pathKind: "runner-image", origin: "https://runner.test",
       resolved: true, authorizationPresent: true, accessIdPresent: true, accessSecretPresent: true });
-    expect(JSON.stringify(events)).not.toMatch(/sensitive|secret-first|secret-second|runner-token|access-id/);
+    expect(JSON.stringify([events, mockLegendListProps.current?.extraData])).not.toMatch(/sensitive|secret-first|secret-second|runner-token|access-id/);
     subscription.remove();
-    await row.unmount();
+    await screen.unmount();
+  });
+
+  it("gives the input row the full popup width while keeping the header inset", async () => {
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    expect(screen.getByTestId("chat-header")).toHaveStyle({ marginHorizontal: 12 });
+    expect(screen.getByLabelText("スラッシュコマンドを開く")).toHaveStyle({ width: 36, height: 44 });
+    expect(screen.getByTestId("chat-composer-action")).toHaveTextContent("mic-outline");
+    expect(screen.queryByTestId("chat-composer-action-background")).toBeNull();
+    expect(StyleSheet.flatten(screen.getByTestId("chat-composer-action").props.style).marginHorizontal ?? 0).toBe(0);
+    const input = screen.getByTestId("chat-composer-input-wrapper");
+    for (let node: typeof input | null = input; node; node = node.parent) {
+      const style = StyleSheet.flatten(node.props.style);
+      expect(style?.marginHorizontal ?? 0).toBe(0);
+      expect(style?.paddingHorizontal ?? 0).toBe(0);
+    }
+    await screen.unmount();
+  });
+
+  it.each(["caret-forward", "stop"])("insets the %s background without shrinking its tap target", async (icon) => {
+    mockPanelResponding = icon === "stop";
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "あ");
+    const action = screen.getByTestId("chat-composer-action");
+    expect(action).toHaveTextContent(icon);
+    expect(action).toHaveStyle({ width: 42, height: 42, marginHorizontal: 4 });
+    expect(StyleSheet.flatten(action.props.style).backgroundColor).toBeUndefined();
+    expect(screen.getByTestId("chat-composer-action-background")).toHaveStyle({ width: 38, height: 38 });
     await screen.unmount();
   });
 
@@ -996,6 +1225,48 @@ describe("ChatScreen voice input", () => {
     await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
     expect(screen.queryByLabelText("スケジュール実行予定あり")).toBeNull();
     await screen.unmount();
+  });
+
+  it("acknowledges attention only when the correct chat becomes visible and ready", async () => {
+    const previous = AppState.currentState;
+    const originalAcknowledge = mockAcknowledgeAttention;
+    const listeners = new Set<(state: typeof previous) => void>();
+    const addEventListener = AppState.addEventListener;
+    AppState.addEventListener = (event, listener) => {
+      if (event === "change") listeners.add(listener);
+      return { remove: () => { listeners.delete(listener); } };
+    };
+    const changeAppState = (state: typeof previous) => act(async () => {
+      AppState.currentState = state;
+      listeners.forEach((listener) => listener(state));
+    });
+    AppState.currentState = "active";
+    mockAcknowledgeAttention.mockClear();
+    mockPanelBackendId = "claude";
+    const chat = (visible: boolean, loading: boolean) =>
+      <ChatScreen panelId="panel-a" visible={visible} showPopupMessagesSkeleton={loading} />;
+    try {
+      const screen = await render(chat(false, false));
+      await screen.rerender(chat(true, true));
+      expect(mockAcknowledgeAttention).not.toHaveBeenCalled();
+      await screen.rerender(chat(true, false));
+      expect(mockAcknowledgeAttention.mock.calls).toEqual([["claude", "session-1"]]);
+
+      await changeAppState("background");
+      // A new board snapshot supplies an acknowledgement bound to the new signal.
+      mockAcknowledgeAttention = jest.fn();
+      await screen.rerender(chat(true, false));
+      await changeAppState("inactive");
+      expect(mockAcknowledgeAttention).not.toHaveBeenCalled();
+      await changeAppState("active");
+      expect(mockAcknowledgeAttention.mock.calls).toEqual([["claude", "session-1"]]);
+      await screen.unmount();
+      expect(listeners.size).toBe(0);
+    } finally {
+      AppState.addEventListener = addEventListener;
+      mockAcknowledgeAttention = originalAcknowledge;
+      AppState.currentState = previous;
+    }
   });
 
   it.each([false, true])("reflects board placement independently of the clock (popup=%s)", async (popup) => {
@@ -1182,7 +1453,7 @@ describe("ChatScreen voice input", () => {
   it("passes the current panel ID from a panel runtime view", async () => {
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
 
-    await fireEvent.press(screen.getByText("mic"));
+    await fireEvent.press(screen.getByLabelText("音声入力を開始"));
 
     expect(mockStartStreamingStt).toHaveBeenCalledTimes(1);
     await fireEvent.press(screen.getByLabelText("チャットタイトルメニューを開く"));
@@ -1251,7 +1522,7 @@ describe("ChatScreen voice input", () => {
   it("keeps the no-argument behavior for a non-panel view", async () => {
     const screen = await render(<ChatScreen mode="mini_board_popup" />);
 
-    await fireEvent.press(screen.getByText("mic"));
+    await fireEvent.press(screen.getByLabelText("音声入力を開始"));
 
     expect(mockStartStreamingStt).toHaveBeenCalledTimes(1);
     await screen.unmount();
@@ -1460,11 +1731,44 @@ describe("ChatScreen voice input", () => {
     await screen.unmount();
   });
 
+  it("folds tools on focus and returns to a single line when the arrow dismisses the keyboard", async () => {
+    const dismiss = jest.spyOn(Keyboard, "dismiss");
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    const input = screen.getByTestId("chat-composer-input");
+    const tools = ["スラッシュコマンドを開く", "カメラで撮影して添付", "写真を選択して添付"];
+    for (const label of tools) expect(screen.getByLabelText(label)).toBeVisible();
+    await fireEvent(input, "focus");
+    for (const label of tools) expect(screen.queryByLabelText(label)).toBeNull();
+    expect(screen.getByLabelText("入力ツールを表示")).toBeVisible();
+    expect(screen.getByLabelText("音声入力を開始")).toBeVisible();
+
+    const draft = "あいうえお\nかきくけこ";
+    await fireEvent.changeText(input, draft);
+    await fireEvent.press(screen.getByLabelText("入力ツールを表示"));
+    expect(dismiss).toHaveBeenCalledTimes(1);
+    dismiss.mockRestore();
+    await fireEvent(input, "blur");
+    for (const label of tools) expect(screen.getByLabelText(label)).toBeVisible();
+    expect(screen.queryByLabelText("入力欄を全画面表示")).toBeNull();
+    expect(input).toHaveStyle({ maxHeight: 42, color: "transparent" });
+    expect(screen.getByText("あいうえお かきくけこ").props.numberOfLines).toBe(1);
+    expect(input.props.value).toBe(draft);
+    expect(screen.getByLabelText("送信")).toHaveTextContent("caret-forward");
+
+    await fireEvent(input, "focus");
+    expect(input).toHaveStyle({ maxHeight: 160 });
+    expect(screen.queryByText("あいうえお かきくけこ")).toBeNull();
+    expect(input.props.value).toBe(draft);
+    await fireEvent.changeText(input, "");
+    expect(screen.getByLabelText("入力ツールを表示")).toBeVisible();
+    await screen.unmount();
+  });
+
   it("shows only send with an existing draft", async () => {
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
     await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "existing draft");
 
-    expect(screen.getByTestId("chat-composer-action")).toHaveTextContent("caret-forward");
+    expect(screen.getByLabelText("送信")).toBeEnabled();
     expect(mockStreamingSttOptions.current?.transcript).toBe("existing draft");
     expect(screen.queryByTestId("chat-composer-mic")).toBeNull();
     expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
@@ -1495,10 +1799,11 @@ describe("ChatScreen voice input", () => {
     mockRunnerUrl = "invalid";
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
 
-    await fireEvent.changeText(screen.getByPlaceholderText("メッセージを入力"), "hello");
+    const input = screen.getByTestId("chat-composer-input");
+    await fireEvent.changeText(input, "hello");
 
     expect(screen.getByTestId("chat-composer-action")).toBeDisabled();
-    await fireEvent(screen.getByPlaceholderText("メッセージを入力"), "submitEditing", {
+    await fireEvent(input, "submitEditing", {
       nativeEvent: { text: "hello" },
     });
     expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
@@ -1508,13 +1813,13 @@ describe("ChatScreen voice input", () => {
   it("submits the normal macOS composer only through its Command+Enter event", async () => {
     Object.defineProperty(Platform, "OS", { configurable: true, value: "macos" });
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
-    const input = screen.getByPlaceholderText("メッセージを入力");
+    const input = screen.getByTestId("chat-composer-input");
 
     await fireEvent.changeText(input, "hello");
-    expect(screen.getByPlaceholderText("メッセージを入力").props.submitKeyEvents).toEqual([
+    expect(input.props.submitKeyEvents).toEqual([
       { key: "Enter", metaKey: true },
     ]);
-    await fireEvent(screen.getByPlaceholderText("メッセージを入力"), "submitEditing", {
+    await fireEvent(input, "submitEditing", {
       nativeEvent: { text: "hello" },
     });
     expect(mockSendReplyTranscriptForPanel).toHaveBeenCalledTimes(1);
@@ -1742,7 +2047,7 @@ describe("ChatScreen voice input", () => {
   it("keeps the macOS fullscreen button mounted across input blur", async () => {
     Object.defineProperty(Platform, "OS", { configurable: true, value: "macos" });
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
-    const input = screen.getByPlaceholderText("メッセージを入力");
+    const input = screen.getByTestId("chat-composer-input");
 
     expect(screen.getByLabelText("入力欄を全画面表示")).toBeTruthy();
     await fireEvent(input, "focus");
@@ -1755,7 +2060,7 @@ describe("ChatScreen voice input", () => {
   it("keeps the fullscreen button focus-gated on non-macOS platforms", async () => {
     Object.defineProperty(Platform, "OS", { configurable: true, value: "ios" });
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
-    const input = screen.getByPlaceholderText("メッセージを入力");
+    const input = screen.getByTestId("chat-composer-input");
 
     expect(screen.queryByLabelText("入力欄を全画面表示")).toBeNull();
     await fireEvent(input, "focus");

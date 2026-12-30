@@ -483,6 +483,7 @@ export function PopupChatOverlay({
         {!minimizing ? <Animated.View style={[popupChatOverlayStyles.content, animatedContentStyle]}>
           {contentReady ? (
             <ChatScreen
+              visible={visible}
               mode="mini_board_popup"
               panelId={panelId}
               miniBoardCycleId={cycleId}

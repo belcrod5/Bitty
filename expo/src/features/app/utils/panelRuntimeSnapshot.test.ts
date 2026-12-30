@@ -95,6 +95,33 @@ it("builds an immutable panel snapshot while preserving optional scroll state", 
   expect(snapshot.conversationMessages[0]?.ttsWaveform).not.toBe(base.conversationMessages[0]?.ttsWaveform);
 });
 
+it("keeps a shared parent row exactly once when projecting mixed runtime history", () => {
+  const parent = { ...base.conversationMessages[0], id: "parent", inheritedFromParent: true };
+  const child = { ...base.conversationMessages[0], id: "child" };
+  const snapshot = buildPanelRuntimeSnapshot({
+    panelId: "panel-1",
+    base: { ...base, inheritedConversationMessages: [parent] },
+    patch: { conversationMessages: [{ ...parent }, child] },
+    isCompactRunning: () => false,
+  });
+  expect(snapshot.inheritedConversationMessages).toEqual([parent]);
+  expect(snapshot.conversationMessages).toEqual([child]);
+});
+
+it("keeps runtime-only parent rows and children that reuse a parent's id", () => {
+  const parent = { ...base.conversationMessages[0], inheritedFromParent: true };
+  const runtimeParent = { ...parent, id: "other-parent" };
+  const child = { ...base.conversationMessages[0], content: "child" };
+  const snapshot = buildPanelRuntimeSnapshot({
+    panelId: "panel-1",
+    base: { ...base, inheritedConversationMessages: [parent] },
+    patch: { conversationMessages: [runtimeParent, child] },
+    isCompactRunning: () => false,
+  });
+  expect(snapshot.inheritedConversationMessages).toEqual([parent]);
+  expect(snapshot.conversationMessages).toEqual([runtimeParent, child]);
+});
+
 it("projects shared runtime status independently from conversation message content", () => {
   const snapshot = buildPanelRuntimeSnapshot({
     panelId: "panel-1",

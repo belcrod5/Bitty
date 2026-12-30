@@ -28,7 +28,7 @@ test("a restored remote draft uses only the scoped thumbnail cache and releases 
   mockAcquire.mockResolvedValue({ uri: "file:///cache/server-thumbnail", release });
   const view = await render(<ComposerImageAttachment {...props} image={image} />);
   await waitFor(() => expect(view.getByLabelText("画像 1").props.source).toEqual({ uri: "file:///cache/server-thumbnail" }));
-  expect(mockAcquire).toHaveBeenCalledWith(connection, identity, image);
+  expect(mockAcquire).toHaveBeenCalledWith(connection, identity, image, expect.objectContaining({ aborted: false }));
   await view.unmount(); expect(release).toHaveBeenCalledTimes(1);
 });
 

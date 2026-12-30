@@ -236,6 +236,15 @@ export function createAgentService({
     if (queue.length === 0) compactQueueBySession.delete(run.sessionKey);
   }
 
+  function activeRunForContext(contextId, subjectId) {
+    if (!contextId) return null;
+    for (const run of runs.values()) {
+      if (run.subjectId === subjectId && run.appControl?.id === contextId
+        && run.state === "running" && run.sessionResolved) return run;
+    }
+    return null;
+  }
+
   function getActiveRun(sessionRefRaw, context = {}) {
     const sessionRef = normalizeAgentSessionRef(sessionRefRaw);
     const key = sessionKey(sessionRef);
@@ -414,7 +423,7 @@ export function createAgentService({
       await mediaService.bindInput({ owner: run.subjectId, operationId: run.clientOperationId,
         sessionId: resolved.nativeSessionId, runId: run.runId, accepted: false });
     }
-    run.appControl?.bindResolvedSession(resolved, run.cwd);
+    run.appControl?.bindResolvedSession?.(resolved, run.cwd);
     activeRunBySession.set(key, run.runId);
     publish(run, "session.resolved", { sessionRef: resolved });
     notifyActiveSessionsChanged();
@@ -506,7 +515,7 @@ export function createAgentService({
   async function finish(run, outcome, error = null) {
     if (run.terminal) return run.result;
     run.state = "finalizing";
-    run.appControl?.finish();
+    run.appControl?.finish?.();
     for (const request of run.activeActions.values()) {
       publish(run, "action.resolved", {
         requestId: request.payload.requestId,
@@ -708,6 +717,7 @@ export function createAgentService({
         signal: run.abortController.signal,
         regularChat: run.regularChat,
         trustedInstructions: run.appControl?.instruction || "",
+        goalInstruction: run.appControl?.goalInstruction,
         resolveSession: (sessionRef) => bindResolvedSession(run, sessionRef),
         setNativeProcessIdentity: async (identity) => {
           if (!run.sessionRef || !run.lease) {
@@ -988,7 +998,7 @@ export function createAgentService({
     if (run.terminal) return { status: "already_terminal", result: run.result };
     if (!run.cancelRequested) {
       run.cancelRequested = true;
-      run.appControl?.finish();
+      run.appControl?.finish?.();
       run.state = "cancelling";
       run.abortController.abort();
       await registry.get(run.backendId).interrupt?.({ runId: run.runId });
@@ -1257,6 +1267,18 @@ export function createAgentService({
     respondToAction,
     subscribe,
     getActiveRun,
+    // A panel alert belongs to the originating run even after the app changes screens
+    // or the short-lived microphone control grant expires.
+    sessionForActiveTurn(contextId, subjectId) {
+      return activeRunForContext(contextId, subjectId)?.sessionRef ?? null;
+    },
+    goalForActiveTurn(contextId, subjectId) {
+      const run = activeRunForContext(contextId, subjectId);
+      if (!run?.regularChat || run.backendId !== "codex" || !run.appControl.isActive?.()) {
+        return { status: "context_expired" };
+      }
+      return registry.get(run.backendId).runGoalCommand(run.runId, run.appControl.isActive);
+    },
     async inspectRun({ runId, clientOperationId, requestHash }, context = {}) {
       const subjectId = String(context.subjectId || "").trim();
       const run = runs.get(String(runId || ""));

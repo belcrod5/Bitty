@@ -1,6 +1,6 @@
 ---
 name: playwright-browser
-description: Use Playwright MCP for browsing and connection diagnosis. Count open Chrome tabs and groups directly by profile, close finished task tabs and keep tabs awaiting user input (「タブクリーナー」「タブ掃除」「Playwright のタブやグループを掃除して」).
+description: Use Playwright MCP for browsing and diagnosis. Count Chrome tabs, close finished task tabs or explicitly requested website tabs in the background, including while locked (「タブ掃除」「Playwright のグループを整理して」「指定サイトのタブを閉じて」).
 ---
 
 # Playwright browser tasks
@@ -73,7 +73,7 @@ After a lost connection, report any uncertain close. Never replay it or start an
 
 ## On request — clean up leftovers
 
-When the user asks to run 「タブクリーナー」 or 「タブ掃除」, close only finished Playwright tabs. Questions about the skill authorize no cleanup. For a preview or unclear scope, list candidates and ask for missing scope. Use the original live connection first for closing. Leave Chrome's profile database and MCP settings untouched.
+For general cleanup, close only finished Playwright tabs and verified empty Playwright tabs. Questions about the skill authorize no cleanup. Use the original live connection first, then the background commands below. Run the same commands while locked. Do not check the screen, invoke Computer Use or request macOS UI permissions for ordinary cleanup. Leave Chrome's profile database and MCP settings untouched.
 
 ### Count open tabs directly in Chrome
 
@@ -84,6 +84,28 @@ node <skill-directory>/scripts/close-finished-tabs.mjs --extension-id "$EXTENSIO
 ```
 
 Report `windows`, `total`, `ungrouped` and group counts by profile. Each open group has a window ID, group ID, tab count and collapsed state. Only normal windows count. The command window, incognito tabs and closed saved groups are excluded. No titles or URLs are returned. If unavailable, report the count as unknown. Never infer ownership, disconnection or a verified close from these counts. Keep using the close response to verify each target.
+
+### Find abandoned Playwright blanks without a previous task record
+
+Use the updated companion and the official MCP prerequisites below. For each requested profile use its configured launcher label (D `Chrome D`, False `AXREN False`, Shape `Shape` on this installation).
+
+```sh
+node <skill-directory>/scripts/close-finished-tabs.mjs --extension-id "$EXTENSION_ID" "$PROFILE_DIR" --review "$LABEL"
+node <skill-directory>/scripts/close-finished-tabs.mjs --extension-id "$EXTENSION_ID" "$PROFILE_DIR" --close-blanks "$LABEL" "$MCP_CLI" "$GROUP_ID" ...
+```
+
+Review returns group and tab IDs, a generated suffix, grey and idle flags and a hostname when visible. Keep this metadata private. A null host can also mean a restricted page. Select only unique, single-tab grey groups with a generated suffix, idle tab and null host. Exclude pending, retained and uncertain tabs. The close command repeats the review and resumes only selected candidates through the official extension. It checks twice for a pristine blank with either a matching extension launch or no prior history. The latter must predate reconnection and have no opener, referrer, window name or history state. A group name or color alone never authorizes closure. Report closed, skipped and fresh fallback counts separately. Verify the selected group IDs disappeared with `--list`. Do not retry uncertain closes.
+
+### Close explicitly requested website tabs
+
+Only when the user explicitly asks to close tabs on a specific site, review that exact hostname in the requested profile. Never use this path to expand a generic cleanup request. Use the returned group and tab IDs for each requested group (`-1` for ungrouped tabs).
+
+```sh
+node <skill-directory>/scripts/close-finished-tabs.mjs --extension-id "$EXTENSION_ID" "$PROFILE_DIR" --review-host "$HOST"
+node <skill-directory>/scripts/close-finished-tabs.mjs --extension-id "$EXTENSION_ID" "$PROFILE_DIR" --close-host "$HOST" "$GROUP_ID" "$TAB_ID" ...
+```
+
+Exclude active clients, pending work and uncertain selections. Only idle HTTP(S) tabs in unshared grey groups or outside groups qualify. The helper checks for edits and rechecks the document and membership before closing. Verify with a fresh host review. These commands close open tabs only. Saved group deletion still requires the separate UI workflow.
 
 ### Resume a known finished task in the background
 
@@ -114,9 +136,9 @@ The extension resumes only one matching free gray group. Without a unique match 
 
 ### Inspect Chrome on an unlocked Mac
 
-Use the Mac `computer-use` skill for UI-only leftovers, saved-group operations and requested screenshot verification.
+Use the Mac `computer-use` skill only for explicitly requested UI inspection, saved-group operations or screenshot verification. Never fall back to it automatically for skipped tabs.
 
-1. Before accessing Chrome's UI, check the screen lock. Parse the plist from `/usr/sbin/ioreg -n Root -d 1 -a` in memory. Read only `CGSSessionScreenIsLocked` on the single `IOConsoleUsers` entry with `kCGSSessionOnConsoleKey` true. Emit only the Boolean or `unknown` for errors, missing or ambiguous data. Never log or save the raw output. If locked or unknown, skip only the UI steps and report any outstanding verification, including the Mac screenshot. Never unlock the Mac yourself.
+1. Before accessing Chrome's UI, run `/usr/bin/swift <skill-directory>/scripts/screen-lock.swift`. If sandboxed access returns `unknown` or fails, retry this read-only check once with normal sandbox escalation. The helper checks the current user's logged-in console session. macOS may omit the lock flag while unlocked. Never log or save session data. Proceed only on a successful `false` result. On `true`, `unknown` or error, skip only the UI steps and report outstanding verification. Never unlock the Mac yourself.
 2. Read `sky.get_app_state({ app: "com.google.Chrome" })`. If Computer Use is unavailable or permission is denied, stop and report the blocker. Never retry permissions or switch to Finder.
 3. A missing or hidden window (`cgWindowNotFound`) is a separate case. If the user requested automatic cleanup including foregrounding or reopening Chrome, use that authorization without asking again. Run `/usr/bin/open -b com.google.Chrome` once without a URL, then refresh Chrome's state with Computer Use. Stop if activation was not requested or the window remains unavailable. Never infer a lock from a missing window or replay a close or delete action during recovery.
 

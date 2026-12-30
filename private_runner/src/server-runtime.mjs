@@ -90,6 +90,7 @@ import { MAX_FRAME_BYTES } from "./streaming-stt-protocol.mjs";
 import { createStreamingSttHandler } from "./streaming-stt-handler.mjs";
 import { createMacosStreamingSttHandler } from "./macos-streaming-stt.mjs";
 import { createSttSettingsService, createSttSettingsHttpHandler } from "./stt-settings.mjs";
+import { createCallerIdHttpHandler } from "./caller-id.mjs";
 import { createSttCorrectionService, createSttCorrectionHttpHandler } from "./stt-correction.mjs";
 
 const SERVER_FILE_PATH = fileURLToPath(import.meta.url);
@@ -1420,9 +1421,9 @@ async function listLlmSessionMessages(rawSessionId, opts = {}) {
     throw makeApiError(400, "invalid_session_id", "sessionId is required");
   }
   const source = normalizeSessionSource(opts?.source, "all");
-  const limit = normalizeSessionMessagesLimit(opts?.limit);
   const cursor = String(opts?.cursor || "").trim();
   const sinceCursor = String(opts?.sinceCursor || "").trim();
+  const limit = normalizeSessionMessagesLimit(opts?.limit, sinceCursor);
   if (cursor && sinceCursor) {
     throw makeApiError(400, "conflicting_history_cursor", "cursor と sinceCursor は同時に指定できません");
   }
@@ -1694,8 +1695,10 @@ const appControlService = createAppControlService({
   },
 });
 const appControlHttpHandler = createAppControlHttpHandler({ service: appControlService,
+  goalForActiveTurn: agentService.goalForActiveTurn,
   json, readJsonBody, subjectId: agentOwnerSubjectId });
 const browserControlService = createBrowserControlService({ appControl: appControlService, sendEnvelope: sendRunnerWsEnvelope,
+  onSessionControl: agentRuntime.setBrowserControlSession,
   isSessionActive: (sessionId) => runnerLoginService.isSessionActive(sessionId),
   log: (event) => console.log(`[browser-control] ${JSON.stringify(event)}`) });
 const browserControlHttp = createBrowserControlHttp({ service: browserControlService, json, readJsonBody });
@@ -5430,6 +5433,7 @@ const skiaBoardIngest = createSkiaBoardIngest({
 const skiaBoardHttpHandler = createSkiaBoardHttpHandler({
   service: skiaBoardService,
   ingest: skiaBoardIngest,
+  sessionForActiveTurn: (contextId) => agentService.sessionForActiveTurn(contextId, agentOwnerSubjectId),
   readJsonBody,
   json,
   activity: orchestratorActivity,
@@ -5440,6 +5444,16 @@ const googleCloudHttpHandler = createGoogleCloudHttpHandler({
   json,
   googleCloudService,
   usageLedger: googleCloudUsageLedger,
+});
+const callerIdHttpHandler = createCallerIdHttpHandler({
+  history: {
+    apnsClient, pushDeviceStore, isSessionActive: runnerLoginService.isSessionActive,
+    checkpointFile: RUNNER_SKIP_SERVER_START ? null : path.join(WORKSPACE_ROOT, "private_runner/logs/caller-subscriptions.json"),
+  },
+  createClient: createCodexRpcClient,
+  workspaceDirectory: path.join(WORKSPACE_ROOT, "private_runner/logs/caller-id-workspace"),
+  readJsonBody,
+  json,
 });
 const sttCorrectionService = createSttCorrectionService({
     createClient: (options) => createCodexRpcClient(options),
@@ -5950,6 +5964,7 @@ const handleRunnerRequest = async (req, res) => {
   if (await googleCloudHttpHandler(req, res, pathname)) return;
   if (await sttSettingsHttpHandler(req, res, pathname)) return;
   if (await sttCorrectionHttpHandler(req, res, pathname)) return;
+  if (await callerIdHttpHandler(req, res, pathname)) return;
   if (await browserControlHttp(req, res, pathname)) return;
 
   if (req.method === "GET" && pathname === "/health") {
@@ -10137,6 +10152,7 @@ if (!RUNNER_SKIP_SERVER_START) {
     if (shutdown) return shutdown;
     stopRequested = true;
     browserControlService.close();
+    callerIdHttpHandler.close();
     server.close(); localHttpsServer?.close();
     server.closeAllConnections(); localHttpsServer?.closeAllConnections();
     codexScheduleService.stop(); codexAuthService.markUnready();

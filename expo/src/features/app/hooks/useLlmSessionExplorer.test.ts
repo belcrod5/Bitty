@@ -185,6 +185,34 @@ describe("fetchRunnerSessionMessages", () => {
     });
   });
 
+  it.each([
+    { backendId: "codex", nativeSessionId: "other" },
+    { backendId: "claude", nativeSessionId: "thread-1" },
+  ])("rejects an Agent history page for another session reference %j", async (sessionRef) => {
+    mockReadAgentHistory.mockResolvedValue({ sessionRef, items: [] });
+    const { result } = await renderExplorerHook();
+    await expect(result.current.fetchRunnerSessionMessages("thread-1", "/workspace", {
+      backendId: "codex", sinceCursor: "previous",
+    })).rejects.toMatchObject({ code: "restored_session_mismatch" });
+  });
+
+  it("keeps inheritance and command state from Codex history", async () => {
+    mockReadAgentHistory.mockResolvedValue({
+      sessionRef: { backendId: "codex", nativeSessionId: "thread-1" },
+      items: [
+        { id: "parent", role: "assistant", inheritedFromParent: true,
+          content: [{ type: "tool", inputSummary: "ls", status: "failed", exitCode: 2 }] },
+        { id: "child", role: "assistant", content: [{ type: "tool", inputSummary: "pwd", status: "running" }] },
+      ],
+    });
+    const { result } = await renderExplorerHook();
+    const history = await result.current.fetchRunnerSessionMessages("thread-1", "/workspace");
+    expect(history.messages).toMatchObject([
+      { itemId: "parent", inheritedFromParent: true, commandExecution: { command: "ls", status: "failed", exitCode: 2 } },
+      { itemId: "child", commandExecution: { command: "pwd", status: "running" } },
+    ]);
+  });
+
   it("restores provider-neutral active-run state instead of forcing the session idle", async () => {
     mockReadAgentHistory.mockResolvedValue({
       sessionRef: { backendId: "claude", nativeSessionId: "thread-1" },
@@ -245,6 +273,10 @@ describe("fetchRunnerSessionMessages", () => {
   });
 
   it("loads saved history from the bounded runner page API", async () => {
+    const command = { role: "assistant", content: "", at: "then", itemId: "cmd",
+      commandExecution: { command: "pwd", status: "running", exitCode: null } };
+    const photo = { role: "user", content: "", at: "now", itemId: "photo",
+      images: [{ type: "image", mediaId: "photo-1", mimeType: "image/png", byteSize: 123, width: 16, height: 24, status: "ready", revision: 1 }] };
     mockReadCodexAppServerThread.mockResolvedValue({
       threadId: "thread-1",
       preview: "",
@@ -270,6 +302,8 @@ describe("fetchRunnerSessionMessages", () => {
         source: "cli",
         messages: [
           { role: "assistant", content: "goal body", at: "before", itemId: "goal-1", kind: "unclassified_context" },
+          command,
+          photo,
           { role: "assistant", content: "latest", at: "now", itemId: "msg-1" },
         ],
         olderCursor: "opaque-1",
@@ -293,6 +327,8 @@ describe("fetchRunnerSessionMessages", () => {
         inheritedFromParent: undefined,
         commandExecution: undefined,
       },
+      command,
+      photo,
       { role: "assistant", content: "latest", at: "now", itemId: "msg-1", inheritedFromParent: undefined, commandExecution: undefined },
     ]);
     expect(restored.olderCursor).toBe("opaque-1");

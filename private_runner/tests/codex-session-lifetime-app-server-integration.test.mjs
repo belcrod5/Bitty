@@ -20,7 +20,7 @@ async function until(predicate) {
   assert.fail("isolated Codex/MCP did not reach the expected state");
 }
 
-test("managed sessions preserve native MCP state past Codex idle unload and release it on shutdown", {
+test("managed sessions keep MCP state until idle release, then resume the conversation with a new MCP", {
   skip: process.env.RUN_CODEX_SESSION_LIFETIME_INTEGRATION !== "1", timeout: 30000,
 }, async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "bitty-session-lifetime-"));
@@ -56,9 +56,12 @@ test("managed sessions preserve native MCP state past Codex idle unload and rele
       await Promise.race([new Promise((resolve) => child.once("exit", resolve)), delay(2000)]);
       if (child.exitCode === null) child.kill("SIGKILL");
     }
-    for (const event of await events()) {
-      if (event.event === "start") { try { process.kill(event.pid, "SIGTERM"); } catch {} }
+    const running = new Set();
+    for (const { event, pid } of await events()) {
+      if (event === "start") running.add(pid);
+      if (event === "exit") running.delete(pid);
     }
+    for (const pid of running) { try { process.kill(pid, "SIGTERM"); } catch {} }
     provider.closeAllConnections();
     await new Promise((resolve) => provider.close(resolve));
     await fs.rm(root, { recursive: true, force: true, maxRetries: 3 });
@@ -93,6 +96,15 @@ test("managed sessions preserve native MCP state past Codex idle unload and rele
       socket.once("connect", () => { socket.destroy(); resolve(true); });
       socket.once("error", () => resolve(false));
     });
+  });
+  // Advance only the Runner's idle deadline. App Server unloading and MCP
+  // shutdown run on real time, independently of the mock provider.
+  const idleTimers = [];
+  const schedule = setTimeout;
+  t.mock.method(globalThis, "setTimeout", (callback, ms, ...args) => {
+    const timer = schedule(callback, ms, ...args);
+    if (ms === 60 * 60_000) idleTimers.push({ timer, callback });
+    return timer;
   });
   const rpcCalls = [];
   backend = createCodexBackend({ resolveSessionCwd: async () => root, createClient(options) {
@@ -137,8 +149,25 @@ test("managed sessions preserve native MCP state past Codex idle unload and rele
   assert.equal(clients.length, 2);
   assert.equal(rpcCalls.filter((method) => method === "initialize").length, 2);
   assert.equal(clients.every((entry) => entry.listeners === 1 && entry.handlers === 0), true);
+  const firstDeadline = idleTimers.at(-2);
+  assert.equal(firstDeadline.timer.hasRef(), false);
+  await firstDeadline.callback();
+  await until(async () => (await events()).some((event) => event.pid === firstPid && event.event === "exit"));
+  assert.equal(clients[0].closed, true);
+  assert.equal(clients[1].closed, false);
+  await turn(firstSession);
+  const newPid = await until(async () => (await events()).find((event) =>
+    event.event === "start" && event.pid !== firstPid && event.pid !== secondPid)?.pid);
+  assert.equal(clients.length, 3);
+  assert.equal(rpcCalls.filter((method) => method === "thread/start").length, 2);
+  assert.equal(rpcCalls.filter((method) => method === "thread/resume").length, 2);
+  assert.equal(requests.at(-1).input.filter((item) => item.role === "assistant" &&
+    item.content.some((part) => part.text === "ISOLATED_MOCK_REPLY")).length, 2);
+  process.kill(newPid, "SIGUSR2");
+  const fresh = await until(async () => (await events()).find((event) => event.pid === newPid && event.event === "read"));
+  assert.equal(fresh.marker, "");
   const startsBefore = rpcCalls.filter((method) => method === "turn/start").length;
-  disconnectDuringRequest = () => clients[0].client.ws.terminate();
+  disconnectDuringRequest = () => clients[2].client.ws.terminate();
   await assert.rejects(turn(firstSession), /ended without completing|WebSocket closed/);
   assert.equal(rpcCalls.filter((method) => method === "turn/start").length, startsBefore + 1);
   await backend.close();
@@ -146,6 +175,6 @@ test("managed sessions preserve native MCP state past Codex idle unload and rele
   assert.equal(clients.every((entry) => entry.listeners === 0 && entry.handlers === 0), true);
   await until(async () => {
     const recorded = await events();
-    return [firstPid, secondPid].every((pid) => recorded.some((event) => event.pid === pid && event.event === "exit"));
+    return [firstPid, secondPid, newPid].every((pid) => recorded.some((event) => event.pid === pid && event.event === "exit"));
   });
 });

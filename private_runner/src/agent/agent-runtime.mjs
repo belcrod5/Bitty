@@ -33,6 +33,7 @@ function historyContent(message) {
       inputSummary: String(command.command || ""),
       resultSummary: String(command.outcome || ""),
       status: String(command.status || command.outcome || "completed"),
+      ...(Number.isSafeInteger(command.exitCode) ? { exitCode: command.exitCode } : {}),
     });
   }
   return blocks;
@@ -194,10 +195,13 @@ export function createPrivateRunnerAgentRuntime({
       if (mediaService) {
         const scope = { owner: subjectId, backendId: "codex", sessionId: sessionRef.nativeSessionId };
         const paths = [...new Set(messages.flatMap((message) => message.nativeImagePaths || []))];
-        const inputPage = paths.length && mediaService.findInputHistoryByPaths
-          ? await mediaService.findInputHistoryByPaths({ ...scope, paths: paths.slice(0, 128) }) : { inputs: [] };
+        const inputs = new Map();
+        for (let start = 0; start < paths.length; start += 128) {
+          const page = await mediaService.findInputHistoryByPaths({ ...scope, paths: paths.slice(start, start + 128) });
+          for (const input of page.inputs) inputs.set(input.operationId, input);
+        }
         const unmatched = !cursor && !sinceCursor ? await mediaService.getInputHistory(scope) : { inputs: [] };
-        const inputs = new Map([...inputPage.inputs, ...unmatched.inputs].map((input) => [input.operationId, input]));
+        for (const input of unmatched.inputs) inputs.set(input.operationId, input);
         const matchedOperations = new Set();
         messages = messages.map((message) => {
           const input = [...inputs.values()].find((candidate) => candidate.itemId === message.itemId
@@ -228,7 +232,7 @@ export function createPrivateRunnerAgentRuntime({
           });
         }
         messages.sort((left, right) => String(left.at || "").localeCompare(String(right.at || "")));
-        mediaSnapshot = await mediaService.snapshot({ ...scope, itemIds: messages.map((message) => message.imageItem?.id || message.itemId) });
+        mediaSnapshot = await mediaService.snapshotHistory({ ...scope, itemIds: messages.map((message) => message.imageItem?.id || message.itemId) });
         const finalItems = new Map(mediaSnapshot.items.map((item) => [item.itemId, item]));
         for (const message of messages) {
           const item = finalItems.get(message.imageItem?.id || message.itemId);
@@ -244,6 +248,7 @@ export function createPrivateRunnerAgentRuntime({
         items: messages.map((message, index) => ({
           id: String(message.itemId || `${sessionRef.nativeSessionId}:${index}`),
           ...(message.replacesItemId ? { replacesItemId: message.replacesItemId } : {}),
+          ...(message.inheritedFromParent === true ? { inheritedFromParent: true } : {}),
           role: String(message.role || "assistant"),
           content: historyContent(message),
           ...(message.questions?.length ? { questions: message.questions } : {}),
@@ -346,6 +351,7 @@ export function createPrivateRunnerAgentRuntime({
   });
   return {
     service,
+    setBrowserControlSession: codexBackend.setBrowserControlSession,
     ownerSubjectId: subjectId,
     media: codexMedia,
     workspaceAdmission,

@@ -433,9 +433,9 @@ export function createLlmSessionHistoryPageReader(deps) {
   // so saved history is read here from the end without transporting tool output.
   return async function readSessionHistoryPage(filePath, opts = {}, sourceStat) {
     const startedAt = Date.now();
-    const limit = normalizeSessionMessagesLimit(opts?.limit);
     const sessionId = String(opts?.sessionId || "").trim();
     const sinceCursorRaw = String(opts?.sinceCursor || "").trim();
+    const limit = normalizeSessionMessagesLimit(opts?.limit, sinceCursorRaw);
     let handle;
     try {
       handle = await openLlmSessionRollout(filePath);
@@ -477,6 +477,7 @@ export function createLlmSessionHistoryPageReader(deps) {
       let lookbehindLineCount = 0;
       let nextNewerLineStart = endOffset;
       const hasConfirmedPage = () => {
+        if (candidates.length <= limit) return false;
         const resolved = resolveMessageCandidates(candidates, scannedLineCount, false);
         return resolved.length > limit && resolved.slice(0, limit + 1).every((item) => item.confirmed);
       };
@@ -486,8 +487,8 @@ export function createLlmSessionHistoryPageReader(deps) {
       const pendingOutcomeCallIds = new Set();
       let pendingUsageBoundary = false;
       let usageLookbehindLineCount = 0;
-      const trackDeltaOutcome = (callId, start) => {
-        if (deltaMode && callId && start >= sinceOffset) pendingOutcomeCallIds.add(callId);
+      const trackDeltaOutcome = (callId, lineEnd) => {
+        if (deltaMode && callId && lineEnd > sinceOffset) pendingOutcomeCallIds.add(callId);
       };
       // In delta mode the scan must cover the whole appended range plus the pair
       // lookaround window right before the boundary, so it cannot stop earlier.
@@ -498,18 +499,20 @@ export function createLlmSessionHistoryPageReader(deps) {
           && (!pendingUsageBoundary || lookbehindLineCount >= DELTA_OUTCOME_LOOKBEHIND_MAX_RECORDS)
         )
         : hasConfirmedPage() && (!pendingUsageBoundary || usageLookbehindLineCount >= DELTA_OUTCOME_LOOKBEHIND_MAX_RECORDS));
-      const scan = await scanLinesBackward(handle, endOffset, (line, start) => {
+      // A validated cursor at EOF has no appended records to pair with earlier rows.
+      const scan = await scanLinesBackward(handle, sinceOffset === fileSize ? 0 : endOffset, (line, start) => {
         scannedLineCount += 1;
         if (pendingUsageBoundary) usageLookbehindLineCount += 1;
         const lineEnd = nextNewerLineStart;
         nextNewerLineStart = start;
-        if (deltaMode && start < sinceOffset) lookbehindLineCount += 1;
+        // A partially written record may begin before the cursor and finish after it.
+        if (deltaMode && lineEnd <= sinceOffset) lookbehindLineCount += 1;
         if (line.oversized) {
           oversizedLineCount += 1;
           const placeholder = oversizedRecordPlaceholder(line);
           const oversizedOutcome = placeholder?.row.kind === "image" ? { isOutcome: false, callId: "" }
             : recordOversizedCommandOutcome(line, outcomesByCallId, lineEnd);
-          trackDeltaOutcome(oversizedOutcome.callId, start);
+          trackDeltaOutcome(oversizedOutcome.callId, lineEnd);
           if (placeholder) {
             if (placeholder.row.kind === "image" && !placeholder.row.itemId) {
               placeholder.row.itemId = `image-record-${fingerprint([String(stat.dev), String(stat.ino), String(start)])}`;
@@ -538,12 +541,12 @@ export function createLlmSessionHistoryPageReader(deps) {
         const outputUsage = parseOutputUsageRecord(parsed, start, lineEnd);
         if (outputUsage) {
           outputUsageRecords.push(outputUsage);
-          if ((!deltaMode || start >= sinceOffset) && !pendingUsageBoundary) {
+          if (lineEnd > sinceOffset && !pendingUsageBoundary) {
             pendingUsageBoundary = true;
             usageLookbehindLineCount = 0;
           }
         }
-        trackDeltaOutcome(recordCommandOutcome(parsed, outcomesByCallId, lineEnd), start);
+        trackDeltaOutcome(recordCommandOutcome(parsed, outcomesByCallId, lineEnd), lineEnd);
         let row = parseCommandCall(parsed, outcomesByCallId);
         let kind = row ? "command" : "message";
         let source = row ? "other" : "";

@@ -112,6 +112,7 @@ test("new-chat schedules start through the neutral Agent transport", { timeout: 
   assert.equal(threadStart.params.approvalPolicy, "on-request");
   assert.equal(turnStart.params.model, "gpt-5.6-sol");
   assert.equal(turnStart.params.effort, "xhigh");
+  assert.match(turnStart.params.additionalContext["bitty.appControl"].value, /controlContext: ctx_[a-f0-9-]+.*board-attention/);
   assert.deepEqual(turnStart.params.input, [{ type: "text", text: "Run the scheduled action" }]);
 
   const store = JSON.parse(await fs.readFile(agentStorePath, "utf8"));

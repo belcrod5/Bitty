@@ -51,6 +51,29 @@ test("chat/device binding survives microphone teardown, chat switches and comple
   assert.deepEqual(f.counts(), { closed: 2, started: 2, paused: 0 });
 });
 
+test("session control holds the original chat through pending, active and pause until finish or expiry", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+  const changes = [];
+  const f = fixture(t, { backendId: "codex", onSessionControl: (session) => changes.push(session) });
+  const day = 24 * 60 * 60_000;
+  await f.service.request("owner", f.body);
+  await f.command("start");
+  t.mock.timers.tick(day);
+  assert.deepEqual(changes, [f.session.sessionRef]);
+  await f.command("finish");
+  assert.deepEqual(changes, [f.session.sessionRef, null]);
+
+  const next = { ...f.body, requestId: randomUUID(), context: newContext(f) };
+  await f.service.request("owner", next);
+  await f.command("start", { requestId: next.requestId });
+  t.mock.timers.tick(day - 1);
+  await f.command("pause", { requestId: next.requestId });
+  assert.deepEqual(changes, [f.session.sessionRef, null, f.session.sessionRef]);
+  t.mock.timers.tick(1);
+  assert.deepEqual(changes, [f.session.sessionRef, null, f.session.sessionRef, null]);
+  assert.equal(f.service.getResult("owner", next.requestId).status, "expired");
+});
+
 test("unresolved, finished and foreign contexts cannot create a card; accepted disconnected turns can", async (t) => {
   const f = fixture(t); f.control.finish(); await assert.rejects(f.service.request("owner", f.body), { code: "context_expired" });
   const g = fixture(t, { initialSessionId: null }); await assert.rejects(g.service.request("owner", g.body), { code: "session_unresolved" });

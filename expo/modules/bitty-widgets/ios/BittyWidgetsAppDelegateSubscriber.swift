@@ -7,6 +7,7 @@ public class BittyWidgetsAppDelegateSubscriber: ExpoAppDelegateSubscriber {
   private let logger = Logger(subsystem: "app.bitty.widgets", category: "refresh")
   public func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
     fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+    guard userInfo["bittyCallerRefresh"] as? Int != 1 else { completionHandler(.noData); return }
     let aps = userInfo["aps"] as? [String: Any]
     let diagnosticID = UUID().uuidString
     let silent = userInfo["bittyWidgetRefresh"] as? Int == 1

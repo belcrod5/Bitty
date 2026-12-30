@@ -191,6 +191,19 @@ resolve_mode() {
   esac
 }
 resolve_mode
+# A menu-bar launch stays attached to the signed app for macOS permissions.
+# Consume these flags before spawning other tools (including another restart).
+managed_app="${BITTY_RUNNER_APP:-0}"
+previous_supervisor="${BITTY_RUNNER_PREVIOUS:-}"
+automatic_login="${BITTY_RUNNER_LOGIN:-0}"
+unset BITTY_RUNNER_APP BITTY_RUNNER_PREVIOUS BITTY_RUNNER_LOGIN
+if [ "$managed_app" = 1 ]; then
+  RUN_LOCAL_KILL_EXISTING=0
+  RUN_LOCAL_REUSE_EXISTING=0
+  RUN_LOCAL_FOREGROUND=1
+  RUN_LOCAL_INTERNAL_LAUNCH=1
+  RUN_LOCAL_RESTART_DETACHED=0
+fi
 prepare_runner_control_socket
 
 # RUN_LOCAL_FOREGROUND=1 is an internal control flag for the nohup-launched
@@ -388,9 +401,57 @@ preflight_start_targets() {
 }
 
 preflight_restart_targets() {
-  preflight_signal_access_for_targets none
+  if [ "$managed_app" != 1 ]; then preflight_signal_access_for_targets none; fi
   require_codex_home_write_access
   preflight_cloudflare_tunnel
+}
+
+# A GUI restart may take over our own foreground or legacy CLI supervisor.
+# A listener that races to bind must never inherit a shutdown signal.
+stop_managed_predecessor() {
+  local runner codex supervisor root script command codex_identity executable attempt
+  runner="$(find_listening_pids "$RUNNER_PORT")"
+  codex=""
+  if [ "$CODEX_ENABLE" = 1 ] && [ -n "$LISTEN_PORT" ]; then
+    codex="$(find_listening_pids "$LISTEN_PORT")"
+  fi
+  if [ -z "$runner$codex" ]; then
+    [ -z "$previous_supervisor" ] || return 1
+    return 0
+  fi
+  [[ "$automatic_login" != 1 && "$runner" =~ ^[1-9][0-9]*$ ]] || return 1
+  supervisor="$(ps -p "$runner" -o ppid= | tr -d ' ')" || return 1
+  [[ "$supervisor" =~ ^[1-9][0-9]*$ && "$supervisor" != 1 ]] || return 1
+  [ -z "$previous_supervisor" ] || [ "$supervisor" = "$previous_supervisor" ] || return 1
+  if [ -n "$codex" ]; then
+    [[ "$codex" =~ ^[1-9][0-9]*$ ]] || return 1
+    codex_identity="$(ps -p "$codex" -o ppid=,lstart=)" || return 1
+    [[ "$codex_identity" =~ ^[[:space:]]*"$supervisor"[[:space:]] ]] || return 1
+  fi
+  root="$(lsof -p "$supervisor" -a -d cwd -Fn | sed -n 's/^n//p')" || return 1
+  [[ "$root" == /* && "$root/private_runner/logs" -ef "$BITTY_MAIN_REPO_ROOT/private_runner/logs" ]] || return 1
+  script="$root/private_runner/run-local.sh"
+  command="$(ps -ww -p "$supervisor" -o command=)" || return 1
+  [[ "$command" == "bash $script "* || "$command" == "/bin/bash $script "* ]] || return 1
+  kill "$supervisor" || return 1
+  # Wait for the old cleanup trap to finish before rewriting the shared token.
+  for attempt in {1..100}; do
+    kill -0 "$supervisor" 2>/dev/null || return 0
+    # Codex can keep draining after Runner exits, leaving the supervisor in
+    # wait. After five seconds, repeat TERM only for the original app-server.
+    if [[ "$attempt" == 51 && -n "$codex" ]] &&
+       [[ -z "$(find_listening_pids "$RUNNER_PORT")" && "$(find_listening_pids "$LISTEN_PORT")" == "$codex" ]]; then
+      executable="$(ps -ww -p "$codex" -o comm=)" || continue
+      command="$(ps -ww -p "$codex" -o command=)" || continue
+      if [[ "${executable##*/}" == codex && "$command " == "$executable app-server --listen $CODEX_APP_SERVER_LISTEN "* &&
+            "$(ps -p "$codex" -o ppid=,lstart=)" == "$codex_identity" ]]; then
+        echo "[run-local] repeating TERM for draining codex app-server pid=$codex" >&2
+        kill -TERM "$codex" 2>/dev/null || true
+      fi
+    fi
+    sleep 0.1
+  done
+  return 1
 }
 
 wait_for_port_release() {
@@ -796,7 +857,14 @@ if [ "$RUN_LOCAL_COMMAND" = "restart" ]; then
   if [ "$RUN_LOCAL_DEFERRED_RESTART" = "1" ] && [ "${RUN_LOCAL_RESTART_DELAY_SEC:-0}" != "0" ]; then
     sleep "$RUN_LOCAL_RESTART_DELAY_SEC"
   fi
-  run_stop 0
+  if [ "$managed_app" = 1 ]; then
+    if ! stop_managed_predecessor; then
+      echo "[run-local] cannot safely take over these ports; check the previous Runner" >&2
+      exit 1
+    fi
+  else
+    run_stop 0
+  fi
   RUN_LOCAL_COMMAND="start"
 fi
 
@@ -891,7 +959,7 @@ trap cleanup EXIT INT TERM
 if [ "$CLOUDFLARE_TUNNEL_ENABLE" = "1" ]; then
   mkdir -p "$SCRIPT_DIR/logs"
   echo "[run-local] starting cloudflared tunnel config=${CLOUDFLARED_CONFIG_PATH}" >&2
-  cloudflared tunnel --config "$CLOUDFLARED_CONFIG_PATH" run >>"$CLOUDFLARE_TUNNEL_LOG_FILE" 2>&1 &
+  cloudflared tunnel --config "$CLOUDFLARED_CONFIG_PATH" run 3>&- >>"$CLOUDFLARE_TUNNEL_LOG_FILE" 2>&1 &
   CLOUDFLARE_TUNNEL_PID="$!"
   printf '%s\n' "$CLOUDFLARE_TUNNEL_PID" >"$CLOUDFLARE_TUNNEL_PID_FILE"
 fi
@@ -920,7 +988,7 @@ if [ "$CODEX_ENABLE" = "1" ] && [ "$CODEX_REUSED" != "1" ]; then
   if [ -n "$CODEX_APP_SERVER_MAX_CLOCK_SKEW_SECONDS" ]; then
     CODEX_CMD+=(--ws-max-clock-skew-seconds "$CODEX_APP_SERVER_MAX_CLOCK_SKEW_SECONDS")
   fi
-  "${CODEX_CMD[@]}" &
+  "${CODEX_CMD[@]}" 3>&- &
   CODEX_PID="$!"
 fi
 
@@ -954,7 +1022,7 @@ if [ "$RUNNER_ENABLE" = "1" ] && [ "$RUNNER_REUSED" != "1" ]; then
   (
     export RUNNER_LOG_REQUESTS
     export PORT="$RUNNER_PORT"
-    exec node "$SCRIPT_DIR/server.mjs"
+    exec node "$SCRIPT_DIR/server.mjs" 3>&-
   ) &
   RUNNER_PID="$!"
 fi
@@ -988,6 +1056,23 @@ if [ "$RUNNER_ENABLE" = "1" ]; then
   else
     STARTED_MSG="${STARTED_MSG} runner pid=${RUNNER_PID}"
   fi
+fi
+if [ "$managed_app" = 1 ]; then
+  runner_ready=0
+  for _ in {1..50}; do
+    kill -0 "$RUNNER_PID" 2>/dev/null || break
+    if http_ok "http://127.0.0.1:${RUNNER_PORT}/health" && [ "$(find_listening_pids "$RUNNER_PORT")" = "$RUNNER_PID" ]; then
+      runner_ready=1
+      break
+    fi
+    sleep 0.2
+  done
+  if [ "$runner_ready" != 1 ]; then
+    echo "[run-local] Runner did not become healthy" >&2
+    exit 1
+  fi
+  printf '1' >&3
+  exec 3>&-
 fi
 echo "$STARTED_MSG" >&2
 print_runner_pairing_qr

@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <fcntl.h>
 #import <unistd.h>
 #import <sys/stat.h>
@@ -27,6 +28,25 @@ RCT_EXPORT_MODULE(BittyComposerPaste)
   [NSFileManager.defaultManager removeItemAtURL:[NSURL URLWithString:uri] error:nil];
 }
 RCT_EXPORT_METHOD(releaseStagedImage:(NSString *)uri) { [self discardStagedImage:uri]; }
+
+RCT_REMAP_METHOD(pickImages,
+    pickImagesWithLimit:(NSInteger)limit
+    resolver:(RCTPromiseResolveBlock)resolve
+    rejecter:(RCTPromiseRejectBlock)reject) {
+  NSOpenPanel *panel = [NSOpenPanel openPanel];
+  panel.allowedContentTypes = @[UTTypeImage];
+  panel.canChooseDirectories = NO;
+  panel.allowsMultipleSelection = limit > 1;
+  [panel beginWithCompletionHandler:^(NSModalResponse response) {
+    if (response != NSModalResponseOK) {
+      resolve(@[]);
+    } else if (panel.URLs.count > limit) {
+      reject(@"too_many_images", [NSString stringWithFormat:@"あと%ld枚まで選択できます。", (long)limit], nil);
+    } else {
+      resolve([panel.URLs valueForKey:@"absoluteString"]);
+    }
+  }];
+}
 
 RCT_REMAP_METHOD(stageImage,
     stageImage:(NSString *)marker

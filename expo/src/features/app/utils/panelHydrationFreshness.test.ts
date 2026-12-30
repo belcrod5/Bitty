@@ -55,11 +55,13 @@ function startHydration(
   entries: Parameters<typeof applyPanelHydrationStart>[0]["entries"],
   sessionId: string,
   emptySnapshot: PanelRuntimeSnapshot,
-  runtimeConversationMessageCount = 0
+  runtimeConversationMessageCount = 0,
+  backendId?: string,
 ) {
   return applyPanelHydrationStart({
     entries,
     panelId: "target",
+    backendId,
     sessionId,
     emptySnapshot,
     directory: "/workspace",
@@ -74,6 +76,32 @@ function startHydration(
 }
 
 describe("applyPanelHydrationStart", () => {
+  it("requires a verified page before an unsuccessful restore can return to silent refresh", () => {
+    const snapshot = { ...panelSnapshot("target", "shared", "live"), isHydrating: false, historyVerified: false };
+    const retry = startHydration({ target: { snapshot } }, "shared", panelSnapshot("target", "", ""), 1);
+    expect(retry.target.snapshot).toMatchObject({ isHydrating: true, historyVerified: false });
+    const restored = applyPanelHydrationSnapshot({
+      entries: retry, panelId: "target", sessionId: "shared", snapshot: panelSnapshot("target", "shared", "restored"),
+      expectedRequestStartedAtMs: null, currentRequestStartedAtMs: null,
+    });
+    expect(restored.target.snapshot.historyVerified).not.toBe(false);
+    expect(startHydration(restored, "shared", panelSnapshot("target", "", ""), 1).target.snapshot.isHydrating).toBe(false);
+  });
+
+  it("does not reuse a preview for the same session ID from a different backend", () => {
+    const snapshot = { ...panelSnapshot("target", "shared", "live"), backendId: "codex", isHydrating: true };
+    const historyPreview = { backendId: "codex", sessionId: "shared", scopeId: "runner",
+      conversationMessages: [message({ id: "cached", role: "assistant" })], inheritedConversationMessages: [] };
+    const entries = { target: { snapshot, historyPreview } };
+    const empty = { ...panelSnapshot("target", "", ""), conversationMessages: [] };
+    const retry = startHydration(entries, "shared", empty, 1, "codex");
+    expect(retry.target.snapshot).toMatchObject({ isHydrating: true, conversationMessages: snapshot.conversationMessages });
+    expect(retry.target).not.toHaveProperty("historyPreview");
+    const changed = startHydration(entries, "shared", empty, 1, "claude");
+    expect(changed.target.snapshot).toMatchObject({ backendId: "claude", isHydrating: true, conversationMessages: [] });
+    expect(changed.target).not.toHaveProperty("historyPreview");
+  });
+
   it("reads the latest panel state and keeps TTS progress through terminal reconciliation", () => {
     const staleSnapshot = panelSnapshot("target", "session-1", "done");
     const latestMessage = message({

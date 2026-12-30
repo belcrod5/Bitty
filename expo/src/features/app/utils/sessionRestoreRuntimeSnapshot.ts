@@ -47,6 +47,24 @@ type BuildConversationMessage = (
   extra?: Omit<Partial<ConversationMessage>, "id" | "role" | "content">
 ) => ConversationMessage;
 
+type RestoreRequest = { lifecycle?: string; completedAtMs?: number | null };
+
+// 履歴の取得中に端末のターンが完了していることがある。切断によるエラーは再接続の対象。
+export function isCompletedRestoredTurn(
+  restored: Pick<RunnerSessionMessagesResult, "hasRunningTurn" | "runningTurn">,
+  request?: RestoreRequest | null,
+) {
+  if (!restored.hasRunningTurn || request?.lifecycle !== "completed" || !request.completedAtMs) return false;
+  const startedAtMs = parseIsoTimestampMs(restored.runningTurn?.startedAt);
+  return startedAtMs !== null && startedAtMs <= request.completedAtMs;
+}
+
+export function reconcileRestoredTurn(restored: RunnerSessionMessagesResult, request?: RestoreRequest | null) {
+  return isCompletedRestoredTurn(restored, request)
+    ? { ...restored, hasRunningTurn: false, runningTurn: null, threadStatusType: "idle" }
+    : restored;
+}
+
 export function deriveRestoredSessionThreadStatusType(restored: Pick<RunnerSessionMessagesResult, "hasRunningTurn" | "threadStatusType" | "runningTurn">) {
   const runningTurnStatus = String(restored.runningTurn?.status || "").trim().toLowerCase();
   const runningTurnSummary = String(restored.runningTurn?.summary || "").trim();

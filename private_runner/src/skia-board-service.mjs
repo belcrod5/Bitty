@@ -12,7 +12,8 @@ import path from "node:path";
 import { promises as defaultFileSystem } from "node:fs";
 import {
   addSkiaBoardCard,
-  emptySkiaBoardState,
+  connectSkiaBoardSessions,
+  disconnectSkiaBoardSessions,
   ingestSkiaBoardSessions,
   moveSkiaBoardCard,
   normalizeSkiaBoardState,
@@ -80,6 +81,21 @@ const OP_APPLIERS = {
     op.row
   ),
   addCard: (board, op) => addSkiaBoardCard(board, op.card),
+  connectSessions: (board, op) => {
+    const result = connectSkiaBoardSessions(board, op);
+    if (!result) throw new SkiaBoardValidationError("connectSessions requires two distinct session cards");
+    return result;
+  },
+  disconnectSessions: disconnectSkiaBoardSessions,
+  acknowledgeAttention: (board, op) => {
+    if (!op.attentionId) throw new SkiaBoardValidationError("attentionId is required");
+    const index = board.cards.findIndex((card) => card.kind === "session" && card.attentionId === op.attentionId);
+    if (index < 0) return board;
+    const cards = board.cards.slice();
+    const { attentionId, ...card } = cards[index];
+    cards[index] = card;
+    return { ...board, cards };
+  },
   removeCard: (board, op) => removeSkiaBoardCard(board, String(op.cardId || "")),
   upsertSection: (board, op) => upsertSkiaBoardSection(board, op.section),
   removeSection: (board, op) => removeSkiaBoardSectionById(board, op.sectionId),
@@ -177,7 +193,7 @@ export function createSkiaBoardService({
       origin,
       userEdited: parsed.userEdited === true,
       initializedAt: typeof parsed.initializedAt === "string" ? parsed.initializedAt : null,
-      board: origin ? normalizeSkiaBoardState(parsed.board) : null,
+      board: origin ? normalizeSkiaBoardState(parsed.board, { restoreAttention: true }) : null,
     };
   }
 
@@ -258,6 +274,22 @@ export function createSkiaBoardService({
     return buildSnapshot();
   }
 
+  function requestAttention({ backendId, nativeSessionId }) {
+    return serialize(async () => {
+      const board = store.board;
+      if (!board) return false;
+      const index = board.cards.findIndex((card) => card.kind === "session"
+        && card.backendId === backendId && card.sessionId === nativeSessionId);
+      if (index < 0) return false;
+      // Each request has its own identity so replaying a queued acknowledgement
+      // after a revision conflict can never clear a newer signal.
+      const cards = board.cards.slice();
+      cards[index] = { ...cards[index], attentionId: randomUUID() };
+      await commit({ ...store, revision: store.revision + 1, board: { ...board, cards } });
+      return true;
+    });
+  }
+
   function validateOps(body) {
     if (!body || typeof body !== "object" || Array.isArray(body)) {
       throw new SkiaBoardValidationError("request body must be an object");
@@ -298,7 +330,7 @@ export function createSkiaBoardService({
       await commit({
         ...store,
         revision: store.revision + 1,
-        userEdited: true,
+        userEdited: store.userEdited || body.ops.some((op) => op.type !== "acknowledgeAttention"),
         board,
       });
       return buildSnapshot();
@@ -331,7 +363,7 @@ export function createSkiaBoardService({
 
   // 新しいセッションの自動カード追加。書き手をランナー1箇所に集約する。
   // userEdited は変更しない(自動生成のみのボードは引き継ぎ(import)で上書き可能なまま)。
-  function ingestSessions(candidatesRaw) {
+  function ingestSessions(candidatesRaw, completedSession) {
     return serialize(async () => {
       const candidates = (Array.isArray(candidatesRaw) ? candidatesRaw : [])
         .map((candidate) => ({
@@ -341,10 +373,8 @@ export function createSkiaBoardService({
           updatedAt: String(candidate?.updatedAt || ""),
         }))
         .filter((candidate) => !!candidate.sessionId);
-      if (candidates.length <= 0) return buildSnapshot();
-      const baseBoard = store.origin ? store.board : null;
-      const nextBoard = ingestSkiaBoardSessions(baseBoard, candidates);
-      if (!nextBoard || nextBoard === baseBoard) return buildSnapshot();
+      const nextBoard = ingestSkiaBoardSessions(store.board, candidates, completedSession);
+      if (!nextBoard || nextBoard === store.board) return buildSnapshot();
       await commit({
         ...store,
         revision: store.revision + 1,
@@ -358,6 +388,7 @@ export function createSkiaBoardService({
 
   return {
     getBoard,
+    requestAttention,
     applyOps,
     importBoard,
     ingestSessions,

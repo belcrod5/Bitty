@@ -25,7 +25,7 @@ function createReaders() {
 
 function messageRecord(index, role = "assistant") {
   return {
-    timestamp: `2026-07-01T00:00:${String(index).padStart(2, "0")}.000Z`,
+    timestamp: new Date(Date.UTC(2026, 6, 1, 0, 0, index)).toISOString(),
     type: "response_item",
     payload: {
       type: "message",
@@ -76,6 +76,8 @@ test("sinceCursor with no appended rows returns an empty delta and a reusable la
     sinceCursor: snapshot.latestCursor,
   });
   assert.deepEqual(delta.messages, []);
+  assert.equal(delta.diagnostics.scannedLineCount, 0);
+  assert.equal(delta.diagnostics.bytesRead, 0);
   assert.equal(delta.moreAfter, false);
   assert.equal(delta.olderCursor, null);
   assert.equal(typeof delta.latestCursor, "string");
@@ -154,6 +156,37 @@ test("sinceCursor pages a large delta oldest-first with moreAfter", async (t) =>
   });
   assert.deepEqual(third.messages, []);
   assert.equal(third.moreAfter, false);
+});
+
+test("a large explicit delta limit batches 60 new rows plus boundary repairs and preserves ordinary paging", async (t) => {
+  const { filePath } = await makeRollout(t, [
+    sessionMeta,
+    { timestamp: messageRecord(0).timestamp, type: "event_msg", payload: { type: "agent_message", message: "message-0" } },
+  ]);
+  const { readSessionMessagesFromRolloutFile: read } = createReaders();
+  const options = { sessionId: "thread-1", limit: 500 };
+  const initial = await read(filePath, options);
+  const sinceCursor = initial.latestCursor;
+  const records = Array.from({ length: 62 }, (_, i) => messageRecord(i));
+  await appendRecords(filePath, records);
+
+  const first = await read(filePath, { ...options, sinceCursor });
+  assert.equal(first.messages.length, 61);
+  assert.equal(first.messages[0].replacesItemId, initial.messages[0].itemId);
+  assert.equal(first.moreAfter, true);
+  const second = await read(filePath, { ...options, sinceCursor: first.latestCursor });
+  assert.equal(second.moreAfter, false);
+  assert.deepEqual([...first.messages, ...second.messages].map((row) => row.itemId), records.map((row) => row.payload.id));
+  const empty = await read(filePath, { ...options, sinceCursor: second.latestCursor });
+  assert.deepEqual(empty.messages, []);
+
+  const defaultDelta = await read(filePath, { sessionId: options.sessionId, sinceCursor });
+  assert.equal(defaultDelta.messages.length, 21);
+  const latest = await read(filePath, options);
+  const older = await read(filePath, { ...options, cursor: latest.olderCursor });
+  assert.equal(latest.messages.length, 20);
+  assert.equal(older.messages.length, 20);
+  assert.equal(older.messages.at(-1).itemId, "msg-41");
 });
 
 test("sinceCursor with limit=1 still drains the delta without skipping rows", async (t) => {
@@ -331,6 +364,44 @@ function fillerRecord(index) {
     payload: { type: "reasoning", text: `thinking-${index}` },
   };
 }
+
+for (const { name, before, gap, record } of [
+  {
+    name: "command outcome",
+    before: [{ type: "response_item", payload: { type: "function_call", name: "exec_command", call_id: "call", arguments: { cmd: "ls" } } }],
+    gap: 50,
+    record: { type: "response_item", payload: { type: "function_call_output", call_id: "call", output: "ok", exit_code: 0 } },
+  },
+  {
+    name: "token count",
+    before: [{ type: "event_msg", payload: { type: "user_message", message: "prompt" } }, messageRecord(2)],
+    gap: 50,
+    record: { type: "event_msg", payload: { type: "token_count", info: { last_token_usage: { output_tokens: 42 } } } },
+  },
+  {
+    name: "response paired at the lookbehind limit",
+    before: [{ type: "event_msg", payload: { type: "agent_message", message: "message-2" } }],
+    gap: 31,
+    record: messageRecord(2),
+  },
+]) test(`a partial ${name} completed after an empty delta repairs the earlier row`, async (t) => {
+  const { filePath } = await makeRollout(t, [sessionMeta, ...before, ...Array.from({ length: gap }, (_, i) => fillerRecord(i))]);
+  const { readSessionMessagesFromRolloutFile: read } = createReaders();
+  const options = { sessionId: "thread-1", limit: 20 };
+  const json = JSON.stringify(record);
+  await fs.appendFile(filePath, json.slice(0, -4));
+  const initial = await read(filePath, options);
+  const empty = await read(filePath, { ...options, sinceCursor: initial.latestCursor });
+  assert.deepEqual(empty.messages, []);
+  await fs.appendFile(filePath, json.slice(-4) + "\n");
+  const delta = await read(filePath, { ...options, sinceCursor: empty.latestCursor });
+  const full = await read(filePath, options);
+  const previous = initial.messages.at(-1);
+  const repaired = full.messages.at(-1);
+  assert.notDeepEqual(previous, repaired);
+  assert.deepEqual(delta.messages, [previous.itemId === repaired.itemId
+    ? repaired : { ...repaired, replacesItemId: previous.itemId }]);
+});
 
 test("delta repairs a command whose outcome lands more than 32 records after its call", async (t) => {
   const { filePath } = await makeRollout(t, [

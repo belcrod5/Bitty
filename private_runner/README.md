@@ -27,7 +27,8 @@ native Codex の保存パスまたは inline 画像から取り込み、正式�
 
 下書きは本文と画像参照を同じ revision で保存します。古い端末の更新や送信後の遅い clear で、新しい下書きを消しません。
 再接続で native 受付が不明な送信は、原本を保護して重複送信を止めます。
-送信済み原本・生成画像も登録から30日、管理原本は合計2GiBを既定として古い候補から自動整理します。
+送信済み原本・生成画像の保存期間は登録から30日、Bitty管理原本の上限は合計10GiBです。
+定期処理では1回の送信に必要な最大200MiBの空きを目標に、登録から1日を過ぎた古い画像から自動整理します。
 読取中・取り込み中・期限内の下書き・実行中／受付不明の送信は保護し、容量を確保できない場合は画像の追加を507で拒否します。
 削除後も画像とsourceの識別子・unavailable状態を残し、履歴を開いて古い画像を復活させません。native入力のhardlinkも一緒に消します。
 `CODEX_HOME/generated_images` の原本は別枠で30日・2GiBへ段階的に整理します。未登録の過去画像は少数ずつ発見するため、即時のdirectory全体上限ではありません。
@@ -47,6 +48,12 @@ workspace・native会話履歴は削除しません。Codex側の履歴や画像
 - 通常チャットとオーケストレーションは Codex App Server を使う。Push要約とタイトル生成は `openai-codex-responses` 経路（`/backend-api/codex/responses`）を使う
 
 フローは OAuth 2.0 Authorization Code Flow with PKCE です。
+
+## Codex セッションのアイドル解放
+
+Runner は管理中のスレッドごとに Codex App Server への接続を再利用し、最後の操作が完了してから60分間アイドルになるとその接続を閉じます。件数による打ち切りはありません。ターン実行中（入力・承認待ち、MCP 呼び出しを含む）、コンパクト処理中、子エージェント稼働中、会話に紐づくリモート操作中は保持します。リモート操作は依頼中・一時停止中も対象で、終了・キャンセル・期限切れから改めて60分を数えます。稼働中の子の親を特定できない間は、安全のため解放を保留します。
+
+次のメッセージで同じスレッド ID を使って `thread/resume` し、保存済みの会話履歴を引き継ぎます。最後の接続が閉じて Codex がスレッドをアンロードすると、そのスレッドの MCP も終了します。Playwright MCP が管理していたタブ、未送信のフォーム入力、メモリ上のログイン状態などは失われる場合があります。別の接続が残る場合やアンロード待ちの間は MCP が残ることがあります。
 
 ## Setup フェーズ（CODEX_HOME）
 `setup-codex-auth.mjs` は `private_runner/.env` を読み込みます。
@@ -154,6 +161,26 @@ macOS以外では既定でloopback HTTPとCloudflare接続のみ提供します�
 LAN HTTPSも使う場合は `RUNNER_LOCAL_HOSTNAME` または `RUNNER_LOCAL_URL=https://…` を指定してください。
 保存先を変更する場合は `RUNNER_LOCAL_TLS_DIR` をRunnerとQR表示の両方に設定します。
 不正なURLや安全でない保存先では起動・QR表示を停止し、平文接続へ戻りません。
+
+## 着信番号の自動調査（macOS、初期状態はオフ）
+
+1. iPhone と Mac で[電話と FaceTime の iCloud 同期](https://support.apple.com/ja-jp/guide/icloud/mmc2662aa6e0/icloud)を設定し、Mac に着信履歴が届くことを確認します。
+2. 初回は `./private_runner/scripts/install-macos-runner.sh` を実行します。macOS 13 以降で署名済みアプリを `~/Applications/Bitty Runner.app` に配置します。`~/アプリケーション/Bitty Runner.app` にだけインストール済みの場合は、その場所で更新・起動します。
+3. Mac の「システム設定」→「プライバシーとセキュリティ」→「フルディスクアクセス」で **Bitty Runner** を許可します。この権限は通話履歴以外のファイルや子プロセスにも及び得るため、信頼できる端末と worktree だけで利用してください。
+4. 使いたい worktree の `./private_runner/restart-keep-token.sh` を iPhone のリンクか CLI で実行します。引数なしと `--mode full` では専用アプリがその worktree の Runner を起動します。ログイン時の自動起動はメニューバーで選べます。
+5. iPhone の Bitty で「設定」→「着信識別」から自動調査を有効にします。着信履歴の番号は有効にしたログインセッションに渡ります。端末が連絡先を確認し、調査を依頼した番号を Codex と Web 検索に送ります。
+
+インストール時に `.env` の `BITTY_MAIN_REPO_ROOT` と `BITTY_WORKTREE_ROOT` をアプリに固定します。配下の worktree 切替では再ビルド不要です。アプリ未導入時は従来の CLI が動作します。CLI から直接通話履歴を使う場合は `BITTY_CALL_HISTORY_ENABLED=1` と起動元の読み取り権限が必要です。
+
+インストーラの `--check` はビルドとテストのみ、`--sign-only` は署名検証まで行います。署名には一意の Developer ID Application、なければ一意の Apple Development 証明書を使います。複数ある場合は `--identity` で指定します。更新時はメニューバーからアプリを終了し、同じチームの署名を使います。配置先、Bundle ID、署名の要件が変わると macOS が再許可を求める場合があります。
+
+Runner は有効化後の国内着信（国内形式または +81）を約15秒ごとに読み、直近24時間の最大128件から重複を除いた最新32番号をセッションごとにメモリに保持します。自動調査は Runner 全体で1時間に12件までです。APNs の通知には番号を含めません。同期や通知が遅れると初回の着信には間に合いません。
+
+Runner 再起動後、同じログインセッションから自動調査オンの要求を受けると、有効化後の着信を再確認します。再接続までの着信や、遅れて Mac に同期された着信も対象です。Mac に届いていない着信は調査できません。自動調査をオフにした場合、Mac の連携を無効にして Runner を起動した場合、ログアウトした場合、再開期限が切れた場合は、次回の開始前の履歴を取り込みません。
+
+再開用の `private_runner/logs/caller-subscriptions.json` には、セッション ID のハッシュ、有効化時刻、開始時点の DB の最大行番号、再開期限だけを保存します。電話番号や調査結果は保存しません。期限は端末からの確認後24時間で、ファイルへの更新は5分間隔のため再起動時は最大5分早く切れる場合があります。
+
+Mac の非公開データベース `~/Library/Application Support/CallHistoryDB/CallHistory.storedata` を読み取り専用で使います。`ZCALLRECORD` の `Z_PK`、`ZDATE`、`ZADDRESS`、`ZORIGINATED`、`ZSERVICE_PROVIDER` が必要で、電話回線の着信（`com.apple.Telephony`）が対象です。`call_history_unsupported` は非対応の OS や形式、`call_history_permission_denied` は読み取り権限の不足、`call_history_unavailable` は未同期などによる読み取り失敗を示します。権限を広げたくない場合は手動調査を利用できます。
 
 ## クライアント診断ログ
 `POST /client-logs` で受けたイベントは JSONL で保存されます。

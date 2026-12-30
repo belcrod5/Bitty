@@ -4,8 +4,7 @@ import {
   APPROVE_ACTION,
   DENY_ACTION,
   TURN_COMPLETED_CATEGORY,
-  clearPendingPushSessionTarget,
-  getPendingPushSessionTarget,
+  takePendingPushSessionTarget,
   normalizeNotificationMetadata,
   registerApprovalNotificationCategories,
   setPendingPushSessionTarget,
@@ -126,27 +125,13 @@ describe("registerApprovalNotificationCategories", () => {
 });
 
 describe("pending push session target store", () => {
-  beforeEach(() => {
-    const target = getPendingPushSessionTarget();
-    if (target) clearPendingPushSessionTarget(target);
-  });
-
-  it("retains the target until the matching intent is cleared", () => {
-    setPendingPushSessionTarget({ sessionId: "session-123", directory: "/repo" });
-    const target = getPendingPushSessionTarget();
-    expect(target).toEqual(expect.objectContaining({ sessionId: "session-123", directory: "/repo" }));
-    expect(clearPendingPushSessionTarget(target!)).toBe(true);
-    expect(getPendingPushSessionTarget()).toBeNull();
-  });
-
-  it("does not let an older completion clear a newer intent and notifies subscribers", () => {
+  it("notifies on each tap and hands off the latest unhandled target once", () => {
     const listener = jest.fn();
     const unsubscribe = subscribePendingPushSessionTarget(listener);
     setPendingPushSessionTarget({ sessionId: "old", directory: "/old" });
-    const old = getPendingPushSessionTarget()!;
     setPendingPushSessionTarget({ sessionId: "new", directory: "/new" });
-    expect(clearPendingPushSessionTarget(old)).toBe(false);
-    expect(getPendingPushSessionTarget()).toEqual(expect.objectContaining({ sessionId: "new" }));
+    expect(takePendingPushSessionTarget()).toEqual({ sessionId: "new", directory: "/new" });
+    expect(takePendingPushSessionTarget()).toBeNull();
     expect(listener).toHaveBeenCalledTimes(2);
     unsubscribe();
   });

@@ -38,6 +38,10 @@ export function buildPanelRuntimeSnapshot(params: {
     : null;
   const selectedSessionId = String(patch.selectedSessionId ?? base.selectedSessionId ?? "").trim();
   const isResponding = typeof patch.isResponding === "boolean" ? patch.isResponding : Boolean(base.isResponding);
+  const inherited = patch.inheritedConversationMessages ?? base.inheritedConversationMessages ?? [];
+  const messages = patch.conversationMessages ?? base.conversationMessages;
+  // A shared runtime may already include the parent rows this panel renders separately.
+  const inheritedIds = inherited.length ? new Set(inherited.map((message) => message.id)) : null;
   const snapshot: PanelRuntimeSnapshot = {
     panelId: normalizeRuntimePanelId(params.panelId),
     backendId: String(patch.backendId ?? base.backendId ?? "codex").trim() || "codex",
@@ -63,11 +67,11 @@ export function buildPanelRuntimeSnapshot(params: {
     isResponding,
     historyVerified: patch.historyVerified ?? base.historyVerified,
     isHydrating: typeof patch.isHydrating === "boolean" ? patch.isHydrating : Boolean(base.isHydrating),
-    inheritedConversationMessages: cloneConversationMessages(
-      Array.isArray(patch.inheritedConversationMessages) ? patch.inheritedConversationMessages : base.inheritedConversationMessages || []
-    ),
+    inheritedConversationMessages: cloneConversationMessages(inherited),
     conversationMessages: cloneConversationMessages(
-      Array.isArray(patch.conversationMessages) ? patch.conversationMessages : base.conversationMessages
+      inheritedIds
+        ? messages.filter((message) => !message.inheritedFromParent || !inheritedIds.has(message.id))
+        : messages
     ),
   };
   const runtimeStatus = String(patch.runtimeStatus ?? base.runtimeStatus ?? "").trim();

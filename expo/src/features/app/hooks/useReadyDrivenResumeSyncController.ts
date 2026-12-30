@@ -5,7 +5,6 @@ import { parseOptionalSessionId } from "../utils/llmSession";
 import {
   planResumeSyncTargets,
   shouldHandleReadyTransition,
-  type ResumeSyncPanelEntry,
   type ResyncRateLimiter,
 } from "../utils/resumeSync";
 import type {
@@ -44,10 +43,12 @@ type UseReadyDrivenResumeSyncControllerArgs = {
   activeScreen: AppScreen;
   codexWsUrl: string;
   drawerSessionPopupPanelId: string;
+  isPanelHydrationPending: (panelId: string) => boolean;
   runnerWebSocketManager: RunnerWebSocketManager;
   resyncRateLimiter: ResyncRateLimiter;
   codexRelayObserverRef: MutableRefObject<{ threadId: string; panelId?: string; close: () => void } | null>;
   panelRuntimeEntriesByIdRef: MutableRefObject<Record<string, PanelRuntimeEntry>>;
+  getConversationRuntimePreview: (sessionId: string) => { isResponding: boolean } | null;
   selectedLlmSessionIdRef: MutableRefObject<string>;
   selectedBackendId?: string;
   llmConversationSessionIdRef: MutableRefObject<string>;
@@ -67,6 +68,7 @@ type UseReadyDrivenResumeSyncControllerArgs = {
   ) => Promise<boolean>;
   hydratePanelFromSessionHistoryRef: MutableRefObject<(params: {
     panelId: string;
+    backendId: string;
     sessionId: string;
     directory: string;
     diagnosticCycleId?: string;
@@ -108,10 +110,12 @@ export function useReadyDrivenResumeSyncController({
   activeScreen,
   codexWsUrl,
   drawerSessionPopupPanelId,
+  isPanelHydrationPending,
   runnerWebSocketManager,
   resyncRateLimiter,
   codexRelayObserverRef,
   panelRuntimeEntriesByIdRef,
+  getConversationRuntimePreview,
   selectedLlmSessionIdRef,
   selectedBackendId = "codex",
   llmConversationSessionIdRef,
@@ -144,16 +148,22 @@ export function useReadyDrivenResumeSyncController({
   const queuedSyncRef = useRef<{ reason: string; generation: number } | null>(null);
   const sessionResyncRetryTimerBySessionIdRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
-  const collectPanelEntries = useCallback((): ResumeSyncPanelEntry[] => (
-    Object.entries(panelRuntimeEntriesByIdRef.current || {}).map(([panelId, entry]) => ({
-      panelId,
-      backendId: String(entry?.snapshot?.backendId || "codex").trim() || "codex",
-      sessionId: parseOptionalSessionId(entry?.snapshot?.selectedSessionId || entry?.sessionId),
-      directory: String(entry?.snapshot?.selectedDirectoryPath || "").trim(),
-      isResponding: entry?.snapshot?.isResponding === true,
-      sessionMaterialized: entry?.snapshot?.sessionMaterialized,
-    }))
-  ), [panelRuntimeEntriesByIdRef]);
+  const collectPanelEntries = useCallback(() => (
+    Object.entries(panelRuntimeEntriesByIdRef.current).map(([panelId, entry]) => {
+      const { snapshot } = entry;
+      const sessionId = parseOptionalSessionId(snapshot.selectedSessionId || entry.sessionId);
+      return {
+        panelId,
+        backendId: String(snapshot.backendId || "codex").trim() || "codex",
+        sessionId,
+        directory: String(snapshot.selectedDirectoryPath || "").trim(),
+        // relay の開始・完了はパネルの保存値より先に共有 runtime に反映される。
+        isResponding: getConversationRuntimePreview(sessionId)?.isResponding ?? snapshot.isResponding,
+        sessionMaterialized: snapshot.sessionMaterialized,
+        historyVerified: snapshot.historyVerified,
+      };
+    })
+  ), [getConversationRuntimePreview, panelRuntimeEntriesByIdRef]);
 
   const pruneRespondingAtBackground = useCallback((nowMs: number) => {
     for (const [sessionId, atMs] of Object.entries(respondingAtBackgroundAtMsBySessionIdRef.current)) {
@@ -268,6 +278,7 @@ export function useReadyDrivenResumeSyncController({
   ) => (
     hydratePanelFromSessionHistoryRef.current({
       panelId: panel.panelId,
+      backendId: panel.backendId,
       sessionId,
       directory: panel.directory,
       diagnosticCycleId,
@@ -310,7 +321,11 @@ export function useReadyDrivenResumeSyncController({
     const selectedSessionId = parseOptionalSessionId(
       selectedLlmSessionIdRef.current || llmConversationSessionIdRef.current
     );
-    const panelEntries = collectPanelEntries();
+    // 表示済みのチャットへの通知はスケルトンを出さずに再取得する。
+    // 進行中の取得に ready の再同期が割り込むと、通知の既読処理も失われる。
+    const panelEntries = collectPanelEntries().filter((entry) => (
+      entry.panelId !== inputs.drawerSessionPopupPanelId || !isPanelHydrationPending(entry.panelId)
+    ));
     // このクライアントのreply request(turn.ts)がin-flightなセッションのパネルは対象から
     // 外す(選択セッションのreplyLoadingスキップと同じ理屈)。ready遷移ではturn.ts自身の
     // ws_reconnect_resume(seq resume)がライブ復旧するため、ここでhydrateすると
@@ -346,7 +361,7 @@ export function useReadyDrivenResumeSyncController({
       consumeRespondingAtBackground(skip.sessionId);
       if (!skip.panelId || skip.panelId !== inputs.drawerSessionPopupPanelId) continue;
       const panel = panelEntries.find((entry) => entry.panelId === skip.panelId && entry.directory);
-      if (!panel) continue;
+      if (!panel || panel.historyVerified === false) continue;
       markSessionReadAsync({
         backendId: panel.backendId,
         sessionId: skip.sessionId,
@@ -463,6 +478,7 @@ export function useReadyDrivenResumeSyncController({
     logSessionDiag,
     markSessionReadAsync,
     normalizedLlmDirectoryForRequest,
+    isPanelHydrationPending,
     pruneRespondingAtBackground,
     replyLoadingRef,
     resyncPanel,

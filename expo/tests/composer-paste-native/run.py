@@ -54,6 +54,9 @@ NSData *UIImagePNGRepresentation(UIImage *image);
 ''')
  (root/'React/UIView+React.h').write_text('#import <UIKit/UIKit.h>\n')
  (root/'React/RCTEventEmitter.h').write_text('''#import <Foundation/Foundation.h>
+typedef void (^RCTPromiseResolveBlock)(id);
+typedef void (^RCTPromiseRejectBlock)(NSString *, NSString *, NSError *);
+#define RCT_REMAP_METHOD(name, ...) - (void)__VA_ARGS__
 #define RCT_EXPORT_METHOD(...) - (void)__VA_ARGS__
 #define RCT_EXPORT_MODULE(...)
 @interface RCTEventEmitter : NSObject

@@ -1,7 +1,7 @@
 const https = require("node:https");
 const fs = require("node:fs");
 const crypto = require("node:crypto");
-const counts = { trusted: 0, rogue: 0, expired: 0, wrongName: 0, protocolSecrets: 0, metadataRange: 0, slowCancelled: 0, cloud: 0, redirected: 0, cloudAuthenticated: 0, cloudMissing: 0, imageAuthenticated: 0, imageMissing: 0, publicImage: 0 };
+const counts = { trusted: 0, rogue: 0, expired: 0, wrongName: 0, protocolSecrets: 0, metadataRange: 0, slowCancelled: 0, cloud: 0, redirected: 0, cloudAuthenticated: 0, cloudMissing: 0, imageDetached: 0, imageOffline: 0, imageRetries: 0, imageForbidden: 0, imageAuthenticated: 0, imageMissing: 0, publicImage: 0 };
 const media = fs.readFileSync(process.argv[2]);
 function create(prefix, name, certificate = `${prefix}server.pem`) {
   return https.createServer({ key: fs.readFileSync(`${prefix}server.key`), cert: fs.readFileSync(certificate) }, (req, res) => {
@@ -13,7 +13,21 @@ function create(prefix, name, certificate = `${prefix}server.pem`) {
       }
       counts.cloudAuthenticated += 1;
     }
-    if (req.url === "/files/media?forbidden") { res.writeHead(403); res.end("forbidden"); return; }
+    if (req.url === "/files/media?forbidden") {
+      counts.imageForbidden += 1;
+      res.writeHead(403); res.end("forbidden"); return;
+    }
+    if (req.url === "/files/media?detached" && ++counts.imageDetached === 1) {
+      res.writeHead(503); res.end(); return;
+    }
+    if (req.url === "/files/media?offline") { counts.imageOffline += 1; res.writeHead(503); res.end(); return; }
+    if (req.url === "/files/media?retry") {
+      if (req.headers.authorization !== "Bearer temporary-native-test-only") {
+        counts.imageMissing += 1;
+        res.writeHead(401); res.end(); return;
+      }
+      if (++counts.imageRetries === 1) { res.writeHead(503); res.end(); return; }
+    }
     if (req.url === "/files/media?invalid") { res.writeHead(200); res.end("not an image"); return; }
     if (req.url === "/files/media?redirect") {
       res.writeHead(302, { Location: `https://localhost:${rogue.address().port}/steal` });

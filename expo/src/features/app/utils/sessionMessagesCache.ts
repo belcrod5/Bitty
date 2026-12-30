@@ -1,15 +1,16 @@
 import { parseMediaImages } from "../../agent/media";
 import { parseReplyQuestions } from "../../agent/questions";
 import type { RunnerSessionMessage } from "../hooks/useLlmSessionExplorer";
+import { parseSessionCommandExecution } from "./llmSession";
 import { utf8ByteLength } from "../../ws/networkUsageMetrics";
 
 // /session-messages の差分取得(sinceCursor)応答をローカルキャッシュへマージするための
 // 純ロジック。ファイルIOやReact stateには依存しない(useSessionMessagesCacheController.ts が
 // これらを組み合わせてメモリ+expo-file-system の2層キャッシュを提供する)。
 
-// キャッシュフォーマットのバージョン。行スキーマやヘッダを変えるときはインクリメントする。
-// 不一致のキャッシュは読み込まず破棄する(旧フォーマットのマイグレーションはしない)。
+// Keep the index readable while individual histories refresh on demand.
 export const SESSION_MESSAGES_CACHE_VERSION = 5;
+const SESSION_MESSAGES_FILE_VERSION = 6;
 export const SESSION_MESSAGES_CACHE_DIR_NAME = "session-messages-cache";
 export const SESSION_MESSAGES_CACHE_INDEX_FILE_NAME = "index.json";
 // 容量とmoreAfter連鎖の上限。⑤(通信量計測)の結果に合わせてここだけ調整する。
@@ -21,6 +22,7 @@ export const SESSION_MESSAGES_CACHE_WRITE_DEBOUNCE_MS = 1_000;
 
 export type CachedSessionMessages = {
   rows: RunnerSessionMessage[];
+  legacy?: boolean;
   // 前回応答の latestCursor。次回フェッチで sinceCursor に渡す。
   latestCursor: string;
   // 全文取得時に得た olderCursor(古い方向のページング用)。トリムで古い行を破棄したら
@@ -31,7 +33,39 @@ export type CachedSessionMessages = {
   trimmed: boolean;
 };
 
+// A bounded display hint. Never an input to sync, paging, or live state.
+export type CachedSessionPreview = {
+  backendId: string;
+  sessionId: string;
+  directory: string;
+  directoryName: string;
+  title: string;
+  updatedAt: string;
+  unread: boolean;
+  lastMessageContent: string;
+};
+
+export function sessionMessageCacheKey(backendId: string, sessionId: string) {
+  return backendId === "codex" ? sessionId : `${backendId.replace(/[^A-Za-z0-9._-]/g, "_")}--${sessionId}`;
+}
+
+export function sessionPreviewKey({ directory, backendId, sessionId }: Pick<CachedSessionPreview, "directory" | "backendId" | "sessionId">) {
+  return JSON.stringify([directory, backendId, sessionId]);
+}
+
+export function isValidSessionPreview(cacheKey: string, preview: CachedSessionPreview) {
+  return typeof preview.unread === "boolean"
+    && typeof preview.sessionId === "string" && typeof preview.backendId === "string"
+    && sessionMessageCacheKey(preview.backendId, preview.sessionId) === cacheKey
+    && typeof preview.directory === "string" && preview.directory.length <= 1024
+    && typeof preview.directoryName === "string" && preview.directoryName.length <= 128
+    && typeof preview.title === "string" && preview.title.length <= 400
+    && typeof preview.updatedAt === "string" && preview.updatedAt.length <= 64
+    && typeof preview.lastMessageContent === "string" && preview.lastMessageContent.length <= 180;
+}
+
 export type SessionCacheIndexEntry = {
+  preview?: CachedSessionPreview;
   bytes: number;
   lastAccessAtMs: number;
   updatedAtMs: number;
@@ -67,6 +101,7 @@ export function mergeSessionMessageRows(
   cachedRows: RunnerSessionMessage[],
   deltaRows: RunnerSessionMessage[],
 ): RunnerSessionMessage[] {
+  if (deltaRows.length === 0) return cachedRows;
   const rows = [...cachedRows];
   const indexByItemId = new Map<string, number>();
   rows.forEach((row, index) => {
@@ -143,7 +178,7 @@ export function serializeSessionCacheFile(
   savedAtMs: number,
 ): string {
   const header: SessionCacheFileHeader = {
-    v: SESSION_MESSAGES_CACHE_VERSION,
+    v: SESSION_MESSAGES_FILE_VERSION,
     sessionId,
     latestCursor: cache.latestCursor,
     olderCursor: cache.olderCursor,
@@ -161,20 +196,7 @@ function parseCachedRow(raw: unknown): RunnerSessionMessage | null {
   const role = String(item.role || "").trim().toLowerCase();
   if (role !== "user" && role !== "assistant") return null;
   const content = String(item.content ?? "");
-  const commandRaw = item.commandExecution && typeof item.commandExecution === "object"
-    ? item.commandExecution as Record<string, unknown>
-    : null;
-  const commandExecution = commandRaw
-    ? {
-      command: String(commandRaw.command || "").trim(),
-      status: commandRaw.status === "failed"
-        ? "failed" as const
-        : commandRaw.status === "running"
-          ? "running" as const
-          : "completed" as const,
-      exitCode: Number.isFinite(Number(commandRaw.exitCode)) ? Number(commandRaw.exitCode) : null,
-    }
-    : undefined;
+  const images = parseMediaImages(item.images);
   return {
     role: role as RunnerSessionMessage["role"],
     questions: role === "assistant" ? parseReplyQuestions(item.questions) : undefined,
@@ -187,8 +209,8 @@ function parseCachedRow(raw: unknown): RunnerSessionMessage | null {
     inheritedFromParent: item.inheritedFromParent === true || undefined,
     outputTokens: typeof item.outputTokens === "number" && Number.isSafeInteger(item.outputTokens)
       && item.outputTokens >= 0 ? item.outputTokens : undefined,
-    commandExecution,
-    ...(parseMediaImages(item.images).length ? { images: parseMediaImages(item.images) } : {}),
+    commandExecution: parseSessionCommandExecution(item.commandExecution),
+    ...(images.length ? { images } : {}),
     ...(item.mediaIdentity && typeof item.mediaIdentity === "object"
       && typeof (item.mediaIdentity as Record<string, unknown>).storeId === "string"
       && typeof (item.mediaIdentity as Record<string, unknown>).subjectId === "string" ? {
@@ -212,7 +234,9 @@ export function parseSessionCacheFile(
     return null;
   }
   if (!header || typeof header !== "object") return null;
-  if (Number(header.v) !== SESSION_MESSAGES_CACHE_VERSION) return null;
+  // v5 may lack inherited rows' flags and command state. Use it only for the unverified preview.
+  const legacy = Number(header.v) === 5;
+  if (!legacy && Number(header.v) !== SESSION_MESSAGES_FILE_VERSION) return null;
   if (String(header.sessionId || "") !== expectedSessionId) return null;
   const latestCursor = String(header.latestCursor || "").trim();
   if (!latestCursor) return null;
@@ -234,6 +258,7 @@ export function parseSessionCacheFile(
   if (rows.length <= 0) return null;
   return {
     rows,
+    legacy,
     latestCursor,
     olderCursor: String(header.olderCursor || "").trim() || null,
     trimmed: header.trimmed === true,
@@ -266,7 +291,9 @@ export function parseSessionCacheIndex(text: string): SessionCacheIndex | null {
   for (const [sessionId, entryRaw] of Object.entries(sessionsRaw)) {
     if (!isCacheSafeSessionId(sessionId)) continue;
     const entry = entryRaw && typeof entryRaw === "object" ? entryRaw as Record<string, unknown> : {};
+    const preview = entry.preview as CachedSessionPreview | undefined;
     sessions[sessionId] = {
+      ...(preview && isValidSessionPreview(sessionId, preview) ? { preview } : {}),
       bytes: Math.max(0, Number(entry.bytes) || 0),
       lastAccessAtMs: Math.max(0, Number(entry.lastAccessAtMs) || 0),
       updatedAtMs: Math.max(0, Number(entry.updatedAtMs) || 0),

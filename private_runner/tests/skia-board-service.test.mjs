@@ -277,3 +277,78 @@ test("a corrupted store fails closed instead of reinitializing", async () => {
     await assert.rejects(service.importBoard({ board: importableBoard() }), /failed to parse/);
   });
 });
+
+test("session attention survives reload and clears only the observed signal", async () => {
+  await withTempStorePath(async (storePath) => {
+    const revisions = [];
+    const options = { storePath, broadcast: ({ revision }) => revisions.push(revision) };
+    const service = createSkiaBoardService(options);
+    const board = importableBoard();
+    board.cards[0].backendId = "claude";
+    const ref = { backendId: "claude", nativeSessionId: "session-1" };
+    const original = await service.importBoard({ board });
+    assert.equal(await service.requestAttention({ ...ref, backendId: "codex" }), false);
+    assert.equal(await service.requestAttention(ref), true);
+    const first = (await service.getBoard()).board.cards[0].attentionId;
+    assert.ok(first);
+    const reloaded = createSkiaBoardService(options);
+    assert.equal((await reloaded.getBoard()).board.cards[0].attentionId, first);
+    await reloaded.requestAttention(ref);
+    const acknowledge = (attentionId) => reloaded.applyOps({ baseRevision: 3,
+      ops: [{ type: "acknowledgeAttention", attentionId }] });
+    const latest = (await acknowledge(first)).board.cards[0].attentionId;
+    assert.ok(latest && latest !== first);
+    assert.deepEqual((await acknowledge(latest)).board, original.board);
+    assert.deepEqual(revisions, [1, 2, 3, 4]);
+  });
+});
+
+test("session links keep their first direction, survive reload, and follow card removal", async () => {
+  await withTempStorePath(async (storePath) => {
+    const service = createSkiaBoardService({ storePath });
+    const { revision } = await service.importBoard({ board: importableBoard() });
+    const pair = { from: "session-1", to: "qa" };
+    const reverse = { from: "qa", to: "session-1" };
+    const linked = await service.applyOps({ baseRevision: revision, ops: [
+      { type: "addCard", card: { kind: "session", sessionId: "qa" } },
+      { type: "connectSessions", ...pair },
+      { type: "moveCard", cardId: "session:qa", col: 2, row: 3 },
+    ] });
+    assert.deepEqual(linked.board.links, [pair]);
+    const reloaded = createSkiaBoardService({ storePath });
+    assert.deepEqual(await reloaded.getBoard(), linked);
+    assert.deepEqual(await reloaded.applyOps({ baseRevision: linked.revision, ops: [
+      { type: "connectSessions", ...reverse },
+    ] }), linked);
+
+    const disconnected = await reloaded.applyOps({ baseRevision: linked.revision, ops: [
+      { type: "disconnectSessions", ...reverse },
+    ] });
+    assert.equal(disconnected.board.links, undefined);
+    assert.deepEqual(disconnected.board.cards, linked.board.cards);
+    const removed = await reloaded.applyOps({ baseRevision: disconnected.revision, ops: [
+      { type: "connectSessions", ...pair },
+      { type: "removeCard", cardId: "session:qa" },
+      { type: "addCard", card: { kind: "session", sessionId: "qa" } },
+    ] });
+    assert.equal(removed.board.links, undefined);
+  });
+});
+
+test("invalid links are dropped on restore and rejected atomically on connect", async () => {
+  await withTempStorePath(async (storePath) => {
+    const service = createSkiaBoardService({ storePath });
+    const board = importableBoard();
+    const invalid = ["session-1", "missing", "file:/w\na.md", null, ["session-1"]]
+      .map((to) => ({ from: "session-1", to }));
+    const initial = await service.importBoard({ board: { ...board, links: invalid } });
+    assert.equal(initial.board.links, undefined);
+    for (const pair of invalid) {
+      await assert.rejects(service.applyOps({ baseRevision: initial.revision, ops: [
+        { type: "moveCard", cardId: "session:session-1", col: 5, row: 4 },
+        { type: "connectSessions", ...pair },
+      ] }), SkiaBoardValidationError);
+    }
+    assert.deepEqual(await service.getBoard(), initial);
+  });
+});
