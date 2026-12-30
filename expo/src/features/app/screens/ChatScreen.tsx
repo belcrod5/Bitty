@@ -724,7 +724,7 @@ export function ChatScreen({
     if (llmSessionRestoreLoadingForView) {
       return {
         status: "loading",
-        label: previewingHistory ? "同期中" : "取得中",
+        label: panelSnapshot.historyRetrying ? "再接続中…" : previewingHistory ? "同期中" : "取得中",
         detail: selectedSessionIdForSync ? "選択セッション取得中" : "セッション取得中",
         totalCount,
         loadingCount: 1,
@@ -802,6 +802,7 @@ export function ChatScreen({
     llmSessionRestoreLoadingForView,
     previewingHistory,
     panelSnapshot.historyVerified,
+    panelSnapshot.historyRetrying,
     panelSnapshot.selectedSessionId,
     selectedLlmSessionId,
   ]);
@@ -2484,7 +2485,7 @@ export function ChatScreen({
               scrollEventThrottle={16}
               onContentSizeChange={handleChatContentSizeChangeForView}
               onItemSizeChanged={handleChatItemSizeChangedForView}
-              ListEmptyComponent={timelineItems.length === 0 && !replyLoadingForView ? (
+              ListEmptyComponent={!historyPending && timelineItems.length === 0 && !replyLoadingForView ? (
                 <Text style={styles.chatEmpty}>まだ会話がありません。下の入力欄から送信してください。</Text>
               ) : null}
               ListHeaderComponent={!historyPending && sessionHistoryPagingState ? (
@@ -2567,15 +2568,19 @@ export function ChatScreen({
           <View pointerEvents="auto" style={[styles.chatInset, styles.chatSessionRestoreOverlay]}>
             <View style={styles.chatSessionRestoreCard}>
               <ActivityIndicator size="large" color={theme.colors.primaryAction} />
-              <Text style={styles.chatSessionRestoreText}>セッションを復元中...</Text>
-              <TouchableOpacity
-                style={styles.chatSessionRestoreReloadButton}
-                onPress={reloadSessionForView}
-                accessibilityRole="button"
-                accessibilityLabel="セッションを再読み込み"
-              >
-                <Text style={styles.chatSessionRestoreReloadButtonText}>再読み込み</Text>
-              </TouchableOpacity>
+              <Text style={styles.chatSessionRestoreText}>
+                {panelSnapshot.historyRetrying ? "再接続中…" : "セッションを復元中..."}
+              </Text>
+              {!isPanelRuntimeView ? (
+                <TouchableOpacity
+                  style={styles.chatSessionRestoreReloadButton}
+                  onPress={reloadSessionForView}
+                  accessibilityRole="button"
+                  accessibilityLabel="セッションを再読み込み"
+                >
+                  <Text style={styles.chatSessionRestoreReloadButtonText}>再読み込み</Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
           </View>
         ) : null}

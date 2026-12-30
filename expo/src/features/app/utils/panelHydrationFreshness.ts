@@ -61,6 +61,7 @@ export function applyPanelHydrationStart(params: {
     contextUsedPct: params.contextUsedPctHint ?? base.contextUsedPct,
     isResponding: isSameSession && base.isResponding,
     isHydrating: !isSilentRehydrate,
+    historyRetrying: false,
     conversationMessages: isSameSession ? base.conversationMessages : [],
   };
   return {
@@ -255,7 +256,7 @@ export function applyPanelHydrationSnapshot(params: {
       ...params.entries,
       [params.panelId]: {
         sessionId: current.sessionId,
-        snapshot: { ...current.snapshot, isHydrating: false },
+        snapshot: { ...current.snapshot, isHydrating: false, historyRetrying: false },
       },
     };
   }

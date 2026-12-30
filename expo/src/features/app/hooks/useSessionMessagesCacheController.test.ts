@@ -51,6 +51,7 @@ import type {
 import { act, renderHook } from "@testing-library/react-native";
 import { createSessionMessagesCacheController, useSessionMessagesCacheController } from "./useSessionMessagesCacheController";
 import type { RunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketManager";
+import { usePanelHydrationGuard } from "./usePanelHydrationGuard";
 import { requestChatMedia } from "../utils/chatMedia";
 
 jest.mock("../utils/chatMedia", () => ({ requestChatMedia: jest.fn() }));
@@ -825,6 +826,84 @@ describe("session history across Runner reconnection", () => {
     }), { initialProps: "token" });
     return { ...hook, snapshot, verify, notify: () => notify() };
   }
+
+  it("backs off failed history reads at 1, 2 and 4 seconds before offering manual retry", async () => {
+    jest.useFakeTimers();
+    const error = new TypeError("Network request failed");
+    const fetch = jest.fn().mockRejectedValue(error);
+    const { result } = await renderHook(() => ({
+      ...usePanelHydrationGuard(), ...useSessionMessagesCacheController({ fetchSessionMessages: fetch }),
+    }));
+    const { isCurrent, waitForRetry } = result.current.beginPanelHydration("popup");
+    const request = result.current.fetchRunnerSessionMessagesCached(SESSION_ID, "/repo", {
+      isCurrentHydration: isCurrent, waitForRetry,
+    }).catch((reason) => reason);
+    for (const [index, delay] of [1000, 2000, 4000].entries()) {
+      await jest.advanceTimersByTimeAsync(delay - 1);
+      expect(fetch).toHaveBeenCalledTimes(index + 1);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(fetch).toHaveBeenCalledTimes(index + 2);
+    }
+    await expect(request).resolves.toBe(error);
+  });
+
+  it.each(["dismiss", "replace", "abort", "ready"])("handles %s during a delayed history retry", async (action) => {
+    jest.useFakeTimers();
+    const error = Object.assign(new Error("gateway unavailable"), { status: 503 });
+    const fetch = jest.fn().mockRejectedValueOnce(error).mockResolvedValue(makeResult());
+    const { result } = await renderHook(() => ({
+      ...usePanelHydrationGuard(), ...useSessionMessagesCacheController({ fetchSessionMessages: fetch }),
+    }));
+    const controller = new AbortController();
+    const { isCurrent, isLatest, waitForRetry } = result.current.beginPanelHydration("popup", controller.signal);
+    const request = result.current.fetchRunnerSessionMessagesCached(SESSION_ID, "/repo", {
+      isCurrentHydration: isCurrent, waitForRetry,
+    }).catch((reason) => reason);
+    await jest.advanceTimersByTimeAsync(100);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    if (action === "ready") result.current.resumePanelRetry("popup", 2);
+    if (action === "dismiss") result.current.invalidatePanelHydration("popup");
+    if (action === "replace") result.current.beginPanelHydration("popup");
+    if (action === "abort") controller.abort();
+    await expect(request).resolves.toEqual(action === "ready" ? makeResult() : error);
+    expect(isLatest()).toBe(action === "ready" || action === "abort");
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(fetch).toHaveBeenCalledTimes(action === "ready" ? 2 : 1);
+  });
+
+  it.each([
+    new Error("session not found"),
+    new Error("runner_ws_auth_failed"),
+    new Error("runner_ws_not_ready: idle (runner_token_required)"),
+    new Error("runner_ws_not_ready: idle (cloudflare_access_credentials_required)"),
+    Object.assign(new Error("Network request failed"), { status: 403 }),
+  ])("does not retry permanent failure %s", async (error) => {
+    const fetch = jest.fn().mockRejectedValue(error);
+    const { result } = await renderHook(() => useSessionMessagesCacheController({ fetchSessionMessages: fetch }));
+    const waitForRetry = jest.fn();
+    await expect(result.current.fetchRunnerSessionMessagesCached(SESSION_ID, "/repo", {
+      isCurrentHydration: () => true, waitForRetry,
+    })).rejects.toBe(error);
+    expect(waitForRetry).not.toHaveBeenCalled();
+  });
+
+  it("does not retry a transient failure under a changed owner", async () => {
+    const fetch = jest.fn().mockRejectedValue(new Error("runner_ws_disconnected"));
+    const { result, verify, snapshot, rerender } = await setup(fetch);
+    await act(async () => verify.resolve({ storeId: "store", subjectId: "A" }));
+    const waiting = deferred<void>();
+    const started = deferred<void>();
+    const request = result.current.fetchRunnerSessionMessagesCached(SESSION_ID, "/repo", {
+      isCurrentHydration: () => true, waitForRetry: () => { started.resolve(); return waiting.promise; },
+    });
+    await started.promise;
+    (requestChatMedia as jest.Mock).mockResolvedValue({ storeId: "store", subjectId: "B" });
+    snapshot.generation++;
+    await rerender("token");
+    waiting.resolve();
+    await expect(request).rejects.toMatchObject({ code: "stale_cache_scope" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
 
   it("previews a verified popup cache during startup without a duplicate full history request", async () => {
     const owner = JSON.stringify(["store", "owner"]);
