@@ -4,7 +4,9 @@ import { useConversation } from "../contexts/ConversationContext";
 import { runnerSessionKey } from "../utils/runnerClientState";
 
 const ActiveSessionCountContext = createContext<number | null>(null);
-export const PendingUserInputSessionsContext = createContext<ReadonlySet<string> | null>(null);
+export type PendingUserInput = "blocking" | "async" | "pending";
+type PendingSessions = ReadonlyMap<string, PendingUserInput>;
+export const PendingUserInputSessionsContext = createContext<PendingSessions | null>(null);
 
 export function RegisteredDirectoryActiveSessionCountProvider({ children }: { children: ReactNode }) {
   const { registeredDirectories } = useConversation();
@@ -13,7 +15,7 @@ export function RegisteredDirectoryActiveSessionCountProvider({ children }: { ch
   const directoryKey = useMemo(() => Array.from(new Set(
     registeredDirectories.map(({ path }) => path.trim()).filter(Boolean)
   )).sort().join("\u0000"), [registeredDirectories]);
-  const [activity, setActivity] = useState<{ count: number; pending: ReadonlySet<string> | null } | null>(null);
+  const [activity, setActivity] = useState<{ count: number; pending: PendingSessions | null } | null>(null);
 
   useEffect(() => {
     if (!connected || appState !== "active") {
@@ -39,10 +41,16 @@ export function RegisteredDirectoryActiveSessionCountProvider({ children }: { ch
           : null;
         const count = payload?.count;
         const sessions = payload?.pendingUserInputSessions;
-        const pending = Array.isArray(sessions) ? new Set(sessions
-          .filter((ref) => typeof ref?.backendId === "string" && typeof ref.nativeSessionId === "string")
-          .map((ref) => runnerSessionKey(ref.backendId, ref.nativeSessionId))) : null;
-        setActivity(typeof count === "number" && Number.isInteger(count) && count >= 0 ? { count, pending } : null);
+        const pending = new Map<string, PendingUserInput>();
+        if (Array.isArray(sessions)) {
+          for (const ref of sessions) {
+            if (typeof ref?.backendId !== "string" || typeof ref.nativeSessionId !== "string") continue;
+            const key = runnerSessionKey(ref.backendId, ref.nativeSessionId);
+            // Older Runners report an open question without telling us whether execution paused.
+            pending.set(key, ref.blocking === true ? "blocking" : ref.blocking === false ? "async" : "pending");
+          }
+        }
+        setActivity(typeof count === "number" && Number.isInteger(count) && count >= 0 ? { count, pending: pending.size ? pending : null } : null);
       }).catch(() => {
         if (current && !refreshPending) setActivity(null);
       }).finally(() => {
