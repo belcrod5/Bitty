@@ -91,13 +91,28 @@ test("a failed launcher releases admission and permits a new request", async t =
   restart.close();
 });
 
-test("offline restart failure survives recovery across worktrees and only the matching ack consumes it", async t => {
-  const { root, worktree, logs } = await fixture(t);
+async function installFailureReporter(worktree) {
   for (const file of ["tools/notify-operation.mjs", "src/runner-restart.mjs", "src/agent/agent-protocol.mjs"]) {
     const target = path.join(worktree, "private_runner", file);
     await fs.mkdir(path.dirname(target), { recursive: true });
     await fs.copyFile(path.join("private_runner", file), target);
   }
+}
+
+test("missing token before worktree bootstrap does not create a private logs directory", async t => {
+  const { worktree } = await fixture(t);
+  await installFailureReporter(worktree);
+  const logs = path.join(worktree, "private_runner/logs");
+  await fs.unlink(logs);
+  await assert.rejects(execFile("bash", ["private_runner/restart-keep-token.sh"], {
+    cwd: worktree, env: { PATH: process.env.PATH, HOME: worktree },
+  }), { code: 1, stderr: /runner token file is not readable/ });
+  await assert.rejects(fs.lstat(logs), { code: "ENOENT" });
+});
+
+test("offline restart failure survives recovery across worktrees and only the matching ack consumes it", async t => {
+  const { root, worktree, logs } = await fixture(t);
+  await installFailureReporter(worktree);
   const report = stage => execFile(process.execPath,
     [path.join(worktree, "private_runner/tools/notify-operation.mjs"), "runner-failure", stage]);
   const recover = () => createRunnerRestart({ root, busy: () => false });

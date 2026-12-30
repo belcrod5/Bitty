@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
-  accessSync, closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync,
+  accessSync, closeSync, constants, existsSync, openSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import { parseEnv } from "node:util";
@@ -16,7 +16,7 @@ export function recordRestartFailure(root, stage) {
   const failure = { id: randomUUID(), at: new Date().toISOString(), stage };
   const file = failurePath(root);
   try {
-    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    // Bootstrap owns the logs symlink. Creating a local directory here would block it.
     writeFileSync(file + "." + failure.id, JSON.stringify(failure), { mode: 0o600, flag: "wx" });
     renameSync(file + "." + failure.id, file);
   } catch {

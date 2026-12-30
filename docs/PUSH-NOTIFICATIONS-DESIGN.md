@@ -6,7 +6,8 @@
 通常の start、Mac ログイン時の自動起動、起動後の停止は通知対象外。
 
 再起動に失敗した場合は、共有の `private_runner/logs/runner-restart-failure.json` に
-直近 1 件の ID、時刻、失敗した段階を保存する。復旧後、認証済みの WebSocket の
+直近 1 件の ID、時刻、失敗した段階を保存する。共有ログ先がまだない worktree では保存を省く。
+復旧後、認証済みの WebSocket の
 `control/ready` で未確認の失敗を渡し、更新済みのアプリが前面で表示する。
 「確認」を押すと `control/restart_failure_ack` で ID を返し、Runner が同じ ID を
 `.json.ack` に記録する。既読は端末間で共有する。再起動失敗のプッシュは送らない。
