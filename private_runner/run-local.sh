@@ -22,6 +22,8 @@ fi
 
 # Ensure server.mjs path resolution is stable regardless of invocation directory.
 cd "$PROJECT_ROOT"
+# Include dependency setup and Codex startup in the revision check.
+RUNNER_STARTED_REVISION="$(git rev-parse --verify HEAD 2>/dev/null || true)"
 
 if [ -x "$LOCAL_NODE_BIN/node" ]; then
   export PATH="$LOCAL_NODE_BIN:$PATH"
@@ -1037,7 +1039,6 @@ fi
 
 if [ "$RUNNER_ENABLE" = "1" ] && [ "$RUNNER_REUSED" != "1" ]; then
   restart_stage=runner
-  RUNNER_STARTED_REVISION="$(git rev-parse --verify HEAD 2>/dev/null || true)"
   (
     export RUNNER_STARTED_REVISION RUNNER_LOG_REQUESTS
     export PORT="$RUNNER_PORT"

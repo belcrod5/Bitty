@@ -530,6 +530,21 @@ esac`, { mode: 0o755 });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(notifications().length, command === "start" ? 3 : 4);
   }
+  // Main can advance while dependencies are installed, before the new
+  // server process exists. A healthy process may still have old dependencies.
+  mkdirSync(join(root, "scripts/worktree"), { recursive: true });
+  writeFileSync(join(root, "scripts/worktree/bootstrap-local.sh"), `#!/bin/bash
+set -eu
+if [ ! -e private_runner/package-lock.json ]; then
+  echo '{}' >private_runner/package-lock.json
+  git add private_runner/package-lock.json
+  git -c user.name=Fixture -c user.email=fixture@example.com commit --no-gpg-sign -qm updated
+fi`, { mode: 0o755 });
+  assert.equal(spawnSync("git", ["init", "-q"], { cwd: root }).status, 0);
+  assert.equal(spawnSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",
+    "commit", "--no-gpg-sign", "--allow-empty", "-qm", "initial"], { cwd: root }).status, 0);
+  assert.equal(run().status, 0);
+  assert.deepEqual(notifications().slice(4), ["schedule current"]);
   writeFileSync(join(runner, "bin/git"), `#!/bin/bash
 case "$1" in
   rev-parse) echo before ;;
@@ -538,7 +553,7 @@ esac`, { mode: 0o755 });
   assert.equal(run({ GIT_DIFF_STATUS: "1" }).status, 0);
   assert.equal(run({ GIT_DIFF_STATUS: "128" }).status, 0);
   assert.equal(run({ GIT_DIFF_STATUS: "0" }).status, 0);
-  assert.deepEqual(notifications().slice(4), ["schedule current", "runner-failure runner", "runner-restart"]);
+  assert.deepEqual(notifications().slice(5), ["schedule current", "runner-failure runner", "runner-restart"]);
   writeFileSync(token, "");
   assert.equal(run().status, 1);
   assert.equal(notifications().at(-1), "runner-failure prepare");
