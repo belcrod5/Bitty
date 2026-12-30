@@ -6491,6 +6491,13 @@ const handleRunnerRequest = async (req, res) => {
   if (await alarmHttpHandler(req, res, pathname)) return;
   if (await skiaBoardHttpHandler(req, res, pathname)) return;
 
+  if (req.method === "POST" && pathname === "/push/operation-completed" && req[RUNNER_AUTHENTICATION]?.local) {
+    const body = await readJsonBody(req, 256).catch(() => null);
+    const sent = await turnCompletionNotifier.notifyOperationCompleted(body?.operation);
+    if (sent === null) return json(res, 400, { error: "invalid_operation" });
+    return json(res, 200, { sent });
+  }
+
   if (req.method === "POST" && pathname === "/push/devices") {
     if (!PUSH_ENABLED) {
       return json(res, 200, { ok: true, enabled: false });

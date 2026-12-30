@@ -112,3 +112,4 @@ if [[ "${LAUNCH_AFTER_INSTALL}" == "1" ]]; then
 fi
 
 echo "[build-ios] Completed successfully"
+node "${REPO_ROOT}/private_runner/tools/notify-operation.mjs" ios-build || echo "[push] Could not start notifier." >&2

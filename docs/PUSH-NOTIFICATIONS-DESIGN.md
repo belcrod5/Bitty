@@ -1,8 +1,18 @@
 # PUSH通知 設計ドキュメント
 
+## サーバー再起動とアプリビルドの完了
+
+`OPERATION_COMPLETED` は登録端末に標準音で通知する。会話の未読数やバッジは変更しない。
+手動・予約のどちらでも、再起動は新しい Runner のヘルスチェックと PID の一致を確認してから送る。
+通常の start や Mac ログイン時の自動起動では送らない。
+iOS 実機ビルドはインストールと指定時の起動後、macOS ビルドは署名とバンドル ID の確認後に送る。
+
+通知には実行中の対応版 Runner と APNs 設定が必要。各スクリプトは認証済みローカルソケットに
+操作種別だけを送り、Runner が定型文を選ぶ。未接続や配信失敗でも操作結果を変えず、再送しない。
+
 ## 用途別アイコン・通知音（2026-10）
 
-現在のリモート通知は次の5用途。分類は既存の `aps.category` をそのまま用い、
+用途別の画像と音を使うリモート通知は次の5用途。分類は既存の `aps.category` をそのまま用い、
 通知を作る2つのサービスから `push-notification-presentation.mjs` を共有する。
 本文からの推測、送信先やAPNsクライアントでの用途判断は行わない。
 
@@ -17,7 +27,7 @@
 利用上限の重複抑止はアカウントサービスが所有し、スケジュールの利用上限失敗は
 別途 `SCHEDULE_FAILED` を送らない。通常完了の既読判定、通知badge、承認buttons、
 タップ時の遷移、前景での通知抑制は既存どおり。前景でOSの通知と音を出すのは
-`SCHEDULE_FAILED` のみで、`CODEX_USAGE_LIMIT` はWS経由で利用状況表示を更新する。
+`SCHEDULE_FAILED` と `OPERATION_COMPLETED`。`CODEX_USAGE_LIMIT` はWS経由で利用状況表示を更新する。
 
 初期素材は `expo/notifications/assets` のsimple案。用途シンボル単体を中央に描いた
 PNGと、用途別の短いPCM WAVを同梱する。PNG名はcategoryを小文字・ハイフンへ

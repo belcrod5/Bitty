@@ -1,6 +1,12 @@
 import { maskApnsToken } from "./apns-client.mjs";
 import { pushNotificationPresentation } from "./push-notification-presentation.mjs";
 
+const operationAlerts = new Map([
+  ["runner-restart", { title: "サーバー再起動完了", body: "Bitty Runner が起動し、接続できるようになりました。" }],
+  ["ios-build", { title: "iOS アプリのビルド完了", body: "Bitty を実機にインストールしました。" }],
+  ["macos-build", { title: "macOS アプリのビルド完了", body: "Bitty のビルドと署名の確認が完了しました。" }],
+]);
+
 const DEDUP_TTL_MS = 6 * 60 * 60 * 1000;
 const DEDUP_MAX_ENTRIES = 1000;
 
@@ -239,6 +245,15 @@ export function createTurnCompletionNotifier({
     });
   }
 
+  async function notifyOperationCompleted(operation) {
+    const alert = operationAlerts.get(operation);
+    if (!alert) return null;
+    if (!pushEnabled || !apnsClient) return 0;
+    const payload = { aps: { alert, ...pushNotificationPresentation("OPERATION_COMPLETED") } };
+    const devices = await pushDeviceStore.listDevices();
+    return sendNotifications(devices.map(device => ({ device, payload })));
+  }
+
   // Usage episodes are reserved by the account service, never by a turn/session.
   async function notifyUsageLimitReached({ accountId, episode }) {
     if (!pushEnabled || !apnsClient) return;
@@ -352,5 +367,5 @@ export function createTurnCompletionNotifier({
     }
   }
 
-  return { notifyTurnCompleted, notifyVoiceCompleted, notifyScheduleFailed, notifyUsageLimitReached, onAgentRunEvent };
+  return { notifyTurnCompleted, notifyVoiceCompleted, notifyScheduleFailed, notifyUsageLimitReached, notifyOperationCompleted, onAgentRunEvent };
 }

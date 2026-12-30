@@ -865,6 +865,8 @@ if [ "$RUN_LOCAL_COMMAND" = "restart" ]; then
   else
     run_stop 0
   fi
+  # A non-foreground restart can re-exec this script as start.
+  if [ "$automatic_login" != 1 ]; then export RUN_LOCAL_NOTIFY_RESTART=1; fi
   RUN_LOCAL_COMMAND="start"
 fi
 
@@ -880,6 +882,8 @@ unset RUN_LOCAL_INTERNAL_LAUNCH
 unset RUN_LOCAL_DEFERRED_RESTART
 unset RUN_LOCAL_RESTART_DETACHED
 unset RUN_LOCAL_RESTART_DELAY_SEC
+notify_restart="${RUN_LOCAL_NOTIFY_RESTART:-0}"
+unset RUN_LOCAL_NOTIFY_RESTART
 
 CODEX_REUSED=0
 RUNNER_REUSED=0
@@ -1057,7 +1061,7 @@ if [ "$RUNNER_ENABLE" = "1" ]; then
     STARTED_MSG="${STARTED_MSG} runner pid=${RUNNER_PID}"
   fi
 fi
-if [ "$managed_app" = 1 ]; then
+if [ "$managed_app" = 1 ] || { [ "$notify_restart" = 1 ] && [ -n "$RUNNER_PID" ]; }; then
   runner_ready=0
   for _ in {1..50}; do
     kill -0 "$RUNNER_PID" 2>/dev/null || break
@@ -1069,10 +1073,14 @@ if [ "$managed_app" = 1 ]; then
   done
   if [ "$runner_ready" != 1 ]; then
     echo "[run-local] Runner did not become healthy" >&2
-    exit 1
+    if [ "$managed_app" = 1 ]; then exit 1; fi
+  elif [ "$managed_app" = 1 ]; then
+    printf '1' >&3
+    exec 3>&-
   fi
-  printf '1' >&3
-  exec 3>&-
+  if [ "$runner_ready" = 1 ] && [ "$notify_restart" = 1 ]; then
+    node "$SCRIPT_DIR/tools/notify-operation.mjs" runner-restart </dev/null >&2 &
+  fi
 fi
 echo "$STARTED_MSG" >&2
 print_runner_pairing_qr

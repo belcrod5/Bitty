@@ -107,3 +107,4 @@ fi
 touch "${APP_PATH}"
 
 echo "[build-macos] Built ${APP_PATH}"
+node "${REPO_ROOT}/private_runner/tools/notify-operation.mjs" macos-build || echo "[push] Could not start notifier." >&2

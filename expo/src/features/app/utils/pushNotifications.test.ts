@@ -34,8 +34,8 @@ jest.mock("expo-crypto", () => ({
 }));
 
 describe("resolveForegroundNotificationBehavior", () => {
-  it("shows schedule failures while the app is open", () => {
-    expect(resolveForegroundNotificationBehavior("SCHEDULE_FAILED")).toEqual({
+  it.each(["SCHEDULE_FAILED", "OPERATION_COMPLETED"])("shows %s while the app is open", (category) => {
+    expect(resolveForegroundNotificationBehavior(category)).toEqual({
       shouldShowBanner: true, shouldShowList: true, shouldPlaySound: true, shouldSetBadge: true,
     });
   });
