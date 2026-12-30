@@ -2581,6 +2581,33 @@ describe("ChatScreen voice input", () => {
     jest.useRealTimers();
   });
 
+  it("resumes at the bottom for a compact command and its progress in one update, but not completion alone", async () => {
+    jest.useFakeTimers();
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    await fireEvent.press(screen.getByLabelText("前のユーザーメッセージまでスクロール"));
+    mockScrollToEnd.mockClear();
+    mockPanelConversationMessages = [
+      ...mockPanelConversationMessages,
+      { id: "compact", role: "user", content: "/compact" },
+      { id: "progress", role: "assistant", content: "圧縮中", llmStatusDetail: "slash command running: /compact" },
+    ];
+    await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    await act(async () => { jest.advanceTimersByTime(20); });
+    expect(mockScrollToEnd).toHaveBeenCalledWith({ animated: true });
+
+    await fireEvent.press(screen.getByLabelText("前のユーザーメッセージまでスクロール"));
+    mockScrollToEnd.mockClear();
+    mockPanelConversationMessages = [
+      ...mockPanelConversationMessages,
+      { id: "done", role: "assistant", content: "完了", llmStatusDetail: "slash command: /compact" },
+    ];
+    await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    await act(async () => { jest.advanceTimersByTime(20); });
+    expect(mockScrollToEnd).not.toHaveBeenCalled();
+    await screen.unmount();
+    jest.useRealTimers();
+  });
+
   it("resumes auto-scroll when the bottom control is pressed", async () => {
     jest.useFakeTimers();
     mockPanelConversationMessages = [

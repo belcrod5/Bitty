@@ -121,6 +121,34 @@ describe("useSlashCommandResultAppender", () => {
     });
   });
 
+  test("圧縮中に送信した本文と応答の前に完了を挿入し、次の圧縮は別の操作として追加する", async () => {
+    const queued = [
+      message({ id: "queued", role: "user", content: "続けて" }),
+      message({ id: "reply", role: "assistant", content: "続き" }),
+    ];
+    const session = { "session-1": [...runningCompactConversation, ...queued] };
+    const harness = createHarness({ sessionMessagesById: session });
+    const { result } = await renderHook(() => useSlashCommandResultAppender(harness.options));
+    const options = { panelId: "panel_1", sessionSnapshot: { sessionId: "session-1" } };
+
+    result.current.appendSlashCommandResult("/compact", "完了", options);
+    const [, messages, writeOptions] = harness.setConversationMessages.mock.calls[0];
+    expect(messages).toEqual([
+      ...runningCompactConversation,
+      expect.objectContaining({ content: "完了", llmStatusDetail: "slash command: /compact" }),
+      ...queued,
+    ]);
+    expect(writeOptions.isResponding).toBeUndefined();
+
+    session["session-1"] = messages;
+    result.current.appendSlashCommandProgress("/compact", "圧縮中", options);
+    expect(harness.setConversationMessages.mock.calls[1][1]).toEqual([
+      ...messages,
+      expect.objectContaining({ role: "user", content: "/compact" }),
+      expect.objectContaining({ content: "圧縮中", llmStatusDetail: "slash command running: /compact" }),
+    ]);
+  });
+
   test("セッション別メッセージが無い場合はパネルのメッセージへフォールバックする", async () => {
     const harness = createHarness({
       panelMessages: baseConversation,

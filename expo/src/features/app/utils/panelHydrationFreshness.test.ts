@@ -404,6 +404,32 @@ describe("resolvePanelConversationAfterHydration", () => {
     });
   });
 
+  it("restores local compact progress before the queued message on panel reopen", () => {
+    const compact = [
+      message({ id: "compact", role: "user", content: "/compact" }),
+      message({ id: "running", role: "assistant", llmStatusDetail: "slash command running: /compact" }),
+    ];
+    const next = message({ id: "restored", role: "user", content: "continue" });
+    const result = resolvePanelConversationAfterHydration({
+      hasOwnedRequest: false,
+      runtime: {
+        conversationMessages: [...compact, { ...next, id: "queued" }],
+        updatedAtMs: NOW_MS, isResponding: false, requestStartedAtMs: 100,
+        requestCompletedAtMs: NOW_MS, selectedThreadStatusType: "idle",
+      },
+      requestStartedAtMsAtHydrationStart: 100,
+      restoredConversation: [next],
+      restoredHasRunningTurn: false,
+      restoredThreadStatusType: "idle",
+      restoredUpdatedAtMs: NOW_MS,
+      restoredMessageCount: 1,
+      panelConversation: [],
+      ttsPlaybackMessageId: "",
+      nowMs: NOW_MS,
+    });
+    expect(result.conversationMessages).toEqual([...compact, next]);
+  });
+
   it("uses running server history when no live runtime exists", () => {
     const restoredMessage = message({ id: "restored", role: "assistant", content: "working" });
     const result = resolvePanelConversationAfterHydration({

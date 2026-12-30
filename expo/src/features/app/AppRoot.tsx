@@ -2256,7 +2256,8 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         backendId,
         isCurrentHydration: isLatestRestoreRequest,
       });
-      const restored = reconcileRestoredTurn(fetched, getConversationRuntimeSnapshot(nextSessionId)?.request);
+      const runtime = getConversationRuntimeSnapshot(nextSessionId);
+      const restored = reconcileRestoredTurn(fetched, runtime?.request);
       const restoredDirectory = parseLlmDirectory(restored.cwd || directory);
       logSessionRestoreThreadReadDone({
         logSessionDiag,
@@ -2285,23 +2286,22 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         prevEffectiveSessionId,
         nextSessionId,
       });
-      const localConversationBeforeRestore = conversationMessagesRef.current;
-      const shouldPreserveLocalCompactMessages = parseOptionalSessionId(prevEffectiveSessionId) === nextSessionId;
-      const nextConversationForApply = shouldPreserveLocalCompactMessages
-        ? mergeLocalCompactSlashMessages(nextConversation, localConversationBeforeRestore)
-        : nextConversation;
-      const nextConversationForRuntime = projectRestoredRuntimeStatusToConversation({
-        conversation: nextConversationForApply,
+      const projectedConversation = projectRestoredRuntimeStatusToConversation({
+        conversation: nextConversation,
         restored,
         fallbackMessageId: `active-${nextSessionId}-restored-live-assistant`,
         buildConversationMessage,
       });
-      if (nextConversationForApply.length !== nextConversation.length) {
+      const localConversation = parseOptionalSessionId(prevEffectiveSessionId) === nextSessionId
+        ? conversationMessagesRef.current
+        : runtime?.conversationMessages ?? [];
+      const nextConversationForRuntime = mergeLocalCompactSlashMessages(projectedConversation, localConversation);
+      if (nextConversationForRuntime.length !== projectedConversation.length) {
         logSessionDiag("session_restore_preserved_local_compact_messages", {
           source,
           targetSessionId: nextSessionId,
           restoredMessageCount: nextConversation.length,
-          preservedMessageCount: nextConversationForApply.length - nextConversation.length,
+          preservedMessageCount: nextConversationForRuntime.length - projectedConversation.length,
         }, { throttleMs: 0 });
       }
       logSessionRestoreMessagesHydrated({

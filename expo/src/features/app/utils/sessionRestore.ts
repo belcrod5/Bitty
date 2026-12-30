@@ -46,73 +46,58 @@ export type RestoredSessionState = {
   sessionSwitchToastText: string;
 };
 
-function isCompactSlashAssistantMessage(message: ConversationMessage) {
-  if (message.role !== "assistant") return false;
-  const detail = String(message.llmStatusDetail || "").trim();
+function isCompactSlashAssistantMessage(message: ConversationMessage | undefined) {
+  if (message?.role !== "assistant") return false;
+  const detail = message.llmStatusDetail?.trim();
   return detail === "slash command running: /compact" || detail === "slash command: /compact";
-}
-
-function isCompactSlashUserMessage(message: ConversationMessage | undefined) {
-  return message?.role === "user" && String(message.content || "").trim() === "/compact";
-}
-
-function conversationMessageKey(message: ConversationMessage) {
-  return [
-    message.role,
-    String(message.content || "").trim(),
-    String(message.llmStatusDetail || "").trim(),
-  ].join("\u0000");
-}
-
-function conversationMessageTimestampMs(message: ConversationMessage) {
-  const at = String(message.at || "").trim();
-  if (!at) return null;
-  const ms = new Date(at).getTime();
-  return Number.isFinite(ms) ? ms : null;
 }
 
 export function mergeLocalCompactSlashMessages(
   restoredConversation: ConversationMessage[],
   localConversation: ConversationMessage[]
 ) {
-  const localCompactMessages: ConversationMessage[] = [];
-  const localCompactKeys = new Set<string>();
-  const addLocalCompactMessage = (message: ConversationMessage | undefined) => {
-    if (!message) return;
-    const key = conversationMessageKey(message);
-    if (localCompactKeys.has(key)) return;
-    localCompactKeys.add(key);
-    localCompactMessages.push(message);
-  };
-  for (let index = 0; index < localConversation.length; index += 1) {
-    const message = localConversation[index];
-    if (!isCompactSlashAssistantMessage(message)) continue;
-    const previousMessage = localConversation[index - 1];
-    if (isCompactSlashUserMessage(previousMessage)) {
-      addLocalCompactMessage(previousMessage);
-    }
-    addLocalCompactMessage(message);
-  }
-  if (localCompactMessages.length <= 0) return restoredConversation;
+  const firstCompact = localConversation.findIndex(isCompactSlashAssistantMessage);
+  if (firstCompact < 0) return restoredConversation;
 
-  const restoredKeys = new Set(restoredConversation.map(conversationMessageKey));
-  const merged = [
-    ...restoredConversation,
-    ...localCompactMessages.filter((message) => !restoredKeys.has(conversationMessageKey(message))),
-  ];
-  return merged
-    .map((message, index) => ({
-      message,
-      index,
-      atMs: conversationMessageTimestampMs(message),
-    }))
-    .sort((left, right) => {
-      if (left.atMs !== null && right.atMs !== null && left.atMs !== right.atMs) {
-        return left.atMs - right.atMs;
+  // Match subsequent sends from the end so repeated prompts keep their order,
+  // even when the restored rows have new IDs and no timestamps.
+  const merged = [...restoredConversation];
+  let position = merged.length;
+  for (let i = localConversation.length - 1; i >= firstCompact; i -= 1) {
+    const message = localConversation[i];
+    if (message.role === "user") {
+      for (let j = position - 1; j >= 0; j -= 1) {
+        if (merged[j].role === "user" && merged[j].content.trim() === message.content.trim()) {
+          position = j;
+          break;
+        }
       }
-      return left.index - right.index;
-    })
-    .map((item) => item.message);
+      continue;
+    }
+    if (!isCompactSlashAssistantMessage(message)) continue;
+
+    // Completion may be later than the queued turn. Insert the whole command
+    // at its start, without reordering any of the Runner's messages.
+    const end = i + 1;
+    while (isCompactSlashAssistantMessage(localConversation[i - 1])) i -= 1;
+    const command = localConversation[i - 1];
+    if (command?.role !== "user" || command.content.trim() !== "/compact") continue;
+    i -= 1;
+    const existing = merged.findIndex((row, index) => index < position && (
+      row.id === command.id || (row.role === "user" && row.content.trim() === "/compact" && row.at === command.at)
+    ));
+    if (existing >= 0) {
+      position = existing;
+      continue;
+    }
+    if (position === merged.length) {
+      const startedAt = Date.parse(command.at || "");
+      const later = merged.findIndex((row) => Date.parse(row.at || "") > startedAt);
+      if (later >= 0) position = later;
+    }
+    merged.splice(position, 0, ...localConversation.slice(i, end));
+  }
+  return merged;
 }
 
 export function clampContextUsedPct(raw: unknown): number | null {

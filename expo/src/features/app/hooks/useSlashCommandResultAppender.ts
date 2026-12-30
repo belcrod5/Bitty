@@ -66,40 +66,34 @@ export function useSlashCommandResultAppender({
     const currentMessages = sessionMessages.length > 0
       ? sessionMessages
       : getConversationMessages(conversationId);
-    const lastMessage = currentMessages[currentMessages.length - 1];
-    const previousMessage = currentMessages[currentMessages.length - 2];
-    const isRunningMessageForCommand = (
-      lastMessage?.role === "assistant" &&
-      lastMessage.llmStatusDetail === runningSlashCommandDetail(commandText) &&
-      previousMessage?.role === "user" &&
-      previousMessage.content === commandText
-    );
-    if (status === "model_processing" && isRunningMessageForCommand) {
-      setConversationMessages(conversationId, currentMessages, {
-        isResponding: true,
-        sessionId,
-      });
+    // A queued send can already be visible when the command finishes.
+    let runningIndex = -1;
+    for (let i = currentMessages.length - 1; i > 0; i -= 1) {
+      const message = currentMessages[i];
+      if (message.role !== "assistant") continue;
+      if (message.llmStatusDetail === completedSlashCommandDetail(commandText)) break;
+      if (message.llmStatusDetail === runningSlashCommandDetail(commandText)
+        && currentMessages[i - 1].role === "user" && currentMessages[i - 1].content === commandText) {
+        runningIndex = i;
+        break;
+      }
+    }
+    if (status === "model_processing" && runningIndex >= 0) {
+      setConversationMessages(conversationId, currentMessages, { isResponding: true, sessionId });
       return;
     }
-    const userMessage = buildConversationMessage("user", commandText, {
-      sttMeta: options?.sttMeta,
-    });
-    const assistantMessage = buildConversationMessage("assistant", assistantText, slashCommandMessageOptions(
+    const messages = [...currentMessages];
+    if (runningIndex < 0) {
+      messages.push(buildConversationMessage("user", commandText, { sttMeta: options?.sttMeta }));
+    }
+    const insertAt = runningIndex < 0 ? messages.length : runningIndex + 1;
+    messages.splice(insertAt, 0, buildConversationMessage("assistant", assistantText, slashCommandMessageOptions(
       commandText,
       status
-    ));
-    const baseMessages = status === "completed" && isRunningMessageForCommand
-      ? currentMessages
-      : [
-          ...currentMessages,
-          userMessage,
-        ];
-    setConversationMessages(conversationId, [
-      ...baseMessages,
-      assistantMessage,
-    ], {
+    )));
+    setConversationMessages(conversationId, messages, {
       contextUsedPct: options?.contextUsedPct,
-      isResponding: status === "model_processing",
+      isResponding: insertAt < currentMessages.length ? undefined : status === "model_processing",
       sessionId,
     });
   }, [

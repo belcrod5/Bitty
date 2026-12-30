@@ -1576,15 +1576,18 @@ export function ChatScreen({
     if (currentMessageCount <= previousMessageCount) return;
     if (!currentLastMessageId) return;
     if (currentLastMessageId === previousLastMessageId) return;
-    if (currentLastMessage?.role === "user") {
-      isAtBottomRef.current = true;
-      chatAutoScrollPausedRef.current = false;
-      scrollChatListToBottom(true);
+    // A slash command and its progress can arrive in the same render.
+    const userAppended = currentLastMessage?.role === "user" || (
+      timelineItems[previousMessageCount - 1]?.id === previousLastMessageId &&
+      timelineItems.slice(previousMessageCount).some((item) => item.role === "user")
+    );
+    if (userAppended) {
+      resumeChatAtBottom();
       return;
     }
     if (chatAutoScrollPausedRef.current) return;
     scrollChatListToBottom(true);
-  }, [browserControlActive, timelineItems.length, conversationScrollResetKey, scrollChatListToBottom]);
+  }, [browserControlActive, timelineItems.length, conversationScrollResetKey, resumeChatAtBottom, scrollChatListToBottom]);
   useEffect(() => {
     if (browserControlActive) pauseChatAutoScrollForInteraction();
   }, [browserControlActive, conversationScrollResetKey, pauseChatAutoScrollForInteraction]);
