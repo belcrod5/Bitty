@@ -6,6 +6,11 @@ import { codexMediaItemId, codexMediaItems } from "./codex-media.mjs";
 
 export const APP_CONTROL_UNAVAILABLE_INSTRUCTION = "No app control context is available for this turn. Never reuse references from earlier turns.";
 
+const CHAT_QUESTION_INSTRUCTION = `ユーザーの判断が必要な点だけを一度に質問し、本文や後続のターンで同じ確認を繰り返さない。
+選択式の質問は、操作の結果が分かる短い1文にする。日本語なら原則25文字以内、選択肢は違いが分かる2〜3個、各15文字以内を目安にする。
+補足が必要な場合や推奨案がある場合は、判断理由を質問の次の行に1行だけ添える。承認に必要な対象・影響・実行時期は省略しない。
+別々に承認が必要な操作は同じ質問リスト内で1操作1問に分け、各操作を見送れるようにする。未回答や推奨を承認とみなさない。`;
+
 const SESSION_IDLE_MS = 60 * 60_000;
 const MCP_ELICITATION = "mcpServer/elicitation/request";
 export const CODEX_EFFORT_OPTIONS = ["low", "medium", "high", "xhigh", "max", "ultra"];
@@ -186,6 +191,7 @@ export async function startCodexTurn({
   onTurnStarted,
   dynamicTools,
   enableUserInput = false,
+  regularChat = false,
   developerInstructions = "",
   trustedInstructions = "",
 }) {
@@ -234,8 +240,10 @@ export async function startCodexTurn({
     input: normalizedInput,
     cwd: directory || undefined,
     approvalPolicy,
-    additionalContext: { "bitty.appControl": { kind: "application",
-      value: trustedInstructions || APP_CONTROL_UNAVAILABLE_INSTRUCTION } },
+    additionalContext: {
+      "bitty.appControl": { kind: "application", value: trustedInstructions || APP_CONTROL_UNAVAILABLE_INSTRUCTION },
+      ...(regularChat ? { "bitty.questions": { kind: "application", value: CHAT_QUESTION_INSTRUCTION } } : {}),
+    },
   };
   const normalizedModel = String(model || "").trim();
   if (normalizedModel) params.model = normalizedModel;
@@ -840,6 +848,7 @@ export function createCodexBackend({
         approvalPolicy: policyProfileId === "codex-never" ? "never" : "on-request",
         dynamicTools,
         enableUserInput: true,
+        regularChat: regularChat && !state.goalCommand,
         developerInstructions,
         trustedInstructions: state.goalCommand ? goalInstruction : trustedInstructions,
         onBeforeTurnStart: () => { state.turnStartRequested = true; },
