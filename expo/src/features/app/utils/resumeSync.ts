@@ -131,16 +131,8 @@ export type ResumeSyncPlan = {
 };
 
 // 再同期対象の決定。
-// - 選択セッション(メインチャット)は常に対象。ただしライブrelay observerが同一
-//   セッションで生存している場合は対象外(observer自身のseq resumeが第一経路で、
-//   ここで全文再取得するとライブ配信路を壊す)。
-// - パネルは「ポップアップ表示中」「応答中」「バックグラウンド移行時点で応答中だった」
-//   もののみ対象(全パネルfan-outの再発防止)。
-// - このクライアントのreply request(turn.ts)がin-flightなセッションのパネルは対象外
-//   (turnInFlightSessionIds)。選択セッションのreplyLoadingスキップと同じ理屈で、
-//   turn.ts自身のws_reconnect_resume(seq resume)がライブ復旧を担うため、ここで
-//   全文再取得するとストリーミング表示を上書きしてしまう。呼び出し側はこのスキップで
-//   respondingマーカー(G2)を消費しないので、turn完了後の回収経路は保たれる。
+// - 選択セッションと、ポップアップ・応答中・バックグラウンド移行時に応答中だったパネルを対象にする。
+// - ライブrelay observerまたは端末のリクエストがあるセッションは、配信側が差分を復旧するため除外する。
 // - 同一セッションを表示する可視パネルは全て同じターゲットにまとめ、レート制御1回で
 //   全パネルへ反映する(#40 relay-loss回復経路と同じ扱い)。
 export function planResumeSyncTargets(input: {
@@ -180,6 +172,8 @@ export function planResumeSyncTargets(input: {
   if (selectedSessionId) {
     if (selectedBackendId === "codex" && observerThreadId === selectedSessionId) {
       skipped.push({ sessionId: selectedSessionId, reason: "live_observer" });
+    } else if (turnInFlightSessionIds.has(selectedSessionId)) {
+      skipped.push({ sessionId: selectedSessionId, reason: "turn_in_flight" });
     } else {
       ensureTarget(selectedBackendId, selectedSessionId).selected = true;
     }

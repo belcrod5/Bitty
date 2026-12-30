@@ -61,7 +61,7 @@ type UseReadyDrivenResumeSyncControllerArgs = {
   startupSessionRestoreAttemptedRef: MutableRefObject<boolean>;
   normalizedLlmDirectoryForRequest: () => string;
   // このクライアントのreply request(turn.tsのHTTP/relayターン)がin-flight
-  // (lifecycle=active/suspended)なセッションか。ready駆動再同期のパネルスキップ判定に使う。
+  // (lifecycle=active/suspended)なセッションか。
   hasActiveClientTurnForSession: (sessionId: string) => boolean;
   selectSpecificLlmSession: (
     nextSessionIdRaw: unknown,
@@ -97,7 +97,7 @@ type UseReadyDrivenResumeSyncControllerArgs = {
 // - ライブ配信路が生きているセッションは対象外:
 //   - relay observerが生存するセッションはobserver自身がready遷移でlastRelaySeqから
 //     relay/resumeを送り、サーバーが差分再送する(第一経路)。
-//   - 選択セッションのin-flight turn(replyLoading)はturn.ts自身のws_reconnect_resume
+//   - 端末が所有するin-flight turnはturn.ts自身のws_reconnect_resume
 //     (同じくseq resume)が無傷復旧する。ここで全文再取得+quiesceするとTTS切断・
 //     ストリームUIリセットが毎フラップ発生してしまう。
 //   いずれも resume_miss / relay_closed のときだけ従来のJSONL再同期(#40経路)に
@@ -328,14 +328,11 @@ export function useReadyDrivenResumeSyncController({
     const panelEntries = collectPanelEntries().filter((entry) => (
       entry.panelId !== inputs.drawerSessionPopupPanelId || !isPanelHydrationPending(entry.panelId, generation)
     ));
-    // このクライアントのreply request(turn.ts)がin-flightなセッションのパネルは対象から
-    // 外す(選択セッションのreplyLoadingスキップと同じ理屈)。ready遷移ではturn.ts自身の
-    // ws_reconnect_resume(seq resume)がライブ復旧するため、ここでhydrateすると
-    // ストリーミング中の表示を全文再取得で上書きしてしまう。スキップしたセッションの
-    // respondingマーカー(G2)は消費しないので、turn完了後の回収経路は保たれる。
+    // replyLoadingは復元した実行中表示にも立ち、配信終了後も残り得る。
+    // 選択セッションもパネルも、端末が実際に所有するターンだけをturn.tsに任せる。
     const turnInFlightSessionIds = Array.from(new Set(
-      panelEntries.map((entry) => entry.sessionId).filter(Boolean)
-    )).filter((sessionId) => hasActiveClientTurnForSession(sessionId));
+      [selectedSessionId, ...panelEntries.map((entry) => entry.sessionId)].filter(Boolean)
+    )).filter(hasActiveClientTurnForSession);
     const plan = planResumeSyncTargets({
       selectedSessionId,
       selectedBackendId,
@@ -380,17 +377,6 @@ export function useReadyDrivenResumeSyncController({
         ? target.sessionId
         : JSON.stringify([target.backendId, target.sessionId]);
       if (target.selected) {
-        // in-flight turn(replyLoading)が生きている間はturn.ts自身のseq resumeが
-        // ライブ復旧を担う。ここで全文再取得+quiesceするとストリームUI・TTSを壊す(High-2)。
-        // 失敗時は resume_miss → relay-loss回復(#40)が同じlimiter経由で再同期する。
-        if (replyLoadingRef.current) {
-          logSessionDiag("resume_sync_skipped_turn_in_flight", {
-            reason,
-            generation,
-            sessionId: target.sessionId,
-          }, { throttleMs: 0, throttleKey: `resume_sync_skipped_turn_in_flight:${target.sessionId}` });
-          continue;
-        }
         if (!startupSessionRestoreAttemptedRef.current) {
           // 起動時リストアが未完了の間は useSessionStartupRecoveryController が
           // ready遷移ごとの復元を担うため、二重restoreを避ける。
