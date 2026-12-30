@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const skillNames = ['bitty-session-orchestrator', 'bitty-browser-control', 'bitty-alarms', 'playwright-browser'];
+const skillNames = ['bitty-session-orchestrator', 'bitty-browser-control', 'bitty-alarms', 'bitty-restart', 'playwright-browser'];
 const marker = '.bitty-skill-install.json';
 const digest = value => createHash('sha256').update(value).digest('hex');
 const usage = `node scripts/skills/install-bitty-session.mjs --target codex|claude [--skill ${skillNames.join('|')}] [--home <directory>] [--apply] [--adopt-reviewed <digest>]`;
@@ -66,7 +66,7 @@ async function main() {
     const supported = name === 'bitty-session-orchestrator'
       ? ['scripts/bitty-session.mjs', 'scripts/runner-control.mjs'].includes(rel) || /^references\/[a-z-]+\.md$/.test(rel)
       : (name === 'bitty-browser-control' && rel === 'scripts/bitty-browser-control.mjs') ||
-        (name === 'bitty-alarms' && rel === 'scripts/bitty-alarms.mjs') ||
+        (['bitty-alarms', 'bitty-restart'].includes(name) && rel === `scripts/${name}.mjs`) ||
         (name === 'playwright-browser' && ['scripts/start-session.mjs', 'scripts/close-finished-tabs.mjs', 'scripts/screen-lock.swift',
           'extension/manifest.json', 'extension/clean.html', 'extension/clean.mjs', 'extension/tabs.mjs'].includes(rel));
     if (!(rel === 'SKILL.md' || supported)) {

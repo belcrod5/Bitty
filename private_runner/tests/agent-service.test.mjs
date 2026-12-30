@@ -114,10 +114,12 @@ test("active snapshots report only the owner's pending user input and refresh on
   changes = 0;
   emit("action.requested", { requestId: "approve", kind: "approval" });
   assert.deepEqual(await service.countActiveSessions({}, owner), { count: 0 });
+  assert.equal(service.hasActiveSessions(), true, "approval in an unregistered directory blocks restart");
   assert.equal(changes, 0);
   const pending = { count: 0, pendingUserInputSessions: [sessionRef] };
   emit("action.requested", { requestId: "async", kind: "user_input", title: "Private", blocking: false });
   assert.equal(changes, 1);
+  assert.equal(service.hasActiveSessions(), true);
   assert.deepEqual(await service.countActiveSessions({}, owner), pending, "unregistered cards are independent of the registered session count");
   assert.deepEqual(await service.countActiveSessions({}, { subjectId: "other" }), { count: 0 });
   emit("action.requested", { requestId: "sync", kind: "user_input" });
@@ -131,6 +133,7 @@ test("active snapshots report only the owner's pending user input and refresh on
   emit("action.requested", { requestId: "expired", kind: "user_input" });
   finish.resolve();
   await run.completion;
+  assert.equal(service.hasActiveSessions(), false);
   assert.deepEqual(await service.countActiveSessions({}, owner), { count: 0 });
 });
 
