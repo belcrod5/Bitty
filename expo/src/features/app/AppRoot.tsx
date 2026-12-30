@@ -3753,6 +3753,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     beginPanelHydration,
     invalidatePanelHydration,
     isPanelHydrationPending,
+    resumePanelRetry,
   } = usePanelHydrationGuard();
   // バックグラウンド復帰・WS再接続時の一元再同期(ready遷移駆動)。
   // 旧AppState "active"駆動のresumeLatestSessionOnActiveを置き換える。
@@ -3768,6 +3769,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     codexWsUrl,
     drawerSessionPopupPanelId,
     isPanelHydrationPending,
+    resumePanelRetry,
     runnerWebSocketManager,
     resyncRateLimiter: resumeSyncRateLimiter,
     codexRelayObserverRef,
@@ -5501,7 +5503,21 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       requestedModelRefHint: modelRefHint,
       requestedReasoningEffortHint: reasoningEffortHint,
     }, { throttleMs: 0, detailed: true });
-    const { isCurrent: isCurrentHydration, finish } = beginPanelHydration(panelId, params.signal);
+    const { isCurrent: isCurrentHydration, isLatest, finish, waitForRetry } = beginPanelHydration(panelId, params.signal);
+    const recordHistoryFailure = (retrying: boolean) => {
+      setPanelRuntimeEntriesById((prev) => {
+        const current = prev[panelId];
+        if (!current?.snapshot.isHydrating || current.snapshot.selectedSessionId !== sessionId
+          || current.snapshot.backendId !== backendId || (retrying && current.snapshot.historyRetrying)) return prev;
+        return {
+          ...prev,
+          [panelId]: {
+            ...current,
+            snapshot: { ...current.snapshot, isHydrating: retrying, historyRetrying: retrying, historyVerified: false },
+          },
+        };
+      });
+    };
     try {
       const restoreMessages = (rows: RunnerSessionMessagesResult["messages"]) => {
         const messages = buildRestoredPanelConversation({ messages: rows, panelId, sessionId });
@@ -5515,8 +5531,12 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       const fetched = await fetchRunnerSessionMessagesCached(sessionId, directory, {
         backendId,
         isCurrentHydration,
+        waitForRetry: panelId !== DRAWER_SESSION_POPUP_PANEL_ID || params.previewOnly ? undefined : (delay) => {
+          recordHistoryFailure(true);
+          return waitForRetry(delay);
+        },
         onCached: params.previewOnly ? undefined : (messages) => {
-          if (!isCurrentHydration()) return;
+          if (!isCurrentHydration() || cached?.rows === messages) return;
           const preview = restoreMessages(messages);
           cached = preview;
           setPanelRuntimeEntriesById((entries) => {
@@ -5734,20 +5754,11 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         directory,
         message: error instanceof Error ? error.message : String(error),
       }, { throttleMs: 0 });
-      setPanelRuntimeEntriesById((prev) => {
-        const current = prev[panelId];
-        if (!current?.snapshot.isHydrating || current.snapshot.selectedSessionId !== sessionId
-          || current.snapshot.backendId !== backendId) return prev;
-        return {
-          ...prev,
-          [panelId]: {
-            ...current,
-            snapshot: { ...current.snapshot, isHydrating: false, historyVerified: false },
-          },
-        };
-      });
+      recordHistoryFailure(false);
       return "failed" as const;
     } finally {
+      // 音声切替だけが中断されてポップアップが残る場合は、手動で再取得できるようにする。
+      if (params.signal?.aborted && isLatest()) recordHistoryFailure(false);
       finish();
     }
   }, [
@@ -5946,22 +5957,20 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     drawerHighlightedSessionId,
     setDrawerPopupHighlightSessionId,
   } = useDrawerSessionHighlight(selectedLlmSessionId);
-  const clearDrawerPopupHighlightOnCloseRef = useRef(false);
   const presentDrawerSessionPopup = useCallback((panelId: string) => {
     // A chat popup can cover a still-mounted voice conversation. Yield its browser before switching.
     for (const request of browserControlRef.current.requests) {
       if (request.status === "active" || request.status === "starting") void browserControlRef.current.command(request.requestId, "pause");
     }
-    clearDrawerPopupHighlightOnCloseRef.current = false;
     setDrawerSessionPopupVisible(true);
     setDrawerSessionPopupPanelId(panelId);
   }, []);
-  const requestDrawerSessionPopupClose = useCallback((options?: { clearHighlight?: boolean }) => {
-    if (options?.clearHighlight) clearDrawerPopupHighlightOnCloseRef.current = true;
+  const requestDrawerSessionPopupClose = useCallback(() => {
+    invalidatePanelHydration(DRAWER_SESSION_POPUP_PANEL_ID);
     setDrawerSessionPopupVisible(false);
-  }, []);
+  }, [invalidatePanelHydration]);
   const resolvePopupCloseTarget = useCallback(() => {
-    if (activeScreen !== "skia_board" || clearDrawerPopupHighlightOnCloseRef.current) return null;
+    if (activeScreen !== "skia_board") return null;
     const entry = panelRuntimeEntriesByIdRef.current[drawerSessionPopupPanelId];
     const sessionId = parseOptionalSessionId(entry?.snapshot?.selectedSessionId || entry?.sessionId);
     if (!sessionId) return null;
@@ -5978,14 +5987,11 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       );
       // ポップアップ中にセッションIDが変わっていても、閉じた時点の実セッションを
       // ドロワーのハイライトへ反映する。
-      if (clearDrawerPopupHighlightOnCloseRef.current) {
-        setDrawerPopupHighlightSessionId("");
-      } else if (popupSessionId) {
+      if (popupSessionId) {
         setDrawerPopupHighlightSessionId(popupSessionId);
       }
       clearPanelSnapshot(drawerSessionPopupPanelId);
     }
-    clearDrawerPopupHighlightOnCloseRef.current = false;
     setDrawerSessionPopupVisible(false);
     setDrawerSessionPopupPanelId("");
     setDrawerSessionPopupCycleId("");
@@ -6025,7 +6031,6 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     hydrate: hydratePanelFromSessionHistory,
     markRead: markSessionReadFromContext,
     presentPanel: presentDrawerSessionPopup,
-    requestClose: requestDrawerSessionPopupClose,
     setCycleId: setDrawerSessionPopupCycleId,
     setSourceRect: setDrawerSessionPopupSourceRect,
     setOrigin: setDrawerSessionPopupOrigin,

@@ -43,7 +43,8 @@ type UseReadyDrivenResumeSyncControllerArgs = {
   activeScreen: AppScreen;
   codexWsUrl: string;
   drawerSessionPopupPanelId: string;
-  isPanelHydrationPending: (panelId: string) => boolean;
+  isPanelHydrationPending: (panelId: string, generation: number) => boolean;
+  resumePanelRetry: (panelId: string, generation: number) => void;
   runnerWebSocketManager: RunnerWebSocketManager;
   resyncRateLimiter: ResyncRateLimiter;
   codexRelayObserverRef: MutableRefObject<{ threadId: string; panelId?: string; close: () => void } | null>;
@@ -111,6 +112,7 @@ export function useReadyDrivenResumeSyncController({
   codexWsUrl,
   drawerSessionPopupPanelId,
   isPanelHydrationPending,
+  resumePanelRetry,
   runnerWebSocketManager,
   resyncRateLimiter,
   codexRelayObserverRef,
@@ -324,7 +326,7 @@ export function useReadyDrivenResumeSyncController({
     // 表示済みのチャットへの通知はスケルトンを出さずに再取得する。
     // 進行中の取得に ready の再同期が割り込むと、通知の既読処理も失われる。
     const panelEntries = collectPanelEntries().filter((entry) => (
-      entry.panelId !== inputs.drawerSessionPopupPanelId || !isPanelHydrationPending(entry.panelId)
+      entry.panelId !== inputs.drawerSessionPopupPanelId || !isPanelHydrationPending(entry.panelId, generation)
     ));
     // このクライアントのreply request(turn.ts)がin-flightなセッションのパネルは対象から
     // 外す(選択セッションのreplyLoadingスキップと同じ理屈)。ready遷移ではturn.ts自身の
@@ -533,7 +535,7 @@ export function useReadyDrivenResumeSyncController({
   }, []);
   scheduleSyncRef.current = scheduleSync;
 
-  // 購読effectの依存はmanagerのみ。ready遷移直後は必ず再レンダーが起きるため、
+  // 購読effectの依存は安定した値だけにする。ready遷移直後は必ず再レンダーが起きるため、
   // ここに毎レンダー変わる関数を依存で持つとcleanupがdebounce/リトライタイマーを
   // 破棄してしまい、ready駆動再同期が実機でほぼ発火しなくなる(generationは消費済みで
   // 再スケジュールされない)。タイマーの生存はレンダー頻度に依存させない。
@@ -546,6 +548,7 @@ export function useReadyDrivenResumeSyncController({
         lastHandledGeneration: lastHandledGenerationRef.current,
       })) return;
       lastHandledGenerationRef.current = snapshot.generation;
+      resumePanelRetry(inputsRef.current.drawerSessionPopupPanelId, snapshot.generation);
       restoreBusyRetryCountRef.current = 0;
       if (restoreBusyRetryTimerRef.current) {
         clearTimeout(restoreBusyRetryTimerRef.current);
@@ -558,7 +561,7 @@ export function useReadyDrivenResumeSyncController({
     return () => {
       unsubscribe();
     };
-  }, [runnerWebSocketManager]);
+  }, [resumePanelRetry, runnerWebSocketManager]);
 
   // タイマー破棄はunmount時のみ(購読effectの再実行では破棄しない)。
   useEffect(() => () => {

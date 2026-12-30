@@ -17,7 +17,7 @@ export type OpenSessionHistoryPopupParams = {
 
 export function useOpenSessionHistoryPopup(options: {
   panelId: string;
-  visibleSnapshot?: Pick<PanelRuntimeSnapshot, "backendId" | "selectedSessionId" | "isHydrating" | "historyVerified"> | null;
+  visibleSnapshot?: Pick<PanelRuntimeSnapshot, "backendId" | "selectedSessionId"> | null;
   resolveContext: (sessionId: string, backendId?: string) => SessionHistoryContext | null;
   hydrate: (params: {
     panelId: string;
@@ -36,7 +36,6 @@ export function useOpenSessionHistoryPopup(options: {
   }) => Promise<"applied" | "failed" | "superseded">;
   markRead: (sessionId: string, source: LlmSessionSource, directory: string, backendId: string) => void;
   presentPanel: (panelId: string) => void;
-  requestClose: (options?: { clearHighlight?: boolean }) => void;
   setCycleId: Dispatch<SetStateAction<string>>;
   setSourceRect: Dispatch<SetStateAction<PopupChatSourceRect | null>>;
   setOrigin: Dispatch<SetStateAction<SessionPopupOrigin>>;
@@ -50,7 +49,6 @@ export function useOpenSessionHistoryPopup(options: {
     hydrate,
     markRead,
     presentPanel,
-    requestClose,
     setCycleId,
     setSourceRect,
     setOrigin,
@@ -82,13 +80,11 @@ export function useOpenSessionHistoryPopup(options: {
     const cycleId = `drawer-session-popup-${Date.now().toString(36)}`;
     const current = visible.current;
     const alreadyVisible = current?.backendId === backendId && current.selectedSessionId === sessionId;
-    const refreshing = alreadyVisible && !current.isHydrating && current.historyVerified !== false;
-    const closeOnFailure = !refreshing && params.source !== "notification";
     // 先に届いたタップで表示中なら、ボードからキュー済みの後続タップは無視する。
     // 同じチャットへの新しい通知やリンクは表示を保ったまま内容を更新する。
     if (alreadyVisible && params.origin === "skia_board") return false;
     if (!alreadyVisible) {
-      visible.current = { backendId, selectedSessionId: sessionId, isHydrating: true };
+      visible.current = { backendId, selectedSessionId: sessionId };
       setSourceRect(params.sourceRect || null);
       setCycleId(cycleId);
       setOrigin(params.origin || "drawer");
@@ -114,14 +110,12 @@ export function useOpenSessionHistoryPopup(options: {
       if (params.signal?.aborted || result === "superseded") return false;
       if (result === "failed") {
         showToast("assistant", "セッションをポップアップに読み込めませんでした。");
-        if (closeOnFailure) requestClose({ clearHighlight: true });
         return false;
       }
       markRead(sessionId, params.source, directory, backendId);
       return true;
     } catch (error) {
       showToast("assistant", `セッション読込に失敗しました: ${error instanceof Error ? error.message : String(error)}`);
-      if (closeOnFailure) requestClose({ clearHighlight: true });
       return false;
     }
   }, [
@@ -130,7 +124,6 @@ export function useOpenSessionHistoryPopup(options: {
     markRead,
     panelId,
     presentPanel,
-    requestClose,
     resolveContext,
     setCycleId,
     setHighlight,

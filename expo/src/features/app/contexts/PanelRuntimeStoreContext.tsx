@@ -6,6 +6,7 @@ export type PanelRuntimeMarkerColor = "none" | "gray" | "red" | "yellow" | "gree
 
 export type PanelRuntimeSnapshot = {
   historyVerified?: boolean;
+  historyRetrying?: boolean;
   panelId: string;
   backendId?: string;
   selectedSessionId: string;
