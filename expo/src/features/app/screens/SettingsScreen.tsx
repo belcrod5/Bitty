@@ -11,7 +11,6 @@ import { BUILD_STAMP } from "../buildStamp";
 import { useAppStyles } from "../styles";
 import { KeyboardAvoidingView } from "../keyboardController";
 import { SettingsSelect } from "../components/SettingsSelect";
-import { AlarmScreen } from "../../alarms/AlarmScreen";
 import { CallerIdSettingsScreen } from "../../callerId/CallerIdSettingsScreen";
 import { ICloudCalendarSettingsScreen } from "./ICloudCalendarSettingsScreen";
 import { RunnerLoginSettings } from "../components/RunnerLoginSettings";
@@ -21,8 +20,8 @@ import { VISUAL_THEME_OPTIONS } from "../theme/visualThemes";
 export function SettingsScreen() {
   const styles = useAppStyles();
   const { themeId, selectTheme } = useVisualTheme();
-  const { openSkiaBoardScreen, openDrawer, openCloudflareTunnelMonitorScreen } = useAppShell();
-  const [page, setPage] = useState<"alarms" | "iCloud" | "callerId" | null>(null);
+  const { setActiveScreen, openSkiaBoardScreen, openDrawer, openCloudflareTunnelMonitorScreen } = useAppShell();
+  const [page, setPage] = useState<"iCloud" | "callerId" | null>(null);
   const [buildStampCopied, setBuildStampCopied] = useState(false);
   const buildStampCopiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -38,7 +37,6 @@ export function SettingsScreen() {
   };
 
   const onBack = () => setPage(null);
-  if (page === "alarms") return <AlarmScreen onBack={onBack} />;
   if (page === "iCloud") return <ICloudCalendarSettingsScreen onBack={onBack} />;
   if (page === "callerId") return <CallerIdSettingsScreen onBack={onBack} />;
 
@@ -67,7 +65,7 @@ export function SettingsScreen() {
         <Text style={styles.settingsTitle}>設定</Text>
       </View>
       {Platform.OS === "ios" && <View style={styles.settingsGroup}>
-        <TouchableOpacity style={[styles.settingsRow, styles.settingsRowDivider]} onPress={() => setPage("alarms")} accessibilityRole="button" accessibilityLabel="アラーム">
+        <TouchableOpacity style={[styles.settingsRow, styles.settingsRowDivider]} onPress={() => setActiveScreen("alarms")} accessibilityRole="button" accessibilityLabel="アラーム">
           <View style={styles.settingsRowLabelWrap}>
             <Text style={styles.settingsRowLabel}>アラーム</Text>
             <Text style={styles.settingsRowDescription}>曜日・スヌーズ・グループを設定</Text>

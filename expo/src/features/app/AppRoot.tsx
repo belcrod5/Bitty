@@ -20,7 +20,6 @@ import {
   DeviceEventEmitter,
   NativeEventEmitter,
   NativeModules,
-  Linking,
   type ImageSourcePropType,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
@@ -152,7 +151,8 @@ import {
 } from "./hooks/usePanelConversationWriteController";
 import { usePanelHydrationGuard } from "./hooks/usePanelHydrationGuard";
 import { deriveSessionExecutionStatusType } from "./utils/sessionExecutionStatus";
-import { parseVoiceDeepLink, type SessionDeepLinkJumpTarget } from "./utils/sessionDeepLink";
+import { useWidgetDeepLinks } from "./hooks/useWidgetDeepLinks";
+import type { SessionDeepLinkJumpTarget } from "./utils/sessionDeepLink";
 import { createResyncRateLimiter } from "./utils/resumeSync";
 import {
   buildPanelRuntimeSnapshot,
@@ -6105,18 +6105,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     closeDrawer,
     setActiveScreen,
   });
-  useEffect(() => {
-    const openVoiceLink = (url: string | null) => {
-      const id = parseVoiceDeepLink(url);
-      if (id) {
-        endNetworkUsageIdleObservation("external_action");
-        setPendingVoiceOrchestratorId(id);
-      }
-    };
-    void Linking.getInitialURL().then(openVoiceLink);
-    const voiceLink = Linking.addEventListener("url", ({ url }) => openVoiceLink(url));
-    return () => voiceLink.remove();
-  }, []);
+  useWidgetDeepLinks({ closeDrawer, requestPopupClose: requestDrawerSessionPopupClose, setActiveScreen });
   const getDeepLinkSessionMessages = useCallback((sessionId: string) => (
     getConversationRuntimeSnapshot(sessionId)?.conversationMessages || []
   ), [getConversationRuntimeSnapshot]);

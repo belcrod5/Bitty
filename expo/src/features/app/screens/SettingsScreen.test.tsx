@@ -56,6 +56,7 @@ jest.mock("../clipboard", () => ({
 
 const mockOpenSkiaBoardScreen = jest.fn();
 const mockOpenDrawer = jest.fn();
+const mockSetActiveScreen = jest.fn();
 const mockOpenCloudflareTunnelMonitorScreen = jest.fn();
 const mockChangeCloudflareRunnerUrl = jest.fn();
 const mockChangeLocalRunnerUrl = jest.fn();
@@ -143,6 +144,7 @@ jest.mock("../contexts/AppShellContext", () => ({
   useAppShell: () => ({
     openSkiaBoardScreen: mockOpenSkiaBoardScreen,
     openDrawer: mockOpenDrawer,
+    setActiveScreen: mockSetActiveScreen,
     openCloudflareTunnelMonitorScreen: mockOpenCloudflareTunnelMonitorScreen,
   }),
 }));
@@ -309,6 +311,12 @@ test("opens a separate iCloud authentication screen and returns to settings", as
   expect(screen.queryByText("アプリ情報")).toBeNull();
   await fireEvent.press(screen.getByLabelText("設定に戻る"));
   expect(screen.getByText("アプリ情報")).toBeTruthy();
+});
+
+test("opens the same alarms screen as the lock screen widget", async () => {
+  const screen = await render(<SettingsScreen />);
+  await fireEvent.press(screen.getByLabelText("アラーム"));
+  expect(mockSetActiveScreen).toHaveBeenCalledWith("alarms");
 });
 
 test("caller lookup settings persist independently and require the phone placeholder", async () => {
