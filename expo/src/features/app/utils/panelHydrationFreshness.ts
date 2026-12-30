@@ -1,5 +1,6 @@
 import type { PanelRuntimeSnapshot } from "../contexts/PanelRuntimeStoreContext";
 import type { ConversationMessage } from "../types/appTypes";
+import { mergeLocalCompactSlashMessages } from "./sessionRestore";
 import { stripYouTubeTags } from "./youtube";
 
 export const RUNTIME_CONVERSATION_FRESHNESS_GRACE_MS = 30_000;
@@ -224,7 +225,10 @@ export function resolvePanelConversationAfterHydration(params: {
     };
   }
   const reconciled = reconcileRestoredPanelConversation({
-    restoredConversation: params.restoredConversation,
+    restoredConversation: mergeLocalCompactSlashMessages(
+      params.restoredConversation,
+      params.runtime?.conversationMessages ?? params.panelConversation
+    ),
     panelConversation: params.panelConversation,
     ttsPlaybackMessageId: params.ttsPlaybackMessageId,
   });
