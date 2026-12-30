@@ -631,19 +631,23 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
         current.event("frame", ["frameId": current.frameID, "data": encoded.jpeg.base64EncodedString(), "width": encoded.width, "height": encoded.height])
     }
 
-    private func secureLoginFocus(_ element: AXUIElement) -> Bool {
+    private var isLoginWindow: (AXUIElement) -> Bool = { element in
         var pid: pid_t = 0
         return AXUIElementGetPid(element, &pid) == .success &&
-            NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.loginwindow" &&
-            focusReader?.kind(of: element) == "password"
+            NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.loginwindow"
+    }
+
+    private func secureLoginFocus(_ element: AXUIElement) -> Bool {
+        isLoginWindow(element) && focusReader?.kind(of: element) == "password"
     }
 
     private func updateFocus(_ current: ControlSession) -> AXUIElement? {
         let observed = focusReader?.element()
-        let observedKind = observed.flatMap { focusReader?.kind(of: $0) }
-        let focus = observed.flatMap { element in
-            observedKind != nil && (current.connection.development == nil || secureLoginFocus(element)) ? element : nil
+        let observedKind = observed.flatMap { element -> String? in
+            if current.connection.development != nil { return secureLoginFocus(element) ? "password" : nil }
+            return focusReader?.kind(of: element)
         }
+        let focus = observedKind == nil ? nil : observed
         let kind = observedKind ?? "text"
         let sameFocus = current.focus != nil && focus != nil && CFEqual(current.focus, focus)
         if !current.sentFocus || current.focusKind != kind || (!sameFocus && (current.focus != nil || focus != nil)) {
@@ -849,6 +853,26 @@ extension DesktopApp {
             await command("startDevelopmentViewer", viewer, session: session)
             let duplicate = try reply()
             precondition(duplicate["error"] != nil && lockedMac.wakes == 1)
+            // A field can change subrole between AX calls. Derive editability and kind from one read.
+            let element = AXUIElementCreateApplication(getpid())
+            var reads = 0
+            app.isLoginWindow = { _ in true }
+            app.focusReader = try DesktopFocus(read: { _, attribute, output in
+                if attribute as String == kAXSubroleAttribute {
+                    reads += 1
+                    output.pointee = (reads == 1 ? "AXStandardWindow" : kAXSecureTextFieldSubrole) as CFString
+                } else {
+                    output.pointee = element
+                }
+                return .success
+            }, write: { _, _, _ in .attributeUnsupported }, setTimeout: { _, _ in .success })
+            for editable in [false, true] {
+                _ = app.updateFocus(app.session!)
+                viewer.writes.sync {}
+                let focus = try reply()["focus"] as! [String: Any]
+                precondition(reads == (editable ? 2 : 1) && focus["editable"] as? Bool == editable)
+                precondition(!editable || focus["kind"] as? String == "password")
+            }
             app.session?.receivedSecureInput = ownerInput
             lockedMac.locked = false
             for _ in 0..<1000 where app.session != nil { await Task.yield() }
