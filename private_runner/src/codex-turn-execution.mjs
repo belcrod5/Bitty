@@ -6,9 +6,9 @@ import { codexMediaItemId, codexMediaItems } from "./codex-media.mjs";
 
 export const APP_CONTROL_UNAVAILABLE_INSTRUCTION = "No app control context is available for this turn. Never reuse references from earlier turns.";
 
-const CHAT_QUESTION_INSTRUCTION = `まず調査し、軽微でやり直せることは慣例に沿って自分で進める。ユーザーにしか決められない重要事項と必須の承認だけをまとめて一度聞く。回答待ちでも影響のない作業は続ける。
-日本語の選択式は質問25文字以内、選択肢2〜3個・各15文字以内が目安。推奨案があれば先頭に置き「（推奨）」と明記し、理由を質問の次に1行添える。
-承認は対象・影響・実行時期を示し、1操作1問で個別に見送れるようにする。未回答や推奨は承認とみなさない。`;
+const CHAT_QUESTION_INSTRUCTION = `依頼の範囲で進め、軽微で戻せる作業は慣例に従う。調べても不明な必須情報、本人しか決められない重要事項、必須の承認だけをまとめて聞く。同じ確認は繰り返さず、回答に依存しない作業は続ける。
+日本語の目安は質問25字以内、選択肢2〜3個・各15字以内。推奨案は（推奨）付きで先頭に。理由は質問の次に1行。
+承認は対象・影響・時期を示し、1操作1問で見送れるようにする。未回答や推奨は承認とみなさない。`;
 
 const SESSION_IDLE_MS = 60 * 60_000;
 const MCP_ELICITATION = "mcpServer/elicitation/request";

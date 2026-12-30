@@ -302,9 +302,11 @@ test("regular chat accepts repeated text and only the latest question, preservin
   const params = client.calls.find(({ method }) => method === "turn/start").params;
   const guidance = params.additionalContext["bitty.questions"];
   assert.equal(guidance.kind, "application");
-  assert.match(guidance.value, /調査.*重要事項と必須の承認だけ.*回答待ち.*続ける/);
-  assert.match(guidance.value, /25文字以内.*2〜3個.*15文字以内/);
-  assert.match(guidance.value, /先頭.*（推奨）.*理由.*1行/);
+  assert.match(guidance.value, /依頼の範囲で進め.*軽微.*慣例/);
+  assert.match(guidance.value, /調べても不明な必須情報.*重要事項.*必須の承認だけ.*まとめて聞く/);
+  assert.match(guidance.value, /同じ確認は繰り返さず.*回答に依存しない作業は続ける/);
+  assert.match(guidance.value, /25字以内.*2〜3個.*15字以内/);
+  assert.match(guidance.value, /（推奨）.*先頭.*理由.*1行/);
   assert.match(guidance.value, /1操作1問.*見送れる.*未回答.*承認とみなさない/);
   assert.equal(params.input[0].text, "ask");
   const notify = (item) => {
