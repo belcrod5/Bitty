@@ -14,6 +14,7 @@ final class LocalConnection: @unchecked Sendable {
     private var closed = false
     var authenticated = false
     var sessionID: String?
+    var development: DesktopDevelopment?
 
     init(_ descriptor: Int32) {
         self.descriptor = descriptor
@@ -161,6 +162,7 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
     private var connections: [Int32: LocalConnection] = [:]
     private var owner: LocalConnection?
     private var session: ControlSession?
+    private var makeDevelopment = DesktopDevelopment.live
     private var watchdog: Timer?
     private var token = ""
     private var statusItem: NSStatusItem?
@@ -199,6 +201,16 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
     }
 
     @objc private func quitApp() { NSApp.terminate(nil) }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let current = owner?.development else { return .terminateNow }
+        let stopping = current.stop()
+        Task {
+            if await !stopping.value { DesktopDiagnostic.record(.stop, error: ControlFailure.unavailable) }
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         session?.stop()
@@ -327,13 +339,16 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
         connections[descriptor] = connection
         connection.readMessages { [weak self, weak connection] message in
             Task { @MainActor in
-                guard let self, let connection, self.connections[descriptor] === connection else { return }
+                guard let self, let connection else { return }
+                // The reader closes its descriptor before scheduling EOF. A new
+                // socket can already have the same number; always stop its old owner.
                 guard let message else { self.disconnect(connection); return }
+                guard self.connections[descriptor] === connection else { return }
                 await self.command(message, connection)
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self, weak connection] in
-            guard let self, let connection, !connection.authenticated else { return }
+            guard let self, let connection, !connection.authenticated, connection.development == nil else { return }
             self.disconnect(connection)
         }
     }
@@ -342,10 +357,29 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
         if owner === connection {
             session?.stop()
             session = nil
-            owner = nil
+            if let current = connection.development {
+                let stopping = current.stop()
+                Task {
+                    if await !stopping.value { DesktopDiagnostic.record(.stop, error: ControlFailure.unavailable) }
+                    if owner === connection { owner = nil }
+                }
+            } else {
+                owner = nil
+            }
         }
-        connections.removeValue(forKey: connection.descriptor)
+        if connections[connection.descriptor] === connection { connections.removeValue(forKey: connection.descriptor) }
         connection.close()
+    }
+
+    private func cancelDevelopment(_ connection: LocalConnection) {
+        let stopping = connection.development?.stop()
+        Task {
+            _ = await stopping?.value
+            // Give Runner a chance to request the final lock result, but
+            // never keep the manual panel reserved for a stalled client.
+            try? await Task.sleep(for: .seconds(2))
+            if owner === connection { disconnect(connection) }
+        }
     }
 
     private func command(_ message: [String: Any], _ connection: LocalConnection) async {
@@ -353,6 +387,8 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
               CFGetTypeID(message["id"] as CFTypeRef) != CFBooleanGetTypeID(),
               let method = message["method"] as? String else { disconnect(connection); return }
         var response: [String: Any] = ["id": id]
+        var result: [String: Any] = [:]
+        var startingDevelopment = false
         if let sessionID = message["sessionId"] as? String { response["sessionId"] = sessionID }
         do {
             if method == "authenticate" {
@@ -363,22 +399,38 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
                 guard owner == nil else { throw ControlFailure.busy }
                 owner = connection
                 connection.authenticated = true
+                result = ["protocolVersion": 3, "development": true]
             } else if method == "stop" {
                 guard Set(message.keys) == ["id", "method", "sessionId"],
                       let sessionID = message["sessionId"] as? String, UUID(uuidString: sessionID) != nil,
                       connection.sessionID == nil || connection.sessionID == sessionID else { throw ControlFailure.invalidCommand }
+                // A stopped connection cannot authenticate or start later, including an aborted prepare.
+                connection.sessionID = sessionID
+                connection.authenticated = false
+                result["stopped"] = true
+                if let current = connection.development {
+                    result["relocked"] = await current.stop().value
+                }
                 if owner === connection {
                     session?.stop()
                     session = nil
                     owner = nil
                 }
-                // A stopped connection cannot authenticate or start later, including an aborted prepare.
-                connection.sessionID = sessionID
-                connection.authenticated = false
             } else {
                 guard connection.authenticated, owner === connection,
                       let sessionID = message["sessionId"] as? String, UUID(uuidString: sessionID) != nil else { throw ControlFailure.invalidCommand }
                 switch method {
+                case "beginDevelopment":
+                    guard Set(message.keys) == ["id", "method", "sessionId"], connection.sessionID == nil else { throw ControlFailure.invalidCommand }
+                    startingDevelopment = true
+                    connection.sessionID = sessionID
+                    let current = try makeDevelopment()
+                    connection.development = current
+                    try await current.begin {
+                        connection.send(["type": "error", "sessionId": sessionID, "code": "development_interrupted"])
+                        self.cancelDevelopment(connection)
+                    }
+                    result["unlocked"] = true
                 case "start":
                     guard Set(message.keys) == ["id", "method", "sessionId"], connection.sessionID == nil else { throw ControlFailure.invalidCommand }
                     connection.sessionID = sessionID
@@ -404,7 +456,7 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
                 default: throw ControlFailure.invalidCommand
                 }
             }
-            response["result"] = method == "authenticate" ? ["protocolVersion": 3] : method == "stop" ? ["stopped": true] : [:]
+            response["result"] = result
         } catch {
             let stage: DesktopDiagnostic.Stage
             switch method {
@@ -416,7 +468,12 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
             default: stage = .command
             }
             DesktopDiagnostic.record(stage, error: error)
-            response["error"] = ["code": (error as? ControlFailure)?.rawValue ?? ControlFailure.unavailable.rawValue]
+            var detail: [String: Any] = ["code": (error as? ControlFailure)?.rawValue ?? ControlFailure.unavailable.rawValue]
+            if startingDevelopment {
+                if connection.development?.attempted != true { detail["attempted"] = false }
+                cancelDevelopment(connection)
+            }
+            response["error"] = detail
             if method == "start", session?.connection === connection, session?.id == message["sessionId"] as? String {
                 session?.stop()
                 session = nil
@@ -651,6 +708,8 @@ extension DesktopApp {
     @MainActor static func checkProtocol() async throws {
         let directory = "/private/tmp/bitty-test-\(UUID().uuidString)"
         let app = DesktopApp(directory: directory)
+        let mac = SimulatedDesktop()
+        app.makeDevelopment = mac.make
         try app.listen()
         defer {
             app.listenerSource?.cancel()
@@ -714,6 +773,69 @@ extension DesktopApp {
         await command("stop", cancelled, session: session)
         await command("authenticate", cancelled)
         precondition(app.owner == nil && !cancelled.authenticated)
+        let developer = connection()
+        var client = peers.last!
+        func reply() throws -> [String: Any] {
+            var data = [UInt8](repeating: 0, count: 1024)
+            let count = recv(client, &data, data.count, MSG_DONTWAIT)
+            precondition(count > 0)
+            return try JSONSerialization.jsonObject(with: Data(data.prefix(count))) as! [String: Any]
+        }
+        await command("authenticate", developer)
+        let auth = try reply()["result"] as! [String: Any]
+        precondition(auth["protocolVersion"] as? Int == 3 && auth["development"] as? Bool == true)
+        await command("beginDevelopment", developer, session: session)
+        let began = try reply()["result"] as! [String: Bool]
+        precondition(began["unlocked"] == true && app.session == nil && app.owner === developer)
+        await command("authenticate", connection())
+        precondition(app.owner === developer)
+        for method in ["beginDevelopment", "start", "input"] {
+            await command(method, developer, session: session)
+            let refusal = try reply()
+            precondition(refusal["error"] != nil && mac.wakes == 1 && app.session == nil)
+        }
+        await command("stop", developer, session: session)
+        let ended = try reply()["result"] as! [String: Bool]
+        precondition(ended["stopped"] == true && ended["relocked"] == true && app.owner == nil && mac.locks == 1)
+        for mode in ["noPermission", "unlocked", "timeout"] {
+            let unavailable = connection()
+            let blocked = SimulatedDesktop()
+            blocked.locked = mode != "unlocked"
+            blocked.autoUnlock = false
+            app.makeDevelopment = {
+                if mode == "noPermission" { throw ControlFailure.permissionRequired }
+                return blocked.make()
+            }
+            client = peers.last!
+            await command("authenticate", unavailable)
+            _ = try reply()
+            await command("beginDevelopment", unavailable, session: session)
+            let error = try reply()["error"] as! [String: Any]
+            if mode == "timeout" {
+                precondition(error["attempted"] == nil && blocked.wakes == 1)
+            } else {
+                precondition(error["attempted"] as? Bool == false && blocked.wakes == 0)
+            }
+            await command("stop", unavailable, session: session)
+            precondition(app.owner == nil && blocked.locks == 0)
+        }
+        app.makeDevelopment = mac.make
+        let dropped = connection()
+        await command("authenticate", dropped)
+        await command("beginDevelopment", dropped, session: UUID().uuidString)
+        app.disconnect(dropped)
+        for _ in 0..<1000 where app.owner != nil { await Task.yield() }
+        precondition(mac.locks == 2 && app.owner == nil)
+        let stalled = connection()
+        await command("authenticate", stalled)
+        await command("beginDevelopment", stalled, session: UUID().uuidString)
+        mac.inputs += 1
+        for _ in 0..<40 where app.owner != nil { try await Task.sleep(for: .milliseconds(100)) }
+        precondition(mac.locks == 3 && app.owner == nil)
+        let manual = connection()
+        await command("authenticate", manual)
+        precondition(app.owner === manual)
+        await command("stop", manual, session: session)
         let disconnected = connection()
         Darwin.shutdown(peers.last!, SHUT_RDWR)
         disconnected.send(["type": "test"])
@@ -741,7 +863,10 @@ extension DesktopApp {
 }
 @main
 struct DesktopProtocolTests {
-    @MainActor static func main() async throws { try await DesktopApp.checkProtocol() }
+    @MainActor static func main() async throws {
+        await SimulatedDesktop.check()
+        try await DesktopApp.checkProtocol()
+    }
 }
 #else
 @main
