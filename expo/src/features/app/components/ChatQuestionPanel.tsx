@@ -66,6 +66,7 @@ export function ChatQuestionPanel(props: Props) {
           const [heading, ...detail] = title.split("\n");
           const secret = "isSecret" in question && question.isSecret;
           const answer = answers[index];
+          const clearChoice = answer?.option === undefined || sending ? undefined : () => update(index, "");
           const pair = count > 1 && question.options?.length === 2;
           return <View key={index} style={[styles.question, index > 0 && styles.divider, { borderColor: colors.borderSubtle }]}>
             <Text accessibilityLiveRegion="polite" style={[count > 1 ? typography.control : typography.title, styles.bold,
@@ -95,13 +96,16 @@ export function ChatQuestionPanel(props: Props) {
               <TextInput accessibilityLabel={title} editable={!sending} secureTextEntry={secret} autoCorrect={!secret} autoCapitalize="none"
                 style={[styles.box, typography.control, { color: colors.textPrimary, borderColor: colors.border }]}
                 placeholder="回答を入力" placeholderTextColor={colors.textMuted}
+                onFocus={clearChoice} onPress={clearChoice}
                 value={answer?.option === undefined ? answer?.value ?? "" : ""} onChangeText={(value) => update(index, value)} />
             )}
           </View>;
         })}
         {!showFreeInput && props.questions.some((question) => question.options?.length) && (
-          <Pressable accessibilityRole="button" disabled={sending}
-            onPress={() => setShowFreeInput(true)} style={[styles.row, styles.center]}>
+          <Pressable accessibilityRole="button" disabled={sending} style={[styles.row, styles.center]} onPress={() => {
+            if (count === 1) setAnswers([]);
+            setShowFreeInput(true);
+          }}>
             <Ionicons name="pencil-outline" size={16} color={muted.color} />
             <Text style={[typography.body, { color: muted.color }]}>自由に入力</Text>
           </Pressable>

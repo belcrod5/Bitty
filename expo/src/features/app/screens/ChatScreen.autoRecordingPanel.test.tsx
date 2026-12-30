@@ -1592,9 +1592,11 @@ describe("ChatScreen voice input", () => {
     await fireEvent.press(screen.getByText("A"));
     expect(respond).not.toHaveBeenCalled();
     expect(screen.queryByLabelText("Which?")).toBeNull();
-    await fireEvent.press(screen.getByText("自由に入力"));
     expect(screen.getByRole("radio", { checked: true })).toHaveTextContent(/First/);
     expect(screen.getByText("回答を送信")).toBeEnabled();
+    await fireEvent.press(screen.getByText("自由に入力"));
+    expect(screen.queryByRole("radio", { checked: true })).toBeNull();
+    expect(screen.getByText("回答を送信")).toBeDisabled();
     await fireEvent.changeText(screen.getByLabelText("Which?"), "free-form answer");
     await fireEvent.press(screen.getByText("回答を送信"));
     expect(respond).toHaveBeenCalledWith(mockChatInput.requests[0], { answers: { q1: { answers: ["free-form answer"] } } });
@@ -1699,6 +1701,10 @@ describe("ChatScreen voice input", () => {
     await fireEvent.press(screen.getByText("回答待ち・作業停止中"));
     expect(screen.getByRole("radio", { checked: true })).toHaveTextContent(/Alpha/);
     await fireEvent.press(screen.getByText("自由に入力"));
+    expect(screen.getByText("2/3 回答済み")).toBeTruthy();
+    await fireEvent(screen.getByLabelText("First?"), "focus");
+    expect(screen.queryByRole("radio", { checked: true })).toBeNull();
+    expect(screen.getByText("1/3 回答済み")).toBeTruthy();
     await fireEvent.changeText(screen.getByLabelText("First?"), "A");
     expect(screen.getByLabelText("First?").props.value).toBe("A");
     await fireEvent.changeText(screen.getByLabelText("First?"), "Apple");
@@ -1752,6 +1758,14 @@ describe("ChatScreen voice input", () => {
     await fireEvent.changeText(composer.getByTestId("chat-composer-input"), "other draft");
     await fireEvent.press(composer.getByText("B"));
     await fireEvent.changeText(composer.getByLabelText("Anything else?"), "No");
+    await fireEvent.press(composer.getByText("自由に入力"));
+    await fireEvent(composer.getByLabelText("Which?"), "focus");
+    await fireEvent.changeText(composer.getByLabelText("Which?"), "Other");
+    await fireEvent.press(composer.getByText("B"));
+    expect(composer.getByLabelText("Which?").props.value).toBe("");
+    await fireEvent.press(composer.getByLabelText("Which?"));
+    expect(composer.getByText("回答を送信")).toBeDisabled();
+    await fireEvent.press(composer.getByText("B"));
     expect(respond).not.toHaveBeenCalled();
     await fireEvent.press(composer.getByText("回答を送信"));
     expect(respond).toHaveBeenCalledWith(replyRequest, { text: "Which?: B\nAnything else?: No" });
