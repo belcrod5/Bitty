@@ -27,9 +27,10 @@ enum Checks {
         precondition(key.publicKey.isValidSignature(second, for: sha512))
         precondition((try? CardDigest<SHA512.Digest>(Data(sha256))) == nil)
 
-        let pin = String(UInt64.random(in: 100_000_000_000...999_999_999_999))
-        precondition(!Card.valid(String(pin.dropLast())) && !Card.valid(pin + "a"))
-        precondition(Card.valid(pin + "1234") && !Card.valid(pin + "12345"))
+        let pin = "0" + String(Int.random(in: 10_000...99_999))
+        precondition(!Card.valid(String(pin.dropLast())) && Card.valid(pin))
+        precondition(!Card.valid(pin + "a") && !Card.valid("１２３４５６"))
+        precondition(Card.valid(pin + pin) && Card.valid(pin + pin + "1234") && !Card.valid(pin + pin + "12345"))
         let secret = try Card.wrappingKey(pin: pin, certificate: der)
         let sealed = try AES.GCM.seal(input, using: secret, authenticating: der)
         let result = try AES.GCM.open(sealed, using: Card.wrappingKey(pin: pin, certificate: der),

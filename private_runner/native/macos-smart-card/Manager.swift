@@ -76,7 +76,7 @@ private func manage() throws -> String? {
     guard SecureEnclave.isAvailable, absent() else { return "Secure Enclaveまたはカードの状態を確認できません。" }
     let entry = NSSecureTextField(frame: NSRect(x: 0, y: 34, width: 310, height: 26))
     let repeatEntry = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 310, height: 26))
-    entry.placeholderString = "このカード専用のPIN（数字12〜16桁）"
+    entry.placeholderString = "専用PIN（半角数字\(Card.digits.lowerBound)〜\(Card.digits.upperBound)桁）"
     repeatEntry.placeholderString = "確認のため再入力"
     let fields = NSView(frame: NSRect(x: 0, y: 0, width: 310, height: 60))
     fields.addSubview(entry)

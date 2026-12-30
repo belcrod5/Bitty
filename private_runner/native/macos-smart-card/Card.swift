@@ -13,7 +13,7 @@ enum Card {
     static let keyID = "signing"
     static let certID = "certificate"
     static let sign = NSNumber(value: TKTokenOperation.signData.rawValue)
-    static let digits = 12...16
+    static let digits = 6...16
 
     static func unpaired(_ hash: String, in output: String) -> Bool {
         guard hash.utf8.count == 40, hash.allSatisfy(\.isHexDigit) else { return false }
