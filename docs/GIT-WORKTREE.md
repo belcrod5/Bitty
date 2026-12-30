@@ -922,17 +922,15 @@ git fetch origin --prune
 worktree外に保存したものやチャットで共有済みのものも対象とし、空になった作業専用の一時ディレクトリも削除する。
 ユーザーの添付原本、他の作業のファイル、保存を依頼されたもの、納品物は削除しない。
 
-worktreeを削除する前に、必ずメインリポジトリ側のサーバーへ切り替える。
-次のコマンドとメインリポジトリ側スクリプトへのMarkdownリンクを表示し、「全セッションの終了後にmain側で再起動しますか？」と確認する。
-承認されたら第3.2節と同様に [bitty-restart](../skills/bitty-restart/SKILL.md) の `schedule main` を実行し、予約を伝えてターンを終了する。アプリの再ビルドが必要なら別途確認する。
-ユーザーから再起動成功の確認を得た後にworktreeの削除へ進む。この手順は省略しない。
+マージ後、メインリポジトリで [bitty-restart](../skills/bitty-restart/SKILL.md) の状態を取得し、対象worktreeの実パスと照合する。
 
 ```sh
-cd /absolute/path/to/main
-./private_runner/restart-keep-token.sh --mode full
+node skills/bitty-restart/scripts/bitty-restart.mjs status
 ```
 
-チャット表示例：
+* 稼働先や予約状況が不明な場合と、`state` が `waiting` または `starting` で `target` が対象worktreeの場合は、削除を保留する。既存の予約は取り消さない。
+* 稼働先 `current` も予約・引き継ぎ先も対象外なら、再起動の提案やユーザーへの再確認をせず、削除手順に進む。
+* `current` が対象worktreeなら、mainへの切り替えが必要。予約・引き継ぎがなければ下記のコマンドとリンクを提示する。承認後は第3.2節に従い `schedule main` で予約し、予約を伝えてターンを終了する。アプリの再ビルドが必要なら別途確認する。ユーザーから再起動成功の確認を得た後、状態を再確認する。
 
 ````md
 全セッションの終了後にmain側で再起動しますか？ 手動で切り替える場合は次を実行してください。
@@ -945,40 +943,23 @@ cd /absolute/path/to/main
 メイン側サーバーへ切替（Runner token維持）: [private_runner/restart-keep-token.sh](/absolute/path/to/main/private_runner/restart-keep-token.sh)
 ````
 
-最初に未保存変更がないことを確認する。
+削除手順
 
-git -C "$WORKTREE_PATH" status --short
+```sh
+gh pr view "$PR_NUMBER" --json state,baseRefName,headRefName,headRefOid
+git -C "$WORKTREE_PATH" status --short --branch --untracked-files=all
+git -C "$WORKTREE_PATH" rev-parse HEAD
+```
 
-何も表示されないことを確認する。
+mainにマージ済みのPRと作業ブランチ名・先頭コミットが一致し、未コミット変更や未追跡ファイルがないことを確認する。相違があれば削除を止めて報告する。`git worktree remove --force` は使わない。
 
-worktreeを削除する。
+```sh
+git worktree remove "$WORKTREE_PATH" && git branch -d "$BRANCH"
+```
 
-git worktree remove "$WORKTREE_PATH"
+SquashやRebaseで `-d` が未マージと判定した場合に限り、ローカルブランチの先頭がマージ済みPRの `headRefOid` と引き続き一致することを再確認し、`git branch -D "$BRANCH"` で削除する。
 
-ローカルブランチを削除する。
-
-git branch -d "$BRANCH"
-
-空になった親ディレクトリを削除する。
-
-rmdir -p "$(dirname "$WORKTREE_PATH")" 2>/dev/null || true
-
-最後に確認する。
-
-git worktree list
-git branch --list "$BRANCH"
-
-削除できない場合
-
-未コミット変更がある場合は、強制削除しない。
-
-git -C "$WORKTREE_PATH" status
-
-変更内容を親エージェントへ報告し、保存、コミット、破棄の判断をユーザーへ求める。
-
-原則として次は使用しない。
-
-git worktree remove --force
+空になった作業専用の親ディレクトリだけを片付け、`git worktree list` と `git branch --list "$BRANCH"` で削除結果を確認する。
 
 30. 中断と再開
 
@@ -1078,7 +1059,7 @@ PR作成に失敗した場合
 
 * mainへのマージ
 * 強制push
-* データ削除
+* データ削除（第29節のマージ済みworktreeとローカル作業ブランチの片付けを除く）
 * DBの破壊的変更
 * 本番環境への変更
 * 課金が発生する操作
