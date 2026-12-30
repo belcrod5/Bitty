@@ -22,6 +22,8 @@ fi
 
 # Ensure server.mjs path resolution is stable regardless of invocation directory.
 cd "$PROJECT_ROOT"
+# Include dependency setup and Codex startup in the revision check.
+RUNNER_STARTED_REVISION="$(git rev-parse --verify HEAD 2>/dev/null || true)"
 
 if [ -x "$LOCAL_NODE_BIN/node" ]; then
   export PATH="$LOCAL_NODE_BIN:$PATH"
@@ -1038,7 +1040,7 @@ fi
 if [ "$RUNNER_ENABLE" = "1" ] && [ "$RUNNER_REUSED" != "1" ]; then
   restart_stage=runner
   (
-    export RUNNER_LOG_REQUESTS
+    export RUNNER_STARTED_REVISION RUNNER_LOG_REQUESTS
     export PORT="$RUNNER_PORT"
     exec node "$SCRIPT_DIR/server.mjs" 3>&-
   ) &
@@ -1094,7 +1096,19 @@ if [ "$managed_app" = 1 ] || { [ "$notify_restart" = 1 ] && [ -n "$RUNNER_PID" ]
     exec 3>&-
   fi
   if [ "$runner_ready" = 1 ] && [ "$notify_restart" = 1 ]; then
-    node "$SCRIPT_DIR/tools/notify-operation.mjs" runner-restart </dev/null >&2 &
+    # Launch Services starts a fresh process. Compare here, in the successor's checkout.
+    revision_status=0
+    if [[ -n "${RUNNER_STARTED_REVISION:-}" ]]; then
+      git diff --quiet --no-ext-diff "$RUNNER_STARTED_REVISION" HEAD -- \
+        private_runner scripts/worktree/bootstrap-local.sh expo/src/features/alarms/alarmDefaults.json ':!*.md' ':!private_runner/tests' || revision_status=$?
+    elif [[ -e "$PROJECT_ROOT/.git" ]]; then
+      revision_status=2
+    fi
+    case "$revision_status" in
+      0) node "$SCRIPT_DIR/tools/notify-operation.mjs" runner-restart </dev/null >&2 & ;;
+      1) node "$PROJECT_ROOT/skills/bitty-restart/scripts/bitty-restart.mjs" schedule current >&2 || report_restart_failure ;;
+      *) report_restart_failure ;;
+    esac
   fi
 fi
 notify_restart=0

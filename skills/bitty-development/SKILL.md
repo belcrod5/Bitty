@@ -5,6 +5,7 @@ description: Bitty リポジトリでの開発時に、作業手順、修正方�
 
 作業開始前に [Git Worktree 開発手順書](../../docs/GIT-WORKTREE.md) を読み、手順に従う。
 検証時は対象 worktree への再起動と、必要なアプリのビルドを個別にユーザーへ提案する。第3.2節と第29節に従い、承認された再起動は [bitty-restart](../bitty-restart/SKILL.md) で予約する。
+マージのたびに第28節に従ってローカル main を同期する。並行作業の反映は [bitty-restart](../bitty-restart/SKILL.md) で承認済みのビルドと再起動を main にまとめて予約する。マージの許可だけでどちらも実行しない。
 作業完了時は第29節に従って確認用の一時ファイルを片付ける。
 マージ後、対象 worktree が Runner の稼働先でも切り替え先でもなければ、第29節の安全確認後に再起動の提案や追加の確認をせず、worktree とローカル作業ブランチを削除する。
 

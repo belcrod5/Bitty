@@ -4,7 +4,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 build_stage=prepare
-trap 'if [[ $? != 0 ]]; then node "${REPO_ROOT}/private_runner/tools/notify-operation.mjs" ios-build-failed "$build_stage" || :; fi' EXIT
+if [[ -n "${BITTY_BUILD_REVISION:-}" ]]; then
+  # The scheduler owns notifications and checks for newer inputs at exit.
+  trap 'if [[ $? != 0 ]]; then printf "%s" "$build_stage" >&3 || :; fi' EXIT
+else
+  trap 'if [[ $? != 0 ]]; then node "${REPO_ROOT}/private_runner/tools/notify-operation.mjs" ios-build-failed "$build_stage" || :; fi' EXIT
+fi
 
 IOS_DIR="${REPO_ROOT}/expo/ios"
 ENV_FILE="${IOS_ENV_FILE:-${REPO_ROOT}/.env.ios.local}"
@@ -104,6 +109,12 @@ if [[ "${APP_ENTITLEMENTS}" != *"aps-environment"* ]]; then
   exit 1
 fi
 
+# Scheduled builds receive the same fixed Git pathspecs the Runner uses.
+if [[ -n "${BITTY_BUILD_REVISION:-}" ]]; then
+  [[ "$(git -C "$REPO_ROOT" branch --show-current)" == main ]]
+  git -C "$REPO_ROOT" diff --quiet --no-ext-diff "$BITTY_BUILD_REVISION" -- "$@"
+fi
+
 build_stage=install
 echo "[build-ios] Installing ${APP_PATH} to device ${DEVICE_ID}"
 xcrun devicectl device install app --device "${DEVICE_ID}" "${APP_PATH}"
@@ -119,4 +130,6 @@ if [[ "${LAUNCH_AFTER_INSTALL}" == "1" ]]; then
 fi
 
 echo "[build-ios] Completed successfully"
-node "${REPO_ROOT}/private_runner/tools/notify-operation.mjs" ios-build || echo "[push] Could not start notifier." >&2
+if [[ -z "${BITTY_BUILD_REVISION:-}" ]]; then
+  node "${REPO_ROOT}/private_runner/tools/notify-operation.mjs" ios-build || echo "[push] Could not start notifier." >&2
+fi
