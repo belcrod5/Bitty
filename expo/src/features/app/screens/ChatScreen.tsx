@@ -13,8 +13,9 @@ import { ComposerImageAttachment } from "../components/ComposerImageAttachment";
 import type { MediaSend } from "../../agent/media";
 import { getCloudflareAccessHeadersForUrl } from "../utils/cloudflareAccessFetch";
 import { resolveRunnerMarkdownImage } from "../utils/runnerFileResources";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import {
+  ActionSheetIOS,
   ActivityIndicator,
   Alert,
   Animated,
@@ -653,7 +654,7 @@ export function ChatScreen({
   const questionMessage = selectableQuestionMessage(allConversationMessagesForView, replyRequest);
   const canShowQuestion = !blockingRequest && !historyPending && (!replyLoadingForView || !!replyRequest?.itemId);
   const selectableQuestion = canShowQuestion && !submittingReply ? questionMessage?.id : undefined;
-  const replyDisabled = !canReply || !hasComposerTextForView;
+  const canSendTurnInput = !!replyRequest && canReply && hasComposerTextForView;
   const selectedSessionExecutionFactForView = useMemo(() => {
     if (!isMiniBoardPopupMode) return selectedSessionExecutionFact;
     const panelSessionId = String(panelSnapshot.selectedSessionId || "").trim();
@@ -1393,20 +1394,35 @@ export function ChatScreen({
     if (isPanelRuntimeView) cancelReplyRequestForPanel(panelId, selectedSessionIdForView);
     else void stopLlmTurn();
   };
-  const composerAction = canStopLlmTurnForView
-    ? {
-        icon: "stop" as const, label: "応答を停止",
-        disabled: false, onPress: stopComposerTurn,
-      }
-    : hasComposerTextForView
-      ? {
-          icon: "caret-forward" as const, label: "送信",
-          disabled: !canSendForView, onPress: () => void sendComposerText(),
-        }
-      : {
-          icon: "mic-outline" as const, label: "音声入力を開始",
-          disabled: replyLoadingForView, onPress: streamingStt.start,
-        };
+  const stopMenuRunId = canStopLlmTurnForView && visible ? replyRequest?.runId : undefined;
+  const activeRunId = useRef(stopMenuRunId);
+  useLayoutEffect(() => {
+    activeRunId.current = stopMenuRunId;
+    return () => { activeRunId.current = undefined; };
+  }, [stopMenuRunId]);
+  const showStopMenu = canSendTurnInput && stopMenuRunId ? () => {
+    // The native menu may outlive the turn that opened it.
+    const stop = () => {
+      if (activeRunId.current === stopMenuRunId) stopComposerTurn();
+    };
+    if (Platform.OS === "ios") {
+      ActionSheetIOS.showActionSheetWithOptions({
+        options: ["応答を停止", "キャンセル"], destructiveButtonIndex: 0, cancelButtonIndex: 1,
+      }, (index) => { if (index === 0) stop(); });
+    } else {
+      Alert.alert("応答を停止しますか？", undefined, [
+        { text: "キャンセル", style: "cancel" },
+        { text: "応答を停止", style: "destructive", onPress: stop },
+      ]);
+    }
+  } : undefined;
+  const composerAction = canSendTurnInput
+    ? { icon: "arrow-up", label: replyRequest.itemId ? "回答を送信" : "追加の指示を送信", disabled: false, onPress: sendComposerText } as const
+    : canStopLlmTurnForView
+      ? { icon: "stop", label: "応答を停止", disabled: false, onPress: stopComposerTurn } as const
+      : hasComposerTextForView
+        ? { icon: "caret-forward", label: "送信", disabled: !canSendForView, onPress: sendComposerText } as const
+        : { icon: "mic-outline", label: "音声入力を開始", disabled: replyLoadingForView, onPress: streamingStt.start } as const;
   const showComposerMic = composerAction.icon === "mic-outline";
   const [editingSttTranscript, setEditingSttTranscript] = useState(false);
   const [voiceGlowVisible, setVoiceGlowVisible] = useState(streamingStt.active);
@@ -2764,40 +2780,40 @@ export function ChatScreen({
                 submitTarget={submitTarget}
                 onOpenFullscreen={openComposerFullscreenForView}
               />
-              {replyRequest ? (
-                <TouchableOpacity
-                  testID="chat-composer-steer"
-                  accessibilityRole="button"
-                  accessibilityLabel={replyRequest.itemId ? "回答を送信" : "追加の指示を送信"}
-                  style={[styles.chatComposerActionButton, { marginLeft: 4 }, replyDisabled && styles.buttonDisabled]}
-                  disabled={replyDisabled}
-                  onPress={() => void sendComposerText()}
-                >
-                  <View pointerEvents="none" style={[styles.chatComposerActionBackground, { backgroundColor: theme.colors.primaryAction }]} />
-                  <Ionicons name="arrow-up" size={22} color={theme.colors.textOnAccent} />
-                </TouchableOpacity>
-              ) : null}
-              {canStopLlmTurnForView || !replyRequest ? <TouchableOpacity
+              <TouchableOpacity
+                key={canSendTurnInput ? replyRequest.requestId : canStopLlmTurnForView ? "stop" : "compose"}
                 testID="chat-composer-action"
                 accessibilityRole="button"
                 accessibilityLabel={composerAction.label}
+                accessibilityHint={showStopMenu && "長押しで停止メニューを開きます"}
+                accessibilityActions={showStopMenu && [{ name: "stop", label: "応答を停止" }]}
+                onAccessibilityAction={showStopMenu && ((event) => {
+                  if (event.nativeEvent.actionName === "stop") showStopMenu();
+                })}
+                onLongPress={showStopMenu}
                 style={[
                   styles.chatComposerActionButton,
                   !showComposerMic && { marginHorizontal: 4 },
                   composerAction.disabled && styles.buttonDisabled,
                 ]}
                 disabled={composerAction.disabled}
-                onPress={composerAction.onPress}
+                onPress={() => void composerAction.onPress()}
               >
                 {!showComposerMic && (
-                  <View testID="chat-composer-action-background" pointerEvents="none" style={styles.chatComposerActionBackground} />
+                  <View testID="chat-composer-action-background" pointerEvents="none" style={[
+                    styles.chatComposerActionBackground, canSendTurnInput && { backgroundColor: theme.colors.primaryAction },
+                  ]} />
                 )}
                 <Ionicons
                   name={composerAction.icon}
-                  size={showComposerMic ? 24 : 18}
+                  size={showComposerMic ? 24 : canSendTurnInput ? 22 : 18}
+                  style={showStopMenu && { marginBottom: 6 }}
                   color={showComposerMic ? theme.colors.textSecondary : theme.colors.textOnAccent}
                 />
-              </TouchableOpacity> : null}
+                {showStopMenu && (
+                  <Ionicons name="ellipsis-horizontal" size={14} style={{ position: "absolute", bottom: 3 }} color={theme.colors.textOnAccent} />
+                )}
+              </TouchableOpacity>
             </View>
           </>
           )}
