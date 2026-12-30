@@ -72,12 +72,12 @@ async function connectDesktopControl(signal) {
 }
 
 // Only the authenticated private viewer sees these frames. No capture or input endpoint is exposed to agents.
-export async function prepareDesktopControl(target, { signal, onFrame, onViewInvalidated, onFocus, onInvalidated, connect = connectDesktopControl, development = false, timeoutMs = development ? 12000 : 5000 } = {}) {
+export async function prepareDesktopControl(target, { signal, onFrame, onViewInvalidated, onFocus, onInvalidated, onDevelopmentReady, connect = connectDesktopControl, development = false, timeoutMs = development || onDevelopmentReady ? 12000 : 5000 } = {}) {
   validateDesktopControlTarget(target);
   const { socket, token } = await connect(signal);
   let stopped = false, active = false, developmentStarted = false, sequence = 0, buffer = "", lastFrame = 0;
   const sessionId = randomUUID(), pending = new Map(), displayed = new Set();
-  let closing, stopId, stopTimer, finishClose;
+  let closing, stopId, stopTimer, finishClose, handedOff = false;
   function close(unexpected = false) {
     if (closing) return closing;
     stopped = true; active = false; displayed.clear();
@@ -128,15 +128,22 @@ export async function prepareDesktopControl(target, { signal, onFrame, onViewInv
       }
       if (Number.isSafeInteger(message?.id) && pending.has(message.id)) {
         const request = pending.get(message.id); pending.delete(message.id); clearTimeout(request.timer);
-        if ((message.sessionId !== undefined || development && active) && message.sessionId !== sessionId) { request.reject(failure()); close(true); return; }
+        if ((message.sessionId !== undefined || developmentStarted) && message.sessionId !== sessionId) { request.reject(failure()); close(true); return; }
         if (message.error) {
-          if (request.method === "beginDevelopment" && message.error.attempted === false && !message.result) developmentStarted = false;
+          if (["beginDevelopment", "startDevelopmentViewer"].includes(request.method) && message.error.attempted === false && !message.result) developmentStarted = false;
           request.reject(failure(nativeErrors.has(message.error.code) ? message.error.code : undefined));
         } else request.resolve(message.result || {});
         continue;
       }
       if (!active || message.sessionId !== sessionId) continue;
-      if (development) { close(true); return; }
+      if (development || handedOff) { close(true); return; }
+      if (message.type === "developmentReady" && onDevelopmentReady) {
+        if (!developmentStarted || message.error || Object.keys(message).length !== 2) { close(true); return; }
+        handedOff = true;
+        displayed.clear();
+        onDevelopmentReady();
+        continue;
+      }
       if (message.type === "invalidated") { displayed.clear(); onViewInvalidated?.(); continue; }
       if (message.type === "focus") {
         const f = message.focus;
@@ -156,6 +163,7 @@ export async function prepareDesktopControl(target, { signal, onFrame, onViewInv
     if (signal?.aborted) { close(); throw failure(); }
     const authenticated = await call("authenticate", { token });
     if (authenticated.protocolVersion !== 3) throw failure("desktop_app_update_required");
+    if (onDevelopmentReady && authenticated.developmentViewer !== true) throw failure("desktop_app_update_required");
     if (development) {
       if (authenticated.development !== true) throw failure("desktop_app_update_required");
       active = true;
@@ -166,14 +174,23 @@ export async function prepareDesktopControl(target, { signal, onFrame, onViewInv
     }
     return {
       close,
-      async start() { active = true; try { await call("start"); } catch (error) { try { await close(); } catch { error.stopUnconfirmed = true; } throw error; } },
+      async start() {
+        if (active || stopped) throw failure();
+        active = true;
+        developmentStarted = Boolean(onDevelopmentReady);
+        try { await call(developmentStarted ? "startDevelopmentViewer" : "start"); }
+        catch (error) {
+          try { await close(); } catch { error.stopUnconfirmed = true; }
+          throw error;
+        }
+      },
       async ack(frameId) {
-        if (!active || !Number.isSafeInteger(frameId) || frameId < 1 || frameId > lastFrame) return;
+        if (!active || handedOff || !Number.isSafeInteger(frameId) || frameId < 1 || frameId > lastFrame) return;
         await call("ack", { frameId });
         displayed.add(frameId); if (displayed.size > 16) displayed.delete(displayed.values().next().value);
       },
       async input(input, frameId) {
-        if (!active || !validBrowserControlInput(input)) throw failure();
+        if (!active || handedOff || !validBrowserControlInput(input)) throw failure();
         if (!displayed.has(frameId)) throw failure("stale_frame");
         await call("input", { frameId, input });
       },

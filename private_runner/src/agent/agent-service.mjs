@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { prepareDesktopControl } from "../desktop-control.mjs";
 import { createDesktopDevelopment } from "./desktop-development.mjs";
 import { resolveSessionActivity } from "../llm-session-metadata.mjs";
 
@@ -130,7 +129,7 @@ export function createAgentService({
   now = () => new Date().toISOString(),
   generateRunId = () => `agent_run_${randomUUID()}`,
   onRunEvent,
-  prepareDevelopment = prepareDesktopControl,
+  prepareDevelopment,
   onNewRegularSession,
   onActiveSessionsChanged,
   beginSessionOperation,
@@ -1297,7 +1296,7 @@ export function createAgentService({
       const run = activeRunForContext(context, subjectId);
       if (!run?.regularChat || !run.nativeStarted || run.backendId !== "codex") return { status: "context_expired" };
       if (operation === "end") return run.development?.end() ?? { status: "unavailable" };
-      if (operation !== "begin" || run.development) return { status: "request_unavailable" };
+      if (operation !== "begin" || run.development || !prepareDevelopment) return { status: "request_unavailable" };
       const origin = run.appControl.developmentOrigin?.();
       if (!origin || origin.signal.aborted || caller.aborted) return { status: "context_expired" };
       run.development = createDesktopDevelopment({

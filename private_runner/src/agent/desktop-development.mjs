@@ -11,8 +11,8 @@ export function createDesktopDevelopment({ origin, threadId, reason, caller, emi
     startedAtMs: Date.now(),
     input: { method: "item/tool/requestUserInput", params: { threadId, questions: [{
       id: "desktop", header: "Macの一時解除", isOther: false, isSecret: false,
-      question: `Macの一時解除を許可しますか？\nMacの自動解除が使える場合のみ、通常のセッション全体が最大60秒開き、現地で画面が見えます。終了・中断時に再ロックします。\n作業　${reason}`,
-      options: [{ label: "見送る", description: "ロックを維持します" }, { label: allow, description: "Macの標準認証で解除を試します" }],
+      question: `Macの一時解除を許可しますか？\n許可後90秒以内に「Macを開く」からご本人が解除してください。解除後は最大60秒、現地で画面全体が見えます。終了・中断時に再ロックします。\n作業　${reason}`,
+      options: [{ label: "見送る", description: "ロックを維持します" }, { label: allow, description: "本人用のリモート操作パネルを表示します" }],
     }] } },
   };
   const decision = Promise.withResolvers();
@@ -76,16 +76,18 @@ export function createDesktopDevelopment({ origin, threadId, reason, caller, emi
         ping = randomUUID();
         try { ws.ping(ping); } catch { interrupted(); }
       }, 2000);
-      deadline = setTimeout(interrupted, 60_000);
+      const unlockBy = Date.now() + 90_000;
+      deadline = setTimeout(end, 90_000);
       opening = Promise.resolve().then(() => {
         controller.signal.throwIfAborted();
-        return prepare({ kind: "desktop", label: "開発作業" }, {
-          development: true, signal: controller.signal, onInvalidated: interrupted,
-        });
+        return prepare({ origin, signal: controller.signal, onInvalidated: interrupted });
       });
       try { await opening; } catch { return end(); }
       if (!origin.valid() || caller.aborted) interrupted();
-      return stopping || { status: "active" };
+      if (stopping || Date.now() >= unlockBy) return end();
+      clearTimeout(deadline);
+      deadline = setTimeout(interrupted, 60_000);
+      return { status: "active" };
     },
     end,
   };

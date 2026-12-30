@@ -434,7 +434,7 @@ async function main() {
     result = await http(token, "/app-control/desktop", null, {
       method: "POST", body: JSON.stringify({ operation: subcommand, context: required(opts, "--context"),
         ...(begin ? { reason: required(opts, "--reason") } : {}) }),
-    }, begin ? 155_000 : 45_000);
+    }, begin ? 210_000 : 45_000);
     if (result.status !== (begin ? "active" : "relocked")) process.exitCode = 1;
   } else if (command === "orchestrators") {
     assertOptions(opts, []);
