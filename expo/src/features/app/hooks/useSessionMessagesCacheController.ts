@@ -70,6 +70,7 @@ type HistoryReadOptions = {
   cursor?: string;
   onCached?: (rows: RunnerSessionMessage[]) => void;
   isCurrentHydration?: () => boolean;
+  waitForRetry?: (delayMs: number) => Promise<void>;
 };
 
 type PreviewMetadata = Omit<CachedSessionPreview, "lastMessageContent">;
@@ -109,6 +110,18 @@ function errorCode(error: unknown): string {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+const HISTORY_RETRY_DELAYS_MS = [1000, 2000, 4000];
+
+function isTransientHistoryError(error: unknown) {
+  if (error instanceof Error && "status" in error) {
+    return [408, 429, 500, 502, 503, 504].includes(Number(error.status));
+  }
+  const message = errorMessage(error);
+  if (/runner_ws_auth_failed|runner_ws_url_required|runner_token_required|cloudflare_access_credentials_required/.test(message)) return false;
+  return /^(Network request failed|Failed to fetch|request timeout|Agent connection changed)\b/i.test(message)
+    || /^runner_ws_(disconnected|not_ready|request_timeout|connect_failed|closed_before_ready|send_failed)\b/.test(message);
 }
 
 function makeCodedError(code: string, message: string): Error & { code: string } {
@@ -691,7 +704,9 @@ export function useSessionMessagesCacheController(options: {
       let ownerScope = initial.cacheScope;
       // 復帰時はWS再接続と所有者の確認で順にキャッシュが切り替わる。
       // 古い結果は破棄し、まだ開こうとしているパネルだけ現行の接続で読み直す。
-      for (let attempt = 0; ; attempt++) {
+      let scopeChanges = 0;
+      let retries = 0;
+      for (;;) {
         if (current.cacheScope === null && verification.current && readOptions?.isCurrentHydration) {
           await verification.current;
           if (!readOptions.isCurrentHydration()) throw makeCodedError("stale_cache_scope", "Panel dismissed");
@@ -705,9 +720,19 @@ export function useSessionMessagesCacheController(options: {
         try {
           return await current.controller.fetchRunnerSessionMessagesCached(sessionId, directory, readOptions);
         } catch (error) {
+          if (!readOptions?.isCurrentHydration?.()) throw error;
+          if (errorCode(error) === "stale_cache_scope") {
+            if (scopeChanges >= 2 || active.current === current) throw error;
+            scopeChanges++;
+          } else {
+            const delay = HISTORY_RETRY_DELAYS_MS[retries];
+            if (!delay || !readOptions.waitForRetry || !isTransientHistoryError(error)) throw error;
+            await readOptions.waitForRetry(delay);
+            if (!readOptions.isCurrentHydration()) throw error;
+            retries++;
+          }
           const next = active.current;
-          if (errorCode(error) !== "stale_cache_scope" || attempt >= 2 || !readOptions?.isCurrentHydration?.()
-            || !next || next === current || next.runner !== initial.runner) throw error;
+          if (!next || next.runner !== initial.runner) throw error;
           current = next;
         }
       }

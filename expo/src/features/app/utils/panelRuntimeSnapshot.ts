@@ -66,6 +66,7 @@ export function buildPanelRuntimeSnapshot(params: {
     contextUsedPct,
     isResponding,
     historyVerified: patch.historyVerified ?? base.historyVerified,
+    historyRetrying: patch.historyRetrying ?? base.historyRetrying,
     isHydrating: typeof patch.isHydrating === "boolean" ? patch.isHydrating : Boolean(base.isHydrating),
     inheritedConversationMessages: cloneConversationMessages(inherited),
     conversationMessages: cloneConversationMessages(

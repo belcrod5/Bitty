@@ -722,9 +722,9 @@ export function useLlmSessionExplorer(options: UseLlmSessionExplorerOptions) {
         data = result.text ? JSON.parse(result.text) : {};
       } catch {}
       if (!result.response.ok) {
-        const requestError = new Error(String(data?.message || data?.error || `HTTP ${result.response.status}`));
-        (requestError as Error & { code?: string }).code = String(data?.error || "").trim();
-        throw requestError;
+        throw Object.assign(new Error(String(data?.message || data?.error || `HTTP ${result.response.status}`)), {
+          code: String(data?.error || "").trim(), status: result.response.status,
+        });
       }
       if (data?.found !== true) throw new Error("session not found");
       return data;

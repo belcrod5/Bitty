@@ -19,7 +19,6 @@ function options(hydrate: jest.Mock) {
     hydrate,
     markRead: jest.fn(),
     presentPanel: jest.fn(),
-    requestClose: jest.fn(),
     setCycleId: jest.fn(),
     setSourceRect: jest.fn(),
     setOrigin: jest.fn(),
@@ -29,32 +28,19 @@ function options(hydrate: jest.Mock) {
   };
 }
 
-test("requests the displayed popup to close when hydration fails", async () => {
+test.each(["all", "notification"] as const)("leaves %s popups available for retry without marking them read", async (source) => {
   const currentOptions = options(jest.fn(async () => "failed" as const));
   const { result } = await renderHook(() => useOpenSessionHistoryPopup(currentOptions));
 
   await act(async () => {
-    await result.current({ sessionId: "session-1", source: "all" });
+    expect(await result.current({ sessionId: "session-1", source })).toBe(false);
   });
 
   expect(currentOptions.presentPanel).toHaveBeenCalledWith("drawer-popup");
-  expect(currentOptions.requestClose).toHaveBeenCalledWith({ clearHighlight: true });
-});
-
-test("keeps a newly opened notification available for retry when history fails", async () => {
-  const currentOptions = options(jest.fn(async () => "failed" as const));
-  const { result } = await renderHook(() => useOpenSessionHistoryPopup(currentOptions));
-
-  await act(async () => {
-    expect(await result.current({ sessionId: "session-1", source: "notification" })).toBe(false);
-  });
-
-  expect(currentOptions.presentPanel).toHaveBeenCalledWith("drawer-popup");
-  expect(currentOptions.requestClose).not.toHaveBeenCalled();
   expect(currentOptions.markRead).not.toHaveBeenCalled();
 });
 
-test("does not request a close when validation fails before presentation", async () => {
+test("validates the session before presentation", async () => {
   const currentOptions = options(jest.fn());
   const { result } = await renderHook(() => useOpenSessionHistoryPopup(currentOptions));
 
@@ -63,7 +49,6 @@ test("does not request a close when validation fails before presentation", async
   });
 
   expect(currentOptions.presentPanel).not.toHaveBeenCalled();
-  expect(currentOptions.requestClose).not.toHaveBeenCalled();
 });
 
 test("deduplicates queued board taps, but refreshes a notification and opens again after dismissal", async () => {
@@ -101,7 +86,6 @@ test("keeps an already loaded popup open when a background refresh fails", async
   await act(async () => {
     expect(await result.current({ sessionId: "session-1", source: "notification" })).toBe(false);
   });
-  expect(currentOptions.requestClose).not.toHaveBeenCalled();
   expect(currentOptions.markRead).not.toHaveBeenCalled();
   expect(currentOptions.showToast).toHaveBeenCalled();
 });

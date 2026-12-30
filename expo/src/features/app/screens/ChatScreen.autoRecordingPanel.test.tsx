@@ -90,6 +90,7 @@ let mockPanelSessionId = "session-1";
 let mockPanelResponding = false;
 let mockPanelHydrating = false;
 let mockHistoryVerified: boolean | undefined;
+let mockHistoryRetrying = false;
 let mockPanelSessionMaterialized: boolean | undefined = true;
 let mockSelectedLlmSessionMaterialized = true;
 let mockScheduledThreadIds = new Set<string>();
@@ -361,6 +362,7 @@ jest.mock("../contexts/PanelRuntimeStoreContext", () => ({
       isResponding: mockPanelResponding,
       isHydrating: mockPanelHydrating,
       historyVerified: mockHistoryVerified,
+      historyRetrying: mockHistoryRetrying,
       inheritedConversationMessages: [],
       conversationMessages: mockPanelConversationMessages,
     }),
@@ -585,6 +587,7 @@ describe("ChatScreen voice input", () => {
     mockPanelResponding = false;
     mockPanelHydrating = false;
     mockHistoryVerified = undefined;
+    mockHistoryRetrying = false;
     mockPanelSessionMaterialized = true;
     mockSelectedLlmSessionMaterialized = true;
     configureCloudflareAccessFetch({ runnerUrl: "", cloudflareRunnerUrl: "", credentials: { clientId: "", clientSecret: "" } });
@@ -838,6 +841,7 @@ describe("ChatScreen voice input", () => {
     await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "pending");
     expect(screen.getByTestId("chat-composer-action")).toBeDisabled();
     mockHydratePanelFromSessionHistory.mockResolvedValueOnce("failed");
+    expect(mockLegendListProps.current?.ListEmptyComponent).toBeNull();
     const retry = screen.getByLabelText("セッションを再読み込み");
     await fireEvent.press(retry);
     expect(mockHydratePanelFromSessionHistory).toHaveBeenCalledWith(expect.objectContaining({
@@ -848,6 +852,22 @@ describe("ChatScreen voice input", () => {
     expect(mockMarkSessionRead).toHaveBeenCalledWith("popup-session", "all", "/workspace", "claude");
   });
 
+  it("shows reconnecting without manual reload and keeps cached rows visible during retries", async () => {
+    mockPanelHydrating = true;
+    mockHistoryVerified = false;
+    mockHistoryRetrying = true;
+    mockPanelConversationMessages = [];
+    const chat = () => <ChatScreen panelId="panel-a" />;
+    const screen = await render(chat());
+    expect(screen.getByText("再接続中…")).toBeTruthy();
+    expect(screen.queryByLabelText("セッションを再読み込み")).toBeNull();
+    mockPanelConversationMessages = [{ id: "cached", role: "assistant", content: "saved" }];
+    await screen.rerender(chat());
+    expect(mockLegendListProps.current?.data).toEqual(mockPanelConversationMessages);
+    expect(mockRunnerWsConnectionStatusProps.current?.dataSync.label).toBe("再接続中…");
+    expect(screen.queryByLabelText("セッションを再読み込み")).toBeNull();
+  });
+
   it("previews scoped popup history without sending, paging or acknowledging before sync", async () => {
     const previous = AppState.currentState;
     AppState.currentState = "active";
@@ -856,7 +876,7 @@ describe("ChatScreen voice input", () => {
     const chat = () => <ChatScreen panelId="panel-a" />;
     try {
       const screen = await render(chat());
-      expect(screen.getByLabelText("セッションを再読み込み")).toBeTruthy();
+      expect(screen.queryByLabelText("セッションを再読み込み")).toBeNull();
       expect(screen.queryByTestId("legend-list")).toBeNull();
 
       mockRenderMessageRows = true;

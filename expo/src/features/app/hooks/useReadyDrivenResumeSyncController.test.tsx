@@ -45,6 +45,7 @@ function baseArgs(overrides: Partial<Parameters<typeof useReadyDrivenResumeSyncC
     codexWsUrl: "ws://127.0.0.1:8788/runner-ws",
     drawerSessionPopupPanelId: "",
     isPanelHydrationPending: () => false,
+    resumePanelRetry: jest.fn(),
     runnerWebSocketManager: new FakeRunnerWebSocketManager() as unknown as RunnerWebSocketManager,
     resyncRateLimiter: createResyncRateLimiter({
       perSessionMinIntervalMs: 5000,
@@ -298,6 +299,29 @@ describe("useReadyDrivenResumeSyncController", () => {
     }));
   });
 
+  it("wakes the same popup retry on ready without another read after debounce", async () => {
+    const args = baseArgs({
+      drawerSessionPopupPanelId: "popup",
+      panelRuntimeEntriesByIdRef: { current: { popup: panelEntry("session-2", "/repo", false) } },
+    });
+    const manager = args.runnerWebSocketManager as unknown as FakeRunnerWebSocketManager;
+    const { result } = await renderHook(() => {
+      const guard = usePanelHydrationGuard();
+      useReadyDrivenResumeSyncController({ ...args, ...guard });
+      return guard;
+    });
+    const request = result.current.beginPanelHydration("popup");
+    const resumed = jest.fn(request.finish);
+    void request.waitForRetry(4000).then(resumed);
+    await act(async () => manager.setState("ready", 1));
+    expect(resumed).toHaveBeenCalledTimes(1);
+    await advance(READY_DEBOUNCE_MS);
+    expect(args.hydratePanelFromSessionHistoryRef.current).not.toHaveBeenCalled();
+    await act(async () => manager.setState("ready", 2));
+    await advance(READY_DEBOUNCE_MS);
+    expect(args.hydratePanelFromSessionHistoryRef.current).toHaveBeenCalledTimes(1);
+  });
+
   it.each([false, true])("protects pending popup reads independently of isHydrating=%s", async (isHydrating) => {
     const popup = { sessionId: "session-2", snapshot: {
       selectedSessionId: "session-2", backendId: "claude", selectedDirectoryPath: "/repo", isHydrating,
@@ -324,7 +348,7 @@ describe("useReadyDrivenResumeSyncController", () => {
     expect(hydrate).toHaveBeenCalledWith(expect.objectContaining({ panelId: "preview" }));
     expect(args.markSessionReadAsync).not.toHaveBeenCalled();
 
-    // 音声切替をキャンセルすると UI の isHydrating は true のまま残る。
+    // 音声切替のキャンセル直後は UI に isHydrating が残っていても再取得できる。
     if (isHydrating) controller.abort();
     else request.finish();
     await act(async () => manager.setState("ready", 2));
