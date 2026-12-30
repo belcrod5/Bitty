@@ -29,6 +29,7 @@ Git Worktreeを使用したサブエージェント開発手順書
 * 実装は修正担当サブエージェントに任せる
 * レビューは別のサブエージェントに任せる
 * ユーザーとの会話は親エージェントに集約する
+* ユーザーへの進捗・確認・最終報告は [Bitty開発スキル](../skills/bitty-development/SKILL.md) の書式に従う
 * 指示が不明確な場合は推測して進めない
 * 権限承認が必要な場合はユーザーへ確認する
 * mainへのマージはユーザー承認後に行う
@@ -129,8 +130,8 @@ worktree側の修正を確認する場合は、メインリポジトリ側では
 実装と自動テストが完了したら、コミット・push・PR作成へ進む前に、ユーザー検証用のサーバー再起動コマンドと必要なアプリビルドコマンドをチャットに表示する。
 この手順は省略しない。
 
-対象worktreeの実パスをMarkdownリンク付きで提示し、「実行中のセッションがすべて終了したら、このworktreeでサーバーを再起動しますか？」と確認する。
-アプリ側の変更で実機ビルドが必要なときは「このworktreeでiOSアプリもビルドしますか？」と別に確認する。
+対象worktreeの実パスをMarkdownリンク付きで提示し、サーバー再起動と、必要な場合のiOS実機ビルドを下記の例のように別々に確認する。
+
 各操作は個別に明示された依頼・承認の範囲だけ実行する。回答待ちはPR作成を妨げない。
 
 * 再起動は [bitty-restart](../skills/bitty-restart/SKILL.md) の `schedule <対象worktreeの絶対パス>` で予約する。予約を伝えてターンを終了する。依頼元のターンも待機対象なので、再接続をその場で待たない。
@@ -147,7 +148,7 @@ cd ${BITTY_WORKTREE_ROOT}/<branch-name>
 チャット表示例：
 
 ```md
-サーバー再起動（Runner token維持）: [private_runner/restart-keep-token.sh](/absolute/path/to/worktree/private_runner/restart-keep-token.sh)
+❓　全セッションの終了後にこのworktreeで[サーバーを再起動](/absolute/path/to/worktree/private_runner/restart-keep-token.sh)しますか？
 ```
 
 iOS実機アプリで確認する場合：
@@ -160,7 +161,7 @@ cd ${BITTY_WORKTREE_ROOT}/<branch-name>
 チャット表示例：
 
 ```md
-iOS実機ビルド: [scripts/ios/build-expo-ios-device.sh](/absolute/path/to/worktree/scripts/ios/build-expo-ios-device.sh)
+❓　このworktreeで[iOSアプリを実機向けにビルド](/absolute/path/to/worktree/scripts/ios/build-expo-ios-device.sh)しますか？
 ```
 
 これらのスクリプトは、対象worktreeのローカル初期化を先に行ってから本処理を実行する。
@@ -254,11 +255,7 @@ iOS実機ビルド: [scripts/ios/build-expo-ios-device.sh](/absolute/path/to/wor
 
 質問例：
 
-修正方針を確定するため、次の点を確認してください。
-現在の動作：
-期待する動作：
-対象範囲：
-互換性を維持する必要があるか：
+❓　この変更は既存のセッションにも適用しますか？
 
 軽微で結果に影響しない実装詳細は、既存コード規約に従って判断してよい。
 
@@ -296,34 +293,13 @@ iOS実機ビルド: [scripts/ios/build-expo-ios-device.sh](/absolute/path/to/wor
 * データベース操作
 * クラウド環境へのアクセス
 
-権限要求時は、次を明示する。
-
-実行しようとしている操作：
-必要な理由：
-変更される対象：
-実行しない場合の影響：
+権限を求めるときは、操作・対象・必要な理由・実行しない場合の影響を短く伝える。
 
 権限が拒否された場合は、無理に回避せず親エージェントへ返す。
 
 5.4 マージ前の確認
 
-mainへのマージ前には、必ずユーザー確認を行う。
-
-報告内容：
-
-* 変更概要
-* 対象ブランチ
-* Pull Request
-* コミット
-* 実行したテスト
-* テスト結果
-* レビュー結果
-* CI結果
-* 既知の制限
-* 残存リスク
-* マージ方式
-
-ユーザーの明示的な承認があるまでマージしない。
+第26節に従い、mainへのマージ前に必ずユーザーの明示的な承認を得る。
 
 6. サブエージェントからの質問経路
 
@@ -671,16 +647,8 @@ ruff check .
 mypy .
 pytest
 
-テスト結果は省略せず報告する。
-
-実行コマンド：
-結果：
-成功件数：
-失敗件数：
-未実行項目：
-未実行理由：
-
-全テストの実行が現実的でない場合は、関連テストを実行し、未実行範囲を報告する。
+全テストの実行が現実的でない場合は関連テストを実行する。
+ユーザーには対象と結果を件数付きで伝え、失敗や未実行の範囲と理由を明記する。実行コマンドと詳しい結果はPRなどに残す。
 
 18. コミットする
 
@@ -844,35 +812,16 @@ CIを実行できない場合は、その理由を明記する。
 * CIが成功している、または未実行理由が明確である
 * 既知の重大な問題がない
 
-ユーザーへの確認例
+変更概要・PRリンク・テスト・レビュー・CIの結果を伝える。制限やリスク、未確認事項があれば明記し、マージ方式を示して確認する。
 
-実装・テスト・レビューが完了しました。
-ブランチ：
-fix/login-validation
-変更概要：
-ログインフォームの入力検証を修正しました。
-Pull Request：
-PR番号またはURL
-コミット：
-コミットID
-実行した確認：
-- formatter
-- lint
-- 型チェック
-- 関連テスト
-テスト結果：
-すべて成功
-レビュー結果：
-重大な指摘なし
-CI結果：
-成功
-既知の制限：
-なし
-残存リスク：
-特定の外部認証環境では手動確認していません。
-予定するマージ方式：
-Squash merge
-この内容でmainへマージしてよいですか？
+```md
+✅　[PR #123](https://github.com/belcrod5/Bitty/pull/123) でログイン時の入力確認を修正
+✅　関連テスト12件成功
+✅　レビュー承認
+✅　CI成功
+⚠️　外部認証は実機で未確認
+❓　mainにSquashマージしますか？
+```
 
 「はい」「マージして」「承認」など、明示的な許可を得るまでマージしない。
 
@@ -933,14 +882,12 @@ node skills/bitty-restart/scripts/bitty-restart.mjs status
 * `current` が対象worktreeなら、mainへの切り替えが必要。予約・引き継ぎがなければ下記のコマンドとリンクを提示する。承認後は第3.2節に従い `schedule main` で予約し、予約を伝えてターンを終了する。アプリの再ビルドが必要なら別途確認する。ユーザーから再起動成功の確認を得た後、状態を再確認する。
 
 ````md
-全セッションの終了後にmain側で再起動しますか？ 手動で切り替える場合は次を実行してください。
+❓　全セッションの終了後に[mainで再起動](/absolute/path/to/main/private_runner/restart-keep-token.sh)しますか？
 
 ```sh
 cd /absolute/path/to/main
 ./private_runner/restart-keep-token.sh --mode full
 ```
-
-メイン側サーバーへ切替（Runner token維持）: [private_runner/restart-keep-token.sh](/absolute/path/to/main/private_runner/restart-keep-token.sh)
 ````
 
 削除手順
@@ -965,19 +912,13 @@ SquashやRebaseで `-d` が未マージと判定した場合に限り、ロー�
 
 ユーザー回答や権限承認待ちで中断する場合、worktreeとブランチは残す。
 
-中断報告：
+中断時は完了した作業、停止理由、再開に必要な判断を伝える。PRやworktreeのリンクを添える。
 
-状態：
-USER_INPUT_REQUIRED / PERMISSION_REQUIRED / BLOCKED
-ブランチ：
-worktree：
-現在までの変更：
-コミット済みか：
-push済みか：
-Pull Request：
-停止理由：
-ユーザーへ確認したい内容：
-再開時に行うこと：
+```md
+✅　[worktree](/absolute/path/to/worktree)の修正をコミット済み
+⚠️　認証エラーでpushが停止
+❓　GitHubに再ログインできますか？
+```
 
 再開時は最初に状態を確認する。
 
@@ -1093,26 +1034,17 @@ worktree作成
 
 35. 最終完了報告
 
-状態：COMPLETED
-タスク：
-ブランチ：
-worktree：
-変更概要：
-変更ファイル：
-コミット：
-Pull Request：
-実行した確認：
-テスト結果：
-レビュー結果：
-CI結果：
-ユーザー承認：
-マージ方式：
-マージ結果：
-リモートブランチ削除結果：
-worktree削除結果：
-ローカルブランチ削除結果：
-既知の制限：
-残存課題：
+変更点と理由、確認結果、マージと後片付けの結果を短く伝える。未確認事項、制限、残る課題があれば明記する。変更ファイルやコミットなどの詳細はPRへのリンクから参照できるようにする。
+
+```md
+✅　入力ミスを送信前に検出するよう修正
+✅　関連テスト12件成功
+✅　レビュー承認
+✅　CI成功
+✅　[PR #123](https://github.com/belcrod5/Bitty/pull/123) をmainにマージ
+✅　worktreeとローカル・リモートの作業ブランチを削除
+⚠️　外部認証は実機で未確認
+```
 
 36. 運用原則の要約
 
