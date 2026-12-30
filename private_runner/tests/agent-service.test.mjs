@@ -112,6 +112,10 @@ test("active snapshots report only the owner's pending user input and refresh on
   const run = await service.startTurn(startRequest(), owner);
   const emit = await started.promise;
   changes = 0;
+  emit("action.requested", { requestId: "text", kind: "turn_input", blocking: false });
+  assert.equal(service.getActiveRun(sessionRef, owner).waitingForAction, false);
+  assert.deepEqual(await service.countActiveSessions({}, owner), { count: 0 });
+  emit("action.resolved", { requestId: "text" });
   emit("action.requested", { requestId: "approve", kind: "approval" });
   assert.deepEqual(await service.countActiveSessions({}, owner), { count: 0 });
   assert.equal(service.hasActiveSessions(), true, "approval in an unregistered directory blocks restart");
@@ -174,6 +178,11 @@ test("question subscribers share pending inputs across detach/resume without cla
   assert.equal(answered.filter((result) => result.status === "fulfilled").length, 1);
   assert.equal(responses.length, 1);
   assert.equal(service.subscribe(run.runId, { actionConsumerId: {}, actionScope: "user_input", onEvent() {} }, { subjectId: "owner" }).activeActions.length, 0);
+  nativeEmit("action.requested", { requestId: "text", kind: "turn_input", decisions: ["result"], blocking: false });
+  const input = { ...response, requestId: "text", result: { text: "continue" } };
+  await assert.rejects(service.respondToAction(input, { subjectId: "owner", actionConsumerId: executingConsumer }));
+  await service.respondToAction(input, { subjectId: "owner", actionConsumerId: secondConsumer });
+  assert.deepEqual(responses.at(-1), input);
   second.unsubscribe(); executor.unsubscribe(); finish(); await run.completion;
 });
 

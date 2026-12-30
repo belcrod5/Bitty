@@ -284,7 +284,7 @@ test("async question metadata remains on the assistant item after the turn compl
   await backend.close();
 });
 
-test("only the latest async question can steer, preserving the original media binding and allowing retry on error", async () => {
+test("regular chat accepts repeated text and only the latest question, preserving media binding and retry", async () => {
   const client = fakeClient([]);
   const backend = createCodexBackend({ createClient: () => client, resolveSessionCwd: async () => "/workspace" });
   const started = Promise.withResolvers();
@@ -303,10 +303,13 @@ test("only the latest async question can steer, preserving the original media bi
   };
   notify({ id: "initial", type: "userMessage", content: [{ type: "text", text: "ask" }] });
   for (const id of ["one", "two"]) notify({ id, type: "agentMessage", questions: [{ title: id }] });
-  const [first, latest] = events.filter((event) => event.type === "action.requested").map((event) => event.payload);
+  const [initial, first, latest] = events.filter((event) => event.type === "action.requested").map((event) => event.payload);
+  assert.equal(initial.kind, "turn_input");
+  assert.equal(initial.blocking, false);
   assert.equal(latest.title, "two");
   assert.deepEqual(latest.input, { method: "turn/steer", params: { threadId: "thread-new", turnId: "turn-1", itemId: "two" } });
   const reply = (requestId, text) => backend.respondToAction({ runId: "async", requestId, decision: "result", result: { text } });
+  await assert.rejects(reply(initial.requestId, "stale"));
   await assert.rejects(reply(first.requestId, "stale"));
   await assert.rejects(reply(latest.requestId, "   "));
   const originalRequest = client.request;
@@ -322,12 +325,20 @@ test("only the latest async question can steer, preserving the original media bi
   notify({ id: "reply", type: "userMessage", clientId: `bitty-reply:${latest.requestId}`, content: [{ type: "text", text: "B" }] });
   assert.deepEqual(events.filter((event) => event.type === "item.completed" && event.payload.content)
     .map(({ payload }) => [payload.itemId, payload.itemType, payload.content]), [["reply", "userReply", [{ type: "text", text: "B" }]]]);
+  for (const text of ["first follow-up", "second follow-up"]) {
+    const request = events.findLast((event) => event.type === "action.requested").payload;
+    assert.equal(request.kind, "turn_input");
+    await reply(request.requestId, text);
+    assert.deepEqual(client.calls.at(-1).params, { threadId: "thread-new", expectedTurnId: "turn-1",
+      clientUserMessageId: `bitty-reply:${request.requestId}`, input: [{ type: "text", text }] });
+    await assert.rejects(reply(request.requestId, "duplicate"));
+  }
   notify({ id: "unanswered", type: "agentMessage", questions: [{ title: "Third?" }] });
   for (const listener of client.listeners) listener("turn/completed", { threadId: "thread-new", turnId: "turn-1", turn: { status: "completed" } });
   completion.resolve();
   assert.equal((await turn).outcome, "completed");
   assert.deepEqual(events.filter((event) => event.type === "action.resolved").map((event) => event.payload.outcome),
-    ["expired", "completed", "expired"]);
+    ["expired", "expired", "completed", "completed", "completed", "expired", "expired"]);
   assert.deepEqual(bound, ["initial"]);
   await backend.close();
 });

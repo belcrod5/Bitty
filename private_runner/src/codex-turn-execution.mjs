@@ -569,6 +569,16 @@ export function createCodexBackend({
       turnId: "",
       actionById: new Map(),
       replyRequestId: "",
+      offerReply(itemId = "", title = "") {
+        if (!regularChat || signal?.aborted || state.terminalNotification) return;
+        state.finishReply("expired");
+        state.replyRequestId = generateActionId();
+        emit("action.requested", {
+          requestId: state.replyRequestId, kind: itemId ? "user_input" : "turn_input",
+          decisions: ["result"], blocking: false, title,
+          input: { method: "turn/steer", params: { threadId: state.threadId, turnId: state.turnId, itemId } },
+        });
+      },
       finishReply(outcome) {
         const requestId = state.replyRequestId;
         if (!requestId) return;
@@ -738,16 +748,7 @@ export function createCodexBackend({
           ...(text ? { content: [{ type: "text", text }] } : {}),
           ...(questions?.length ? { questions } : {}),
         });
-        if (regularChat && questions?.length) {
-          // Async questions keep running. Offer one text reply to the current turn without pausing its deadline.
-          state.finishReply("expired");
-          state.replyRequestId = generateActionId();
-          emit("action.requested", {
-            requestId: state.replyRequestId, kind: "user_input", decisions: ["result"], blocking: false,
-            title: firstNonEmptyString(questions[0]?.title),
-            input: { method: "turn/steer", params: { threadId: state.threadId, turnId: state.turnId, itemId } },
-          });
-        }
+        if (questions?.length) state.offerReply(itemId, firstNonEmptyString(questions[0]?.title));
       }
     };
     const announceAction = (requestId, action) => {
@@ -871,6 +872,7 @@ export function createCodexBackend({
       for (const notification of state.bufferedNotifications.splice(0)) {
         applyNotification(notification.method, notification.params);
       }
+      if (!state.replyRequestId) state.offerReply();
       for (const [requestId, action] of state.actionById) announceAction(requestId, action);
       if (signal?.aborted) {
         await client.request("turn/interrupt", {
@@ -1087,14 +1089,21 @@ export function createCodexBackend({
     },
     async respondToAction({ runId, requestId, decision, result }) {
       const state = activeRuns.get(runId);
-      if (state?.replyRequestId && state.replyRequestId === requestId && !state.terminalNotification) {
+      if (state?.replyRequestId && state.replyRequestId === requestId && !state.terminalNotification && !state.signal?.aborted) {
+        if ([...state.actionById.values()].some((action) => action.kind === "user_input")) {
+          throw new Error("質問に回答してから送信してください");
+        }
         const text = firstNonEmptyString(result?.text);
-        if (decision !== "result" || !text) throw new Error("Invalid Codex question reply");
+        if (decision !== "result" || !text) throw new Error("Invalid Codex turn input");
         await state.client.request("turn/steer", {
           threadId: state.threadId, expectedTurnId: state.turnId,
           clientUserMessageId: CODEX_REPLY_PREFIX + requestId, input: [{ type: "text", text }],
         });
-        if (state.replyRequestId === requestId) state.finishReply("completed");
+        // A new question may have replaced this request while the RPC was in flight.
+        if (state.replyRequestId === requestId) {
+          state.finishReply("completed");
+          state.offerReply();
+        }
         return;
       }
       const action = state?.actionById.get(requestId);

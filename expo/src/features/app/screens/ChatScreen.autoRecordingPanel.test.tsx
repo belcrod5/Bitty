@@ -1,7 +1,7 @@
 import { configureCloudflareAccessFetch } from "../utils/cloudflareAccessFetch";
 import React from "react";
 import { act, fireEvent, render, userEvent, waitFor, within } from "@testing-library/react-native";
-import { Alert, AppState, DeviceEventEmitter, Keyboard, NativeModules, Platform, ScrollView, StyleSheet, View, type LayoutChangeEvent } from "react-native";
+import { ActionSheetIOS, Alert, AppState, DeviceEventEmitter, Keyboard, NativeModules, Platform, ScrollView, StyleSheet, View, type LayoutChangeEvent } from "react-native";
 import { CHAT_FIND_CANCEL_EVENT, CHAT_FIND_REQUEST_EVENT, ChatScreen } from "./ChatScreen";
 import { CHAT_CONTENT_MAX_WIDTH } from "../styles/layoutConstants";
 import { VisualThemeProvider } from "../theme/VisualThemeContext";
@@ -71,6 +71,7 @@ let mockAcknowledgeAttention = jest.fn();
 const mockMarkSessionRead = jest.fn();
 const mockMarkSessionUnread = jest.fn();
 const mockHydratePanelFromSessionHistory = jest.fn(async () => "applied");
+const mockCancelReplyRequestForPanel = jest.fn();
 const mockSendReplyTranscriptForPanel = jest.fn(async (
   _panelId?: string,
   _text?: string,
@@ -545,7 +546,7 @@ jest.mock("../contexts/ConversationContext", () => ({
     sendReplyTranscript: mockSendReplyTranscript,
     sendReplyRequestForPanelWithTranscript: jest.fn(),
     sendReplyTranscriptForPanel: mockSendReplyTranscriptForPanel,
-    cancelReplyRequestForPanel: jest.fn(),
+    cancelReplyRequestForPanel: mockCancelReplyRequestForPanel,
     cancelCodexQueuedTurnForMessage: jest.fn(),
     logSessionDiag: mockLogSessionDiag,
     selectedLlmSessionId: "session-1",
@@ -1580,6 +1581,80 @@ describe("ChatScreen voice input", () => {
 
   const replyRequest = { requestId: "reply", runId: "run-1", subscriptionId: "sub-1", threadId: "session-1", startedAtMs: 1, itemId: "question" };
 
+  it("switches the same action slot from stop to send and back on the running turn", async () => {
+    const respond = jest.fn(async () => {});
+    mockPanelResponding = true;
+    const request = { ...replyRequest, itemId: "" };
+    mockChatInput = { connected: true, error: undefined, retry: jest.fn(), respond, requests: [], replyRequest: request };
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    const input = screen.getByTestId("chat-composer-input");
+    expect(screen.getByLabelText("応答を停止")).toBeEnabled();
+    await fireEvent.changeText(input, "   ");
+    expect(screen.queryByLabelText("追加の指示を送信")).toBeNull();
+    await fireEvent.changeText(input, "  追加の内容  ");
+    expect(screen.queryByLabelText("応答を停止")).toBeNull();
+    expect(screen.getByTestId("chat-composer-action")).toHaveTextContent(/arrow-up/);
+    expect(screen.getByTestId("chat-composer-action")).toHaveTextContent(/ellipsis-horizontal/);
+    await fireEvent.press(screen.getByLabelText("追加の指示を送信"));
+    expect(respond).toHaveBeenCalledWith(request, { text: "追加の内容" });
+    expect(screen.getByTestId("chat-composer-input").props.value).toBe("");
+    expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("応答を停止")).toBeEnabled();
+    expect(mockCancelReplyRequestForPanel).not.toHaveBeenCalled();
+    mockChatInput.connected = false;
+    await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    await fireEvent.changeText(input, "offline");
+    expect(screen.queryByLabelText("追加の指示を送信")).toBeNull();
+    await fireEvent.press(screen.getByLabelText("応答を停止"));
+    expect(mockCancelReplyRequestForPanel).toHaveBeenCalledWith("panel-a", "session-1");
+    await screen.unmount();
+  });
+
+  it.each(["stop", "cancel", "next run"])("opens the iOS stop menu without sending the draft (%s)", async (choice) => {
+    const sheet = jest.spyOn(ActionSheetIOS, "showActionSheetWithOptions").mockImplementation(() => {});
+    try {
+      mockPanelResponding = true;
+      const respond = jest.fn();
+      mockChatInput = { connected: true, error: undefined, retry: jest.fn(), respond, requests: [], replyRequest };
+      const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+      const input = screen.getByTestId("chat-composer-input");
+      await fireEvent.changeText(input, "draft");
+      await fireEvent(screen.getByLabelText("回答を送信"), "longPress");
+      const [options, select] = sheet.mock.calls[0];
+      expect(options.options).toEqual(["応答を停止", "キャンセル"]);
+      expect(mockCancelReplyRequestForPanel).not.toHaveBeenCalled();
+      if (choice === "next run") {
+        mockChatInput.replyRequest = { ...replyRequest, runId: "run-2", requestId: "other" };
+        await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+      }
+      select(choice === "cancel" ? 1 : 0);
+      expect(mockCancelReplyRequestForPanel).toHaveBeenCalledTimes(choice === "stop" ? 1 : 0);
+      expect(respond).not.toHaveBeenCalled();
+      expect(input.props.value).toBe("draft");
+      await screen.unmount();
+    } finally {
+      sheet.mockRestore();
+    }
+  });
+
+  it("offers stop as an accessibility action with confirmation on macOS", async () => {
+    Object.defineProperty(Platform, "OS", { configurable: true, value: "macos" });
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    try {
+      mockPanelResponding = true;
+      mockChatInput = { connected: true, error: undefined, retry: jest.fn(), respond: jest.fn(), requests: [], replyRequest };
+      const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+      await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "draft");
+      await fireEvent(screen.getByLabelText("回答を送信"), "accessibilityAction", { nativeEvent: { actionName: "stop" } });
+      expect(mockCancelReplyRequestForPanel).not.toHaveBeenCalled();
+      alert.mock.calls[0][2]?.find((entry) => entry.style === "destructive")?.onPress?.();
+      expect(mockCancelReplyRequestForPanel).toHaveBeenCalledWith("panel-a", "session-1");
+      await screen.unmount();
+    } finally {
+      alert.mockRestore();
+    }
+  });
+
   it("pages, collapses, retries and explicitly submits all blocking answers under their original ids", async () => {
     const respond = jest.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(undefined);
     const request = { ...replyRequest, questions: [
@@ -1681,14 +1756,31 @@ describe("ChatScreen voice input", () => {
     await screen.unmount();
   });
 
+  it("does not clear an identical draft when answering from the pinned panel", async () => {
+    const respond = jest.fn(async () => {});
+    mockChatInput = { connected: true, error: undefined, retry: jest.fn(), respond, requests: [], replyRequest };
+    mockPanelResponding = true;
+    mockPanelConversationMessages = [{ id: "question", itemId: "question", role: "assistant", content: "Which?",
+      questions: [{ title: "Which?", options: ["A", "B"] }] }];
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    const input = screen.getByTestId("chat-composer-input");
+    await fireEvent.changeText(input, "Which?: A");
+    await fireEvent.press(screen.getByText("A"));
+    await fireEvent.press(screen.getByText("回答する"));
+    expect(respond).toHaveBeenCalledWith(replyRequest, { text: "Which?: A" });
+    expect(input.props.value).toBe("Which?: A");
+    await screen.unmount();
+  });
+
   it("does not send an attached draft as a text-only answer", async () => {
     const respond = jest.fn();
     mockPanelResponding = true;
     mockChatInput = { connected: true, error: undefined, retry: jest.fn(), respond, requests: [], replyRequest };
     mockMediaDraft = { images: [{ uploadId: "i", mimeType: "image/png" }], managed: true } as unknown as typeof mockMediaDraft;
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
-    expect(screen.getByText("回答には画像を添付できません")).toBeDisabled();
-    await fireEvent.press(screen.getByText("回答には画像を添付できません"));
+    expect(screen.getByText("実行中はテキストのみ送信できます")).toBeTruthy();
+    expect(screen.queryByLabelText("回答を送信")).toBeNull();
+    expect(screen.getByLabelText("応答を停止")).toBeEnabled();
     expect(respond).not.toHaveBeenCalled();
     await screen.unmount();
   });
@@ -1704,8 +1796,9 @@ describe("ChatScreen voice input", () => {
     await fireEvent.press(screen.getByLabelText("Which?: A"));
     expect(screen.getByLabelText("Which?: B")).toBeEnabled();
     const beforeSend = mockLegendListProps.current?.extraData;
-    await fireEvent.press(screen.getByText("入力欄の回答を送信"));
-    expect(screen.getByText("入力欄の回答を送信")).toBeDisabled();
+    await fireEvent.press(screen.getByLabelText("回答を送信"));
+    expect(screen.queryByLabelText("回答を送信")).toBeNull();
+    expect(screen.getByLabelText("応答を停止")).toBeEnabled();
     expect(screen.getByLabelText("Which?: B")).toBeDisabled();
     expect(mockLegendListProps.current?.extraData).not.toBe(beforeSend);
     await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "next draft");
@@ -1728,13 +1821,13 @@ describe("ChatScreen voice input", () => {
     expect(screen.getByText("回答する")).toBeDisabled();
     await fireEvent.press(screen.getByLabelText("Which?: A"));
     expect(respond).not.toHaveBeenCalled();
-    expect(screen.getByTestId("chat-composer-action")).toHaveTextContent("stop");
-    await fireEvent.press(screen.getByText("入力欄の回答を送信"));
+    expect(screen.getByTestId("chat-composer-action")).toHaveTextContent(/arrow-up/);
+    await fireEvent.press(screen.getByLabelText("回答を送信"));
     expect(respond).toHaveBeenCalledWith(replyRequest, { text: "Which?: A" });
     expect(screen.getByTestId("chat-composer-input").props.value).toBe("Which?: A");
     expect(screen.getByLabelText("Which?: B")).toBeEnabled();
     await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "edited answer");
-    await fireEvent.press(screen.getByText("入力欄の回答を送信"));
+    await fireEvent.press(screen.getByLabelText("回答を送信"));
     expect(respond).toHaveBeenLastCalledWith(replyRequest, { text: "edited answer" });
     expect(screen.getByTestId("chat-composer-input").props.value).toBe("");
     expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
@@ -2081,6 +2174,36 @@ describe("ChatScreen voice input", () => {
 
     await fireEvent(input, "endEditing", { nativeEvent: { text: "続けて" } });
     expect(mockSendReplyTranscriptForPanel).toHaveBeenCalledTimes(1);
+    await screen.unmount();
+  });
+
+  it.each(["active", "completed", "replaced"])("waits for macOS IME text and steers only the original request (%s)", async (status) => {
+    Object.defineProperty(Platform, "OS", { configurable: true, value: "macos" });
+    const respond = jest.fn(async () => {});
+    const request = { ...replyRequest, itemId: "" };
+    mockPanelResponding = true;
+    mockChatInput = { connected: true, error: undefined, retry: jest.fn(), respond, requests: [], replyRequest: request };
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    const input = screen.getByTestId("chat-composer-input");
+    await fireEvent.changeText(input, "t");
+    await fireEvent(input, "focus");
+    await fireEvent.press(screen.getByLabelText("追加の指示を送信"));
+    expect(respond).not.toHaveBeenCalled();
+
+    if (status !== "active") {
+      mockPanelResponding = status === "replaced";
+      mockChatInput.replyRequest = mockPanelResponding ? { ...request, requestId: "next" } : undefined;
+      await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    }
+    await fireEvent(input, "endEditing", { nativeEvent: { text: "続けて" } });
+    expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
+    if (status === "active") {
+      expect(respond).toHaveBeenCalledWith(request, { text: "続けて" });
+      expect(input.props.value).toBe("");
+    } else {
+      expect(respond).not.toHaveBeenCalled();
+      expect(input.props.value).toBe("続けて");
+    }
     await screen.unmount();
   });
 

@@ -29,13 +29,15 @@ export function useChatUserInput(manager: RunnerWebSocketManager, backendId: str
     const parse = (payload: Record<string, any>): PendingInput | null => {
       const input = object(payload.input);
       const params = object(input.params);
-      if (payload.kind !== "user_input" || !payload.requestId || params.threadId && params.threadId !== sessionId) return null;
+      if (!payload.requestId || params.threadId && params.threadId !== sessionId) return null;
       const request = { requestId: String(payload.requestId), threadId: sessionId, runId, subscriptionId,
         startedAtMs: Number(payload.startedAtMs) || Date.now() };
       if (input.method === "turn/steer") {
-        return params.threadId === sessionId && params.turnId && params.itemId ? { ...request, itemId: params.itemId } : null;
+        if (params.threadId !== sessionId || !params.turnId) return null;
+        if (payload.kind === "turn_input") return { ...request, itemId: "" };
+        return payload.kind === "user_input" && params.itemId ? { ...request, itemId: params.itemId } : null;
       }
-      return Array.isArray(params.questions) ? { ...request, questions: params.questions } : null;
+      return payload.kind === "user_input" && Array.isArray(params.questions) ? { ...request, questions: params.questions } : null;
     };
     const apply = (event: Record<string, any>) => {
       if (event.runId !== runId) return;
@@ -105,17 +107,17 @@ export function useChatUserInput(manager: RunnerWebSocketManager, backendId: str
     const active = current.current;
     if (generation === null || selected.current !== scope || request.threadId !== sessionId || !active
       || active.scope !== scope || request.runId !== active.runId || request.subscriptionId !== active.subscriptionId) {
-      throw new Error("接続を確認してからもう一度回答してください");
+      throw new Error("接続を確認してからもう一度送信してください");
     }
     const response = await manager.request({ channel: "agent", op: "action.respond", operationId: active.subscriptionId,
       streamId: request.runId, payload: { runId: request.runId, subscriptionId: active.subscriptionId,
         requestId: request.requestId, decision: "result", result } });
     const payload = object(response.payload);
     const expired = response.op === "error" && payload.code === "action_expired";
-    if (!expired && response.op !== "action.response.accepted") throw new Error(String(payload.message || "回答を送信できませんでした"));
+    if (!expired && response.op !== "action.response.accepted") throw new Error(String(payload.message || "送信できませんでした"));
     const latest = current.current;
     if (latest?.scope === scope && latest.runId === request.runId) latest.forget(request.requestId);
-    if (expired && "itemId" in request) throw new Error("質問の受付が終了しました。下書きを確認してください。");
+    if (expired && "itemId" in request) throw new Error("受付が終了しました。下書きを確認してください。");
   };
   const pending = state.scope === scope ? state.requests : [];
   return { requests: pending.filter((entry) => "questions" in entry),

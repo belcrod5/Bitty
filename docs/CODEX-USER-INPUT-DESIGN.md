@@ -16,15 +16,15 @@
 
 Skiaボードでは `pendingUserInputSessions` の `blocking` が真のカードに強調枠を表示し、画面外なら二重の矢印で案内する。既読にしても回答待ちの強調は残る。強調未読と同じ方向にある場合は回答待ちを優先する。旧Runnerで `blocking` がない場合は従来どおり「回答待ち」とだけ表示する。
 
-## 2026-12-17 通常チャットでの実行中の非同期質問
+## 2026-12-30 通常チャットでの実行中の追加指示と非同期質問
 
-非同期質問を出したモデルが `clock.sleep` で回答を待つと、通常送信はターン終了まで使えず、待機を解除できなかった。実行中は選択肢をタップして下書きを編集し、「入力欄の回答を送信」でテキストを送れる。画像は添付できない。ターン終了後は従来どおり通常の送信ボタンで次のターンを開始する。
+実行中は入力欄の右端に停止ボタンを表示する。送信できるテキストがあるときは同じ位置の ↑ で、同じターンへ何度でも追加指示や非同期質問への回答を送れる。↑ を長押しすると停止メニューが開く。未入力時や画像添付時、送信処理中は停止ボタンに戻る。固定パネルの回答は入力欄の下書きと分けて送る。ターン終了後は従来どおり通常の送信ボタンで次のターンを開始する。
+
+Runner は通常チャットのターン開始時とテキスト受理後に、入力欄の `user_input` 購読に限定して `kind: "turn_input"` の送信要求を公開する。これは質問の通知や回答待ちの対象に含めない。非同期質問が届くと最新の質問に対する `kind: "user_input"` の回答要求に切り替える。どちらも `blocking: false` で、再接続時も `activeActions` から取得できる。受理、次の質問、ターン終了のいずれかで前の要求IDを失効させる。
 
 選択肢は最後のユーザー発言より後にある最新の質問で使える。実行中はRunnerが回答を受け付けている質問に限る。選択だけなら下書きを変更できる。送信中は選択肢を無効にし、失敗時は再試行できる。回答後は履歴を開き直しても質問と選択肢を読めるが、選択肢は押せない。
 
-Runner は最新の質問に対して既存の `user_input` 購読に `blocking: false` の回答要求を公開する。再接続時も `activeActions` から取得でき、モデルの処理とタイマーは継続する。回答は `action.respond` の `result.text` を元の `threadId` と `expectedTurnId` を指定した `turn/steer` で渡す。回答の受理、次の非同期質問、ターン終了のいずれかで受付を閉じる。
-
-非同期質問への回答は `turn/steer.clientUserMessageId` に `bitty-reply:` と要求IDを指定する。CodexがこのIDを付けた `userMessage` を確定したら、Runnerは `userReply` として本文を配信する。履歴では同じ回答の `response_item` と `item_completed` をまとめ、ライブと同じ `UserMessage.id` を使う。再接続時は同じIDの発言だけを重複排除する。
+追加指示も非同期質問への回答も `action.respond` の `result.text` を元の `threadId` と `expectedTurnId` を指定した `turn/steer` で渡す。`turn/steer.clientUserMessageId` に `bitty-reply:` と要求IDを指定する。CodexがこのIDを付けた `userMessage` を確定したら、Runnerは `userReply` として本文を配信する。履歴では同じ回答の `response_item` と `item_completed` をまとめ、ライブと同じ `UserMessage.id` を使う。再接続時は同じIDの発言だけを重複排除する。
 
 同期・非同期ともに `USER_INPUT_REQUEST` で先頭の質問を通知する。Skia ボードは `sessions_active_changed` 通知時と再接続時に `sessions.active-count` を取得し、`pendingUserInputSessions` のカードを回答待ちとして表示する。この一覧は接続ユーザーが回答できるセッションの識別子だけを含み、空なら省略する。登録ディレクトリの実行件数と承認待ちの判定は変えない。
 
