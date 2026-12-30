@@ -808,8 +808,9 @@ describe("verified owner cache boundary", () => {
 describe("session history across Runner reconnection", () => {
   function deferred<T>() {
     let resolve!: (value: T) => void;
-    const promise = new Promise<T>((done) => { resolve = done; });
-    return { promise, resolve };
+    let reject!: (error: Error) => void;
+    const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+    return { promise, resolve, reject };
   }
 
   async function setup(fetchSessionMessages: jest.Mock) {
@@ -922,11 +923,67 @@ describe("session history across Runner reconnection", () => {
     expect(fetch).not.toHaveBeenCalled();
     await act(async () => verify.resolve({ storeId: "store", subjectId: "owner" }));
     expect(onCached).toHaveBeenCalledWith([cachedRow]);
+    expect(result.current.syncingHistory).toBe(true);
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch).toHaveBeenCalledWith(SESSION_ID, "/workspace", { backendId: "codex", sinceCursor: "cursor-1" });
     const freshRow = row("new", "notification");
-    delta.resolve(makeResult({ messages: [freshRow], latestCursor: "cursor-2" }));
-    await expect(request).resolves.toMatchObject({ messages: [cachedRow, freshRow] });
+    await act(async () => {
+      delta.resolve(makeResult({ messages: [freshRow], latestCursor: "cursor-2" }));
+      await expect(request).resolves.toMatchObject({ messages: [cachedRow, freshRow] });
+    });
+    expect(result.current.syncingHistory).toBe(false);
+  });
+
+  it("tracks overlapping cache hits through full fallback and stops on failure", async () => {
+    const first = deferred<RunnerSessionMessagesResult>();
+    const second = deferred<RunnerSessionMessagesResult>();
+    const fallback = deferred<RunnerSessionMessagesResult>();
+    const fetch = jest.fn().mockResolvedValueOnce(makeResult({ messages: [row("old", "cached")] }))
+      .mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise).mockReturnValueOnce(fallback.promise);
+    const { result } = await renderHook(() => useSessionMessagesCacheController({ fetchSessionMessages: fetch }));
+    const read = () => result.current.fetchRunnerSessionMessagesCached(SESSION_ID, "/workspace");
+    await read();
+    expect(result.current.syncingHistory).toBe(false);
+    let firstRead!: ReturnType<typeof read>;
+    let secondRead!: ReturnType<typeof read>;
+    await act(async () => { firstRead = read(); secondRead = read(); });
+    expect(result.current.syncingHistory).toBe(true);
+    await act(async () => {
+      first.resolve(makeResult());
+      await firstRead;
+    });
+    expect(result.current.syncingHistory).toBe(true);
+    await act(async () => { second.reject(new Error("delta failed")); });
+    expect(result.current.syncingHistory).toBe(true);
+    await act(async () => {
+      fallback.reject(new Error("offline"));
+      await expect(secondRead).rejects.toThrow("offline");
+    });
+    expect(result.current.syncingHistory).toBe(false);
+  });
+
+  it("keeps the indicator through retry but ignores a dismissed panel before the server replies", async () => {
+    const retry = deferred<void>();
+    const offline = new TypeError("Network request failed");
+    const fetch = jest.fn().mockResolvedValueOnce(makeResult({ messages: [row("old", "cached")] }))
+      .mockRejectedValue(offline);
+    const { result, rerender } = await renderHook(() => useSessionMessagesCacheController({ fetchSessionMessages: fetch }));
+    await result.current.fetchRunnerSessionMessagesCached(SESSION_ID);
+    let current = true;
+    let request!: Promise<RunnerSessionMessagesResult>;
+    await act(async () => {
+      request = result.current.fetchRunnerSessionMessagesCached(SESSION_ID, "/workspace", {
+        isCurrentHydration: () => current, waitForRetry: () => retry.promise,
+      });
+    });
+    expect(result.current.syncingHistory).toBe(true);
+    current = false;
+    await rerender(undefined);
+    expect(result.current.syncingHistory).toBe(false);
+    await act(async () => {
+      retry.resolve();
+      await expect(request).rejects.toBe(offline);
+    });
   });
 
   it.each([

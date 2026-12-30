@@ -1,8 +1,23 @@
 import React, { useEffect } from "react";
 import { Alert, Keyboard, Pressable, StyleSheet, Text } from "react-native";
-import { act, fireEvent, render } from "@testing-library/react-native";
-import { RunnerConnectionIndicator, RunnerConnectionRecovery } from "./RunnerConnectionIndicator";
+import { act, fireEvent, render, within } from "@testing-library/react-native";
+import { SessionSyncIndicator } from "../app/components/SessionSyncIndicator";
+import { RunnerActivityProvider, RunnerConnectionIndicator, RunnerConnectionRecovery } from "./RunnerConnectionIndicator";
 import type { RunnerWsAppState, RunnerWsConnectionState } from "./types";
+
+jest.mock("../app/hooks/useReduceMotionEnabled", () => ({ useReduceMotionEnabled: () => false }));
+
+function Indicators({ enabled, connectionInterrupted, syncingHistory = false, drawerOpen = false }: {
+  enabled: boolean; connectionInterrupted: boolean; syncingHistory?: boolean; drawerOpen?: boolean;
+}) {
+  return (
+    <RunnerActivityProvider enabled={enabled} connectionInterrupted={connectionInterrupted} syncingHistory={syncingHistory}>
+      <RunnerConnectionIndicator />
+      <SessionSyncIndicator phase={drawerOpen ? undefined : "complete"} variant="ring" />
+      <SessionSyncIndicator phase={drawerOpen ? "idle" : undefined} variant="bar" />
+    </RunnerActivityProvider>
+  );
+}
 
 let mockConnectionState: RunnerWsConnectionState = "ready";
 let mockAppState: RunnerWsAppState = "active";
@@ -36,28 +51,46 @@ test("restart failure waits for an active verified connection and is acknowledge
 });
 
 test("HTTP interruption shows a tiny animated, touch-through icon even while WebSocket is ready", async () => {
-  const screen = await render(<RunnerConnectionIndicator enabled connectionInterrupted />);
+  const screen = await render(<Indicators enabled connectionInterrupted />);
   const overlay = screen.getByTestId("runner-connection-indicator");
   expect(overlay.props.pointerEvents).toBe("none");
   expect(StyleSheet.flatten(overlay.props.style)).toMatchObject({ position: "absolute", top: 0, left: 0, zIndex: 20_000 });
-  const spinner = screen.getByLabelText("Runner に接続中");
+  expect(screen.getByTestId("session-sync-ring")).toBeTruthy();
+  const spinner = within(overlay).getByLabelText("Runner に接続中");
   expect(spinner.props.animating).not.toBe(false);
   expect(StyleSheet.flatten(spinner.props.style)).toMatchObject({ width: 12, height: 12, transform: [{ scale: 0.6 }] });
-  await screen.rerender(<RunnerConnectionIndicator enabled connectionInterrupted={false} />);
+  await screen.rerender(<Indicators enabled connectionInterrupted={false} />);
   expect(screen.queryByTestId("runner-connection-indicator")).toBeNull();
+});
+
+test("history sync drives only the visible menu gauge and stays active across connection changes", async () => {
+  const screen = await render(<Indicators enabled connectionInterrupted={false} syncingHistory />);
+  expect(screen.getByTestId("runner-connection-indicator")).toBeTruthy();
+  expect(screen.getByTestId("session-sync-ring").props.accessibilityLabel).toBe("チャット履歴を同期中");
+  expect(screen.queryByTestId("session-sync-bar")).toBeNull();
+  await screen.rerender(<Indicators enabled connectionInterrupted syncingHistory drawerOpen />);
+  expect(screen.queryByTestId("session-sync-ring")).toBeNull();
+  expect(screen.getByTestId("session-sync-bar").props.accessibilityLabel).toBe("Runner に接続中");
+  await screen.rerender(<Indicators enabled connectionInterrupted={false} syncingHistory drawerOpen />);
+  expect(screen.getByTestId("session-sync-bar").props.accessibilityLabel).toBe("チャット履歴を同期中");
+  await screen.rerender(<Indicators enabled connectionInterrupted={false} drawerOpen />);
+  expect(screen.queryByTestId("runner-connection-indicator")).toBeNull();
+  expect(screen.queryByTestId("session-sync-bar")).toBeNull();
 });
 
 test.each<RunnerWsConnectionState>(["connecting", "handshaking", "reconnecting"])("shows existing WebSocket %s state", async (state) => {
   mockConnectionState = state;
-  const screen = await render(<RunnerConnectionIndicator enabled connectionInterrupted={false} />);
+  const screen = await render(<Indicators enabled connectionInterrupted={false} />);
   expect(screen.getByTestId("runner-connection-indicator")).toBeTruthy();
-  await screen.rerender(<RunnerConnectionIndicator enabled={false} connectionInterrupted />);
+  expect(screen.getByTestId("session-sync-ring")).toBeTruthy();
+  await screen.rerender(<Indicators enabled={false} connectionInterrupted syncingHistory />);
+  expect(screen.queryByTestId("session-sync-ring")).toBeNull();
   expect(screen.queryByTestId("runner-connection-indicator")).toBeNull();
 });
 
 test.each<RunnerWsConnectionState>(["idle", "ready", "background", "stopped"])("does not animate for WebSocket %s alone", async (state) => {
   mockConnectionState = state;
-  const screen = await render(<RunnerConnectionIndicator enabled connectionInterrupted={false} />);
+  const screen = await render(<Indicators enabled connectionInterrupted={false} />);
   expect(screen.queryByTestId("runner-connection-indicator")).toBeNull();
 });
 
@@ -71,7 +104,7 @@ describe("connection recovery", () => {
     function Chat() { useEffect(() => { mount(); return unmount; }, []); return <Text>open chat</Text>; }
     const content = () => <>
       <Chat />
-      <RunnerConnectionIndicator enabled connectionInterrupted={false} />
+      <Indicators enabled connectionInterrupted={false} />
       <RunnerConnectionRecovery enabled><Text>reconnect screen</Text></RunnerConnectionRecovery>
     </>;
     const screen = await render(content());
@@ -92,7 +125,7 @@ describe("connection recovery", () => {
     const retry = jest.fn();
     const dismiss = jest.spyOn(Keyboard, "dismiss").mockImplementation(() => {});
     const content = () => <>
-      <RunnerConnectionIndicator enabled connectionInterrupted />
+      <Indicators enabled connectionInterrupted />
       <RunnerConnectionRecovery enabled><Pressable onPress={retry}><Text>retry connection</Text></Pressable></RunnerConnectionRecovery>
     </>;
     mockConnectionState = "reconnecting";

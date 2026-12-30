@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Alert, Keyboard, SafeAreaView, StyleSheet, View } from "react-native";
 import { useRunnerWebSocketManager, useRunnerWebSocketSnapshot } from "./RunnerWebSocketContext";
 import { useVisualTheme } from "../app/theme/VisualThemeContext";
@@ -42,14 +42,26 @@ export function RunnerConnectionRecovery({ enabled, children }: { enabled: boole
   </AppModal>;
 }
 
-export function RunnerConnectionIndicator({ enabled, connectionInterrupted }: {
+export const RunnerActivityContext = createContext<string | null>(null);
+
+export function RunnerActivityProvider({ enabled, connectionInterrupted, syncingHistory, children }: {
   enabled: boolean;
   connectionInterrupted: boolean;
+  syncingHistory: boolean;
+  children: ReactNode;
 }) {
   const { connectionState } = useRunnerWebSocketSnapshot();
-  const { theme } = useVisualTheme();
   const connecting = connectionState === "connecting" || connectionState === "handshaking" || connectionState === "reconnecting";
-  if (!enabled || (!connectionInterrupted && !connecting)) return null;
+  const label = !enabled ? null
+    : connectionInterrupted || connecting ? "Runner に接続中"
+    : syncingHistory ? "チャット履歴を同期中" : null;
+  return <RunnerActivityContext.Provider value={label}>{children}</RunnerActivityContext.Provider>;
+}
+
+export function RunnerConnectionIndicator() {
+  const label = useContext(RunnerActivityContext);
+  const { theme } = useVisualTheme();
+  if (!label) return null;
 
   return (
     <SafeAreaView pointerEvents="none" style={styles.overlay} testID="runner-connection-indicator">
@@ -58,7 +70,7 @@ export function RunnerConnectionIndicator({ enabled, connectionInterrupted }: {
           size="small"
           color={theme.colors.iconSecondary}
           style={styles.spinner}
-          accessibilityLabel="Runner に接続中"
+          accessibilityLabel={label}
         />
       </View>
     </SafeAreaView>

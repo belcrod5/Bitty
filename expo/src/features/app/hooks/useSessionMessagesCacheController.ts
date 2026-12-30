@@ -1,6 +1,6 @@
 import type { RunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketManager";
 import * as FileSystem from "expo-file-system/legacy";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import * as Crypto from "expo-crypto";
 import { requestChatMedia } from "../utils/chatMedia";
 import type { MediaIdentity } from "../../agent/media";
@@ -644,7 +644,7 @@ export function useSessionMessagesCacheController(options: {
   runnerUrl?: string; runnerToken?: string; manager?: RunnerWebSocketManager;
   fetchSessionMessages: FetchRunnerSessionMessagesFn;
   onSessionDiagLog?: SessionDiagLogFn;
-}): SessionMessagesCacheController {
+}): SessionMessagesCacheController & { syncingHistory: boolean } {
   const generation = useSyncExternalStore(options.manager?.subscribeSnapshot || (() => () => {}), () => {
     const snapshot = options.manager?.getSnapshot?.();
     return `${snapshot?.connectionScopeGeneration ?? 0}:${snapshot?.generation ?? 0}`;
@@ -696,46 +696,67 @@ export function useSessionMessagesCacheController(options: {
     active.current = { runner, connection, cacheScope, controller };
   }
   const initial = active.current;
-  return useMemo<SessionMessagesCacheController>(() => ({
-    flushPendingWrites: initial.controller.flushPendingWrites,
-    sessionPreviews: initial.controller.sessionPreviews,
-    async fetchRunnerSessionMessagesCached(sessionId, directory, readOptions) {
+  const [syncs, setSyncs] = useState<Array<() => boolean>>([]);
+  const fetchRunnerSessionMessagesCached = useCallback<SessionMessagesCacheController["fetchRunnerSessionMessagesCached"]>(
+    async (sessionId, directory, options) => {
+      // 同じ履歴を並行して開く場合も、再試行や全文取得を含む読み込みごとに追跡する。
+      const isCurrent = () => active.current?.runner === initial.runner && (options?.isCurrentHydration?.() ?? true);
+      let syncing = false;
+      const readOptions: HistoryReadOptions = {
+        ...options,
+        onCached(rows) {
+          if (!syncing && isCurrent()) {
+            syncing = true;
+            setSyncs((pending) => [...pending, isCurrent]);
+          }
+          options?.onCached?.(rows);
+        },
+      };
       let current = initial;
       let ownerScope = initial.cacheScope;
       // 復帰時はWS再接続と所有者の確認で順にキャッシュが切り替わる。
       // 古い結果は破棄し、まだ開こうとしているパネルだけ現行の接続で読み直す。
       let scopeChanges = 0;
       let retries = 0;
-      for (;;) {
-        if (current.cacheScope === null && verification.current && readOptions?.isCurrentHydration) {
-          await verification.current;
-          if (!readOptions.isCurrentHydration()) throw makeCodedError("stale_cache_scope", "Panel dismissed");
-          if (active.current?.connection === current.connection) current = active.current;
-        }
-        // A request can learn its owner after startup. Never retry it as another or unverified owner.
-        ownerScope ??= current.cacheScope;
-        if (ownerScope && current.cacheScope !== ownerScope) {
-          throw makeCodedError("stale_cache_scope", "History owner changed");
-        }
-        try {
-          return await current.controller.fetchRunnerSessionMessagesCached(sessionId, directory, readOptions);
-        } catch (error) {
-          if (!readOptions?.isCurrentHydration?.()) throw error;
-          if (errorCode(error) === "stale_cache_scope") {
-            if (scopeChanges >= 2 || active.current === current) throw error;
-            scopeChanges++;
-          } else {
-            const delay = HISTORY_RETRY_DELAYS_MS[retries];
-            if (!delay || !readOptions.waitForRetry || !isTransientHistoryError(error)) throw error;
-            await readOptions.waitForRetry(delay);
-            if (!readOptions.isCurrentHydration()) throw error;
-            retries++;
+      try {
+        for (;;) {
+          if (current.cacheScope === null && verification.current && readOptions.isCurrentHydration) {
+            await verification.current;
+            if (!readOptions.isCurrentHydration()) throw makeCodedError("stale_cache_scope", "Panel dismissed");
+            if (active.current?.connection === current.connection) current = active.current;
           }
-          const next = active.current;
-          if (!next || next.runner !== initial.runner) throw error;
-          current = next;
+          // A request can learn its owner after startup. Never retry it as another or unverified owner.
+          ownerScope ??= current.cacheScope;
+          if (ownerScope && current.cacheScope !== ownerScope) {
+            throw makeCodedError("stale_cache_scope", "History owner changed");
+          }
+          try {
+            return await current.controller.fetchRunnerSessionMessagesCached(sessionId, directory, readOptions);
+          } catch (error) {
+            if (!readOptions.isCurrentHydration?.()) throw error;
+            if (errorCode(error) === "stale_cache_scope") {
+              if (scopeChanges >= 2 || active.current === current) throw error;
+              scopeChanges++;
+            } else {
+              const delay = HISTORY_RETRY_DELAYS_MS[retries];
+              if (!delay || !readOptions.waitForRetry || !isTransientHistoryError(error)) throw error;
+              await readOptions.waitForRetry(delay);
+              if (!readOptions.isCurrentHydration()) throw error;
+              retries++;
+            }
+            const next = active.current;
+            if (!next || next.runner !== initial.runner) throw error;
+            current = next;
+          }
         }
+      } finally {
+        if (syncing) setSyncs((pending) => pending.filter((read) => read !== isCurrent));
       }
-    },
-  }), [initial]);
+    }, [initial]);
+  return {
+    flushPendingWrites: initial.controller.flushPendingWrites,
+    sessionPreviews: initial.controller.sessionPreviews,
+    fetchRunnerSessionMessagesCached,
+    syncingHistory: syncs.some((isCurrent) => isCurrent()),
+  };
 }
