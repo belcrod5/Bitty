@@ -131,6 +131,7 @@ jest.mock("@shopify/react-native-skia", () => {
         })),
     ]);
   return {
+    BlurMask: Stub,
     Canvas: CanvasStub,
     Circle: Stub,
     Group: Stub,
@@ -428,7 +429,7 @@ const mockDefaultSession = {
   unread: false,
   needsAttention: false,
   isResponding: false,
-  waitingForUserInput: false,
+  pendingInput: undefined as "blocking" | "async" | undefined,
   hasScheduledExecution: false,
   activityTrail: [] as Array<{
     kind: "reading" | "writing" | "thinking" | "web";
@@ -589,7 +590,8 @@ test.each([false, true])("edge arrows follow the camera and move to the nearest 
   const target = (cardId: string, col: number, row: number) => ({
     ...mockDefaultSession, cardId, col, row, title: cardId, sessionId: cardId, needsAttention: true,
   });
-  mockSessions = [target("far", 5, 1), target("near", 3, 1), target("corner", -3, -3), target("partial", 2, 1)];
+  const far = target("far", 5, 1);
+  mockSessions = [{ ...far, pendingInput: "blocking" }, target("near", 3, 1), target("corner", -3, -3), target("partial", 2, 1)];
   const open = jest.fn();
   const reanimated = require("react-native-reanimated");
   const reaction = jest.spyOn(reanimated, "useAnimatedReaction");
@@ -607,7 +609,15 @@ test.each([false, true])("edge arrows follow the camera and move to the nearest 
       nativeEvent: { layout: { x: 6, y: 54, width: 788, height: 480 } },
     });
     await project();
+    const paused = screen.getByLabelText("回答待ちのパネル「far」へ移動、同じ方向に2件");
+    const chevrons = within(paused).getAllByText("chevron-forward");
+    expect(chevrons).toHaveLength(2);
+    expect(chevrons[0].props.style.color).toBe(VISUAL_THEMES.standard.colors.warningBorderStrong);
+    mockSessions = [far, ...mockSessions.slice(1)];
+    await screen.rerender(<SkiaMiniBoardScreen onStartNewSessionInDirectory={jest.fn()} openSessionHistoryPopup={open} />);
+    await project();
     const right = screen.getByLabelText("重要なパネル「near」へ移動、同じ方向に2件");
+    expect(within(right).getAllByText("chevron-forward")[0].props.style.color).toBe(VISUAL_THEMES.standard.colors.primaryAction);
     expect(StyleSheet.flatten(right.props.style)).toMatchObject({ left: 744, top: 218 });
     expect(StyleSheet.flatten(screen.getByTestId("skia-attention-arrow-corner").props.style))
       .toMatchObject({ left: 0, top: 0 });
@@ -2246,17 +2256,30 @@ test.each(["standard", "cyberpunk"] as const)("uses %s progress color for the st
 
   const warning = VISUAL_THEMES[themeId].tones.warning;
   globals.__skiaBoardRRectPaints = [];
-  mockSessions = [{ ...mockSessions[0], waitingForUserInput: true }];
+  mockSessions = [{ ...mockSessions[0], pendingInput: "blocking", needsAttention: true }];
   await screen.rerender(tree());
   expect(screen.getByTestId("skia-text:回答待ち")).toBeTruthy();
+  expect(screen.getByTestId("skia-text:作業停止中")).toBeTruthy();
+  expect(screen.getByTestId("skia-text:?")).toBeTruthy();
+  const strong = VISUAL_THEMES[themeId].colors.warningBorderStrong;
+  expect(screen.getByTestId(`skia-outline:${strong}`)).toBeTruthy();
   expect(globals.__skiaBoardRRectPaints).toContainEqual(expect.objectContaining({ color: warning.background }));
-  expect(globals.__skiaBoardRRectPaints).toContainEqual(expect.objectContaining({ color: warning.border }));
+  expect(globals.__skiaBoardRRectPaints).toContainEqual(expect.objectContaining({ color: strong }));
   expect(globals.__skiaBoardRRectPaints).not.toContainEqual({ color: effectColor, alpha: 0.24 });
 
   globals.__skiaBoardRRectPaints = [];
-  mockSessions = [{ ...mockSessions[0], waitingForUserInput: false }];
+  mockSessions = [{ ...mockSessions[0], pendingInput: "async", needsAttention: false }];
+  await screen.rerender(tree());
+  expect(screen.queryByTestId(`skia-outline:${strong}`)).toBeNull();
+  expect(screen.getByTestId("skia-text:回答可能")).toBeTruthy();
+  expect(screen.getByTestId("skia-text:作業継続中")).toBeTruthy();
+  expect(screen.getByTestId("skia-text:?")).toBeTruthy();
+
+  mockSessions = [{ ...mockSessions[0], pendingInput: undefined }];
   await screen.rerender(tree());
   expect(screen.queryByTestId("skia-text:回答待ち")).toBeNull();
+  expect(screen.queryByTestId("skia-text:回答可能")).toBeNull();
+  expect(screen.queryByTestId("skia-text:?")).toBeNull();
   expect(screen.getByTestId("skia-text:1分前")).toBeTruthy();
   expect(globals.__skiaBoardRRectPaints).toContainEqual({ color: effectColor, alpha: 0.24 });
 

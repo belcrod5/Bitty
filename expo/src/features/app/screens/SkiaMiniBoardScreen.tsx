@@ -17,6 +17,7 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import {
+  BlurMask,
   Canvas,
   ClipOp,
   createPicture,
@@ -464,8 +465,15 @@ const BoardCard = memo(function BoardCard({
       : item.subagentLoading
         ? "..."
         : item.subagentTotalCount === undefined ? "—" : `${item.subagentRunningCount}/${item.subagentTotalCount}`;
-  const waitingForUserInput = item.kind === "session" && item.waitingForUserInput;
-  const answerLabelWidth = waitingForUserInput ? 4 * bodyFontSize + 4 : 0;
+  const pendingInput = item.kind === "session" ? item.pendingInput : undefined;
+  const blocking = pendingInput === "blocking";
+  const questionTone = pendingInput === "async" ? theme.tones.info : theme.tones.warning;
+  const footer = pendingInput === "async" ? "回答可能" : pendingInput ? "回答待ち"
+    : item.kind === "session" ? item.updatedAtLabel : "";
+  const answerStatus = blocking ? "作業停止中" : pendingInput === "async" ? "作業継続中" : "";
+  // Reserve space for the subagent count even at minimum card width.
+  const footerSize = pendingInput ? Math.min(bodyFontSize, (cardWidth - 76) / (footer.length + answerStatus.length)) : bodyFontSize;
+  const answerLabelWidth = pendingInput ? (footer.length + answerStatus.length) * footerSize + 8 : 0;
   const subagentTextWidth = useMemo(
     () => subagentText ? Math.min(paragraphTextWidth(subagentText, bodyFontSize), cardWidth - 54 - answerLabelWidth) : 0,
     [bodyFontSize, subagentText, cardWidth, answerLabelWidth],
@@ -478,7 +486,6 @@ const BoardCard = memo(function BoardCard({
   const header = item.kind === "session" ? item.directoryName : "";
   const title = item.kind === "session" ? item.title : item.name;
   const detail = item.kind === "session" ? "" : skiaBoardCardDirectory(item);
-  const footer = waitingForUserInput ? "回答待ち" : item.kind === "session" ? item.updatedAtLabel : "";
   const isSession = item.kind === "session";
   const isResponding = isSession && item.isResponding;
   const hasScheduledExecution = isSession && item.hasScheduledExecution;
@@ -536,12 +543,12 @@ const BoardCard = memo(function BoardCard({
           };
 
           drawCardRect(2, 4, fillPaint(theme.colors.shadow, 0.16));
-          drawCardRect(0, 0, fillPaint(waitingForUserInput ? theme.tones.warning.background : theme.board.cardSurface));
-          if (isResponding && !waitingForUserInput) {
+          drawCardRect(0, 0, fillPaint(blocking ? questionTone.background : theme.board.cardSurface));
+          if (isResponding && !pendingInput) {
             drawCardRect(0, 0, fillPaint(theme.tones.progress.border, 0.24));
           }
-          drawCardRect(0, 0, waitingForUserInput
-            ? strokePaint(theme.tones.warning.border, theme.borders.focus)
+          drawCardRect(0, 0, blocking
+            ? strokePaint(theme.colors.warningBorderStrong, theme.borders.focus)
             : strokePaint(theme.board.cardBorder, theme.borders.thin));
           if (!isSession) {
             if (boardImage) {
@@ -591,6 +598,12 @@ const BoardCard = memo(function BoardCard({
             canvas.restore();
             return;
           }
+          if (pendingInput) {
+            const x = cardWidth - (activityBadges.length ? 25 : 14);
+            canvas.drawCircle(x, 3, 12, fillPaint(theme.board.cardSurface));
+            canvas.drawCircle(x, 3, 10.5, fillPaint(blocking ? theme.colors.warningBorderStrong : questionTone.foreground));
+            drawText("?", x - 4, -6, 14, { fontSize: 14, bold: true, color: theme.colors.textOnAccent });
+          }
           if (showUnread) {
             canvas.drawCircle(cardWidth - 10, 40, 4, fillPaint(theme.colors.accent));
           }
@@ -624,14 +637,18 @@ const BoardCard = memo(function BoardCard({
             });
           });
           canvas.drawLine(16, 88, cardWidth - 16, 88, strokePaint(theme.colors.borderSubtle, theme.borders.thin));
-          drawText(footer, 16, 100 - bodyFontSize, answerLabelWidth || Math.max(20, footerRightStart - 24), {
-            fontSize: bodyFontSize,
-            bold: waitingForUserInput,
-            color: waitingForUserInput ? theme.tones.warning.foreground : cardMutedTextColor,
+          drawText(footer, 16, 100 - footerSize, answerLabelWidth || Math.max(20, footerRightStart - 24), {
+            fontSize: footerSize, bold: Boolean(pendingInput),
+            color: pendingInput ? questionTone.foreground : cardMutedTextColor,
           });
+          if (answerStatus) {
+            drawText(answerStatus, 22 + footer.length * footerSize, 100 - footerSize, answerStatus.length * footerSize + 2, {
+              fontSize: footerSize, color: theme.colors.textSecondary,
+            });
+          }
           activityTrail.forEach((activity, iconIndex) => {
             const x = footerRightStart + iconIndex * 15;
-            if (waitingForUserInput && x < 20 + answerLabelWidth) return;
+            if (pendingInput && x < 20 + answerLabelWidth) return;
             drawFooterIcon(
               activity.kind,
               x,
@@ -671,7 +688,7 @@ const BoardCard = memo(function BoardCard({
           });
           // カード枠と影が矩形の外へはみ出すため、記録範囲に余白を持たせる。
         },
-        activityBadges.length
+        activityBadges.length || pendingInput
           ? Skia.XYWHRect(-24, -24, cardWidth + 58, cardHeight + 34)
           : Skia.XYWHRect(-2, -2, cardWidth + 8, cardHeight + 10),
       ),
@@ -679,7 +696,11 @@ const BoardCard = memo(function BoardCard({
       // activityTrailは内容ベースのactivityTrailKeyで代表する(参照は毎回変わるため)。
       activityTrailKey,
       activityBadgeKey,
-      waitingForUserInput,
+      pendingInput,
+      blocking,
+      questionTone,
+      answerStatus,
+      footerSize,
       answerLabelWidth,
       bodyFontSize,
       boardImage,
@@ -710,8 +731,14 @@ const BoardCard = memo(function BoardCard({
 
   return (
     <Group transform={transform}>
+      {blocking && (
+        <RoundedRect x={0} y={0} width={cardWidth} height={cardHeight} r={14}
+          style="stroke" strokeWidth={7} color={theme.colors.warningBorderStrong} opacity={attentionOpacity}>
+          <BlurMask blur={5} style="normal" />
+        </RoundedRect>
+      )}
       <Picture picture={picture} />
-      {isSession && item.needsAttention ? (
+      {isSession && item.needsAttention && !blocking ? (
         <RoundedRect
           x={4} y={4} width={cardWidth - 8} height={cardHeight - 8} r={11}
           style="stroke" strokeWidth={5}
@@ -841,7 +868,8 @@ export function SkiaMiniBoardScreen({
   } = useSkiaMiniChatSessions();
   const attentionOpacity = useSharedValue(1);
   const attentionTargets = useMemo(() => items.flatMap((item, index) =>
-    item.kind === "session" && item.needsAttention ? [{ index, cardId: item.cardId, title: item.title }] : []
+    item.kind === "session" && item.needsAttention
+      ? [{ index, cardId: item.cardId, title: item.title, blocking: item.pendingInput === "blocking" }] : []
   ), [items]);
   const pulseAttention = activeScreen === "skia_board" && reduceMotion === false && attentionTargets.length > 0;
   useEffect(() => {
