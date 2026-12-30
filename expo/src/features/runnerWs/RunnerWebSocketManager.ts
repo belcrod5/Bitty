@@ -194,6 +194,7 @@ export class RunnerWebSocketManager {
   private connectionId: string | undefined;
   private generation = 0;
   private supportedControlEvents: string[] = [];
+  private restartFailure?: RunnerWsConnectionSnapshot["restartFailure"];
   private connectionOptionsGeneration = 0;
   private connectionScopeGeneration = 0;
   private blockedAuthGeneration: number | null = null;
@@ -750,8 +751,14 @@ export class RunnerWebSocketManager {
     const payload = message.payload && typeof message.payload === "object" && !Array.isArray(message.payload)
       ? message.payload as Record<string, unknown>
       : {};
-    if (message.op === "ready") this.supportedControlEvents = Array.isArray(payload.supportedControlEvents)
-      ? payload.supportedControlEvents.filter((event): event is string => typeof event === "string") : [];
+    if (message.op === "ready") {
+      this.supportedControlEvents = Array.isArray(payload.supportedControlEvents)
+        ? payload.supportedControlEvents.filter((event): event is string => typeof event === "string") : [];
+      const { id, at, stage } = (payload.restartFailure ?? {}) as Record<string, unknown>;
+      this.restartFailure = typeof id === "string" && id && typeof at === "string" && Number.isFinite(Date.parse(at))
+        && (stage === "prepare" || stage === "handoff" || stage === "codex" || stage === "runner")
+        ? { id, at, stage } : undefined;
+    }
     const connectionId = normalizeText(payload.connectionId);
     const sessionId = normalizeText(message.sessionId);
     if (connectionId || sessionId) {
@@ -1067,6 +1074,7 @@ export class RunnerWebSocketManager {
       lastPingRttMs: this.lastPingRttMs,
       serverStatus: this.serverStatus,
       supportedControlEvents: [...this.supportedControlEvents],
+      restartFailure: this.restartFailure,
     };
   }
 

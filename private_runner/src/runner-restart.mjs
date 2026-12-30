@@ -1,8 +1,36 @@
 import { execFileSync, spawn } from "node:child_process";
-import { accessSync, closeSync, constants, existsSync, openSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import {
+  accessSync, closeSync, constants, existsSync, openSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { parseEnv } from "node:util";
 import { agentError } from "./agent/agent-protocol.mjs";
+
+const failureStages = new Set(["prepare", "handoff", "codex", "runner"]);
+const failurePath = root => path.join(root, "private_runner/logs/runner-restart-failure.json");
+
+// The successor may never reach the point where its control socket is available.
+export function recordRestartFailure(root, stage) {
+  if (!failureStages.has(stage)) return;
+  const failure = { id: randomUUID(), at: new Date().toISOString(), stage };
+  const file = failurePath(root);
+  try {
+    // Bootstrap owns the logs symlink. Creating a local directory here would block it.
+    writeFileSync(file + "." + failure.id, JSON.stringify(failure), { mode: 0o600, flag: "wx" });
+    renameSync(file + "." + failure.id, file);
+  } catch {
+    console.warn("[runner] could not save restart failure");
+  }
+}
+
+function latestFailure(root) {
+  try {
+    const { id, at, stage } = JSON.parse(readFileSync(failurePath(root), "utf8"));
+    if (typeof id === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id)
+      && typeof at === "string" && new Date(at).toISOString() === at && failureStages.has(stage)) return { id, at, stage };
+  } catch { /* Missing or incomplete history must never block a connection. */ }
+}
 
 // Only the fixed entry point in the main checkout or a registered sibling
 // sharing this Runner's state may be launched. Check again at handoff.
@@ -70,9 +98,11 @@ export function createRunnerRestart({ root, busy }) {
       timer = null;
       if (scheduled !== request || pending || busy()) return;
       scheduled.state = "starting";
+      const previousFailure = latestFailure(root)?.id;
       function failed() {
         if (request !== scheduled || scheduled.state !== "starting") return;
         scheduled.state = "failed";
+        if (latestFailure(root)?.id === previousFailure) recordRestartFailure(root, "handoff");
         console.warn("[runner] restart handoff failed, check run-local.log");
       }
       try {
@@ -89,6 +119,24 @@ export function createRunnerRestart({ root, busy }) {
 
   return {
     changed,
+    unreadFailure() {
+      const failure = latestFailure(root);
+      if (!failure) return;
+      try {
+        if (readFileSync(failurePath(root) + ".ack", "utf8") === failure.id) return;
+      } catch { /* No acknowledgement yet. */ }
+      return failure;
+    },
+    acknowledgeFailure(id) {
+      if (typeof id !== "string" || latestFailure(root)?.id !== id) return;
+      // A separate acknowledgement cannot delete a newer failure recorded by the launcher.
+      try {
+        writeFileSync(failurePath(root) + ".ack", id, {
+          mode: 0o600,
+          flag: constants.O_CREAT | constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW,
+        });
+      } catch { console.warn("[runner] could not acknowledge restart failure"); }
+    },
     beginOperation() {
       if (closed || request?.state === "starting") throw agentError("backend_unavailable", "Runner is restarting", { retryable: true });
       pending++;

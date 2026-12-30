@@ -8,6 +8,18 @@ WORKSPACE_ROOT="$(cd "$PROJECT_ROOT/../.." && pwd)"
 LOCAL_NODE_BIN="$WORKSPACE_ROOT/.local/node-v24.14.1-darwin-x64/bin"
 BOOTSTRAP_LOCAL_SCRIPT="$PROJECT_ROOT/scripts/worktree/bootstrap-local.sh"
 
+restart_stage=prepare
+report_restart_failure() {
+  if [[ "${notify_restart:-0}" == 1 ]]; then
+    node "$SCRIPT_DIR/tools/notify-operation.mjs" runner-failure "$restart_stage" >&2 || :
+  fi
+}
+notify_restart=0
+if [[ "${BITTY_RUNNER_LOGIN:-0}" != 1 && ( " $* " == *" restart "* || "${RUN_LOCAL_NOTIFY_RESTART:-0}" == 1 ) ]]; then
+  notify_restart=1
+  trap 'if [[ $? != 0 ]]; then report_restart_failure; fi' EXIT
+fi
+
 # Ensure server.mjs path resolution is stable regardless of invocation directory.
 cd "$PROJECT_ROOT"
 
@@ -865,6 +877,8 @@ if [ "$RUN_LOCAL_COMMAND" = "restart" ]; then
   else
     run_stop 0
   fi
+  # A non-foreground restart can re-exec this script as start.
+  if [ "$notify_restart" = 1 ]; then export RUN_LOCAL_NOTIFY_RESTART=1; fi
   RUN_LOCAL_COMMAND="start"
 fi
 
@@ -880,6 +894,7 @@ unset RUN_LOCAL_INTERNAL_LAUNCH
 unset RUN_LOCAL_DEFERRED_RESTART
 unset RUN_LOCAL_RESTART_DETACHED
 unset RUN_LOCAL_RESTART_DELAY_SEC
+unset RUN_LOCAL_NOTIFY_RESTART
 
 CODEX_REUSED=0
 RUNNER_REUSED=0
@@ -954,7 +969,8 @@ cleanup() {
   fi
   rm -f "$RUNNER_TOKEN_FILE"
 }
-trap cleanup EXIT INT TERM
+trap 'if [[ $? != 0 ]]; then report_restart_failure; fi; cleanup' EXIT
+trap cleanup INT TERM
 
 if [ "$CLOUDFLARE_TUNNEL_ENABLE" = "1" ]; then
   mkdir -p "$SCRIPT_DIR/logs"
@@ -966,6 +982,7 @@ fi
 
 if [ "$CODEX_ENABLE" = "1" ] && [ "$CODEX_REUSED" != "1" ]; then
   # Read-only resumes can load a thread before its turn owner; feature flags are fixed at first load.
+  restart_stage=codex
   CODEX_CMD=(codex app-server --listen "$CODEX_APP_SERVER_LISTEN" -c features.default_mode_request_user_input=true)
   if [ -n "$CODEX_APP_SERVER_WS_AUTH" ]; then
     CODEX_CMD+=(--ws-auth "$CODEX_APP_SERVER_WS_AUTH")
@@ -1019,6 +1036,7 @@ if [ "$CODEX_ENABLE" = "1" ] && [ "$CODEX_REUSED" != "1" ]; then
 fi
 
 if [ "$RUNNER_ENABLE" = "1" ] && [ "$RUNNER_REUSED" != "1" ]; then
+  restart_stage=runner
   (
     export RUNNER_LOG_REQUESTS
     export PORT="$RUNNER_PORT"
@@ -1057,7 +1075,7 @@ if [ "$RUNNER_ENABLE" = "1" ]; then
     STARTED_MSG="${STARTED_MSG} runner pid=${RUNNER_PID}"
   fi
 fi
-if [ "$managed_app" = 1 ]; then
+if [ "$managed_app" = 1 ] || { [ "$notify_restart" = 1 ] && [ -n "$RUNNER_PID" ]; }; then
   runner_ready=0
   for _ in {1..50}; do
     kill -0 "$RUNNER_PID" 2>/dev/null || break
@@ -1069,11 +1087,17 @@ if [ "$managed_app" = 1 ]; then
   done
   if [ "$runner_ready" != 1 ]; then
     echo "[run-local] Runner did not become healthy" >&2
-    exit 1
+    if [ "$managed_app" = 1 ]; then exit 1; fi
+    report_restart_failure
+  elif [ "$managed_app" = 1 ]; then
+    printf '1' >&3
+    exec 3>&-
   fi
-  printf '1' >&3
-  exec 3>&-
+  if [ "$runner_ready" = 1 ] && [ "$notify_restart" = 1 ]; then
+    node "$SCRIPT_DIR/tools/notify-operation.mjs" runner-restart </dev/null >&2 &
+  fi
 fi
+notify_restart=0
 echo "$STARTED_MSG" >&2
 print_runner_pairing_qr
 

@@ -82,11 +82,11 @@ export async function registerPushDevice({
 }
 
 export function resolveForegroundNotificationBehavior(categoryIdentifier?: string | null) {
-  const failed = categoryIdentifier === "SCHEDULE_FAILED";
+  const show = categoryIdentifier === "SCHEDULE_FAILED" || categoryIdentifier === "OPERATION_COMPLETED";
   return {
-    shouldShowBanner: failed,
-    shouldShowList: failed,
-    shouldPlaySound: failed,
+    shouldShowBanner: show,
+    shouldShowList: show,
+    shouldPlaySound: show,
     shouldSetBadge: true,
   };
 }
