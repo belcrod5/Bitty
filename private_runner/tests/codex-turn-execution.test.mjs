@@ -188,6 +188,7 @@ test("Codex goal commands use only the active turn's text and client, once per t
     assert.deepEqual(first, second);
     const context = client.calls.findLast(({ method }) => method === "turn/start").params.additionalContext;
     assert.equal(context["bitty.appControl"].value, first.status === "goal_command_required" ? "ordinary" : "goal help");
+    assert.equal(Object.hasOwn(context, "bitty.questions"), first.status === "goal_command_required");
     for (const listener of client.listeners) listener("turn/completed", { threadId, turnId: "turn-1", turn: { status: "completed" } });
     assert.equal((await execute()).status, "context_expired");
     completion.resolve();
@@ -298,6 +299,12 @@ test("regular chat accepts repeated text and only the latest question, preservin
       if (type === "turn.started") started.resolve();
     } });
   await started.promise;
+  const params = client.calls.find(({ method }) => method === "turn/start").params;
+  const guidance = params.additionalContext["bitty.questions"];
+  assert.equal(guidance.kind, "application");
+  assert.match(guidance.value, /25文字以内.*2〜3個.*15文字以内/);
+  assert.match(guidance.value, /1操作1問/);
+  assert.equal(params.input[0].text, "ask");
   const notify = (item) => {
     for (const listener of client.listeners) listener("item/completed", { threadId: "thread-new", turnId: "turn-1", item });
   };

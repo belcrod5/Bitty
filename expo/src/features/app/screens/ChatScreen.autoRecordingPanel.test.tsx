@@ -1567,12 +1567,16 @@ describe("ChatScreen voice input", () => {
         isSecret: false, options: [{ label: "A", description: "First" }] }] }] };
     mockRenderMessageRows = true; mockPanelResponding = true;
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
-    expect(within(screen.getByTestId("chat-composer")).getByText("作業停止中")).toBeTruthy();
+    expect(within(screen.getByTestId("chat-composer")).getByText("回答待ち・作業停止中")).toBeTruthy();
     expect(screen.queryByText("次へ")).toBeNull();
     await fireEvent.press(screen.getByText("A"));
     expect(respond).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText("Which?")).toBeNull();
+    await fireEvent.press(screen.getByText("自由に入力"));
+    expect(screen.getByRole("radio", { checked: true })).toHaveTextContent(/First/);
+    expect(screen.getByText("回答を送信")).toBeEnabled();
     await fireEvent.changeText(screen.getByLabelText("Which?"), "free-form answer");
-    await fireEvent.press(screen.getByText("回答する"));
+    await fireEvent.press(screen.getByText("回答を送信"));
     expect(respond).toHaveBeenCalledWith(mockChatInput.requests[0], { answers: { q1: { answers: ["free-form answer"] } } });
     expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
     expect(screen.getByTestId("chat-composer-input").props.value).toBe("");
@@ -1655,7 +1659,7 @@ describe("ChatScreen voice input", () => {
     }
   });
 
-  it("pages, collapses, retries and explicitly submits all blocking answers under their original ids", async () => {
+  it("collapses, retries and explicitly submits all blocking answers under their original ids", async () => {
     const respond = jest.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(undefined);
     const request = { ...replyRequest, questions: [
       { id: "a", header: "", question: "First?", isSecret: false, isOther: true, options: [{ label: "A", description: "Alpha" }] },
@@ -1666,27 +1670,25 @@ describe("ChatScreen voice input", () => {
     mockPanelResponding = true;
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
     await fireEvent.press(screen.getByText("A"));
-    expect(screen.getByText("2 / 3")).toBeTruthy();
+    expect(screen.getByText("1/3 回答済み")).toBeTruthy();
     expect(screen.getByLabelText("Second?").props.secureTextEntry).toBe(true);
     await fireEvent.changeText(screen.getByLabelText("Second?"), "secret");
-    await fireEvent.press(screen.getByText("回答待ち"));
+    await fireEvent.press(screen.getByText("回答待ち・作業停止中"));
     expect(screen.getByText("2/3 回答済み")).toBeTruthy();
     expect(screen.queryByLabelText("Second?")).toBeNull();
-    await fireEvent.press(screen.getByText("回答待ち"));
-    await fireEvent.press(screen.getByText("戻る"));
+    await fireEvent.press(screen.getByText("回答待ち・作業停止中"));
     expect(screen.getByRole("radio", { checked: true })).toHaveTextContent(/Alpha/);
+    await fireEvent.press(screen.getByText("自由に入力"));
     await fireEvent.changeText(screen.getByLabelText("First?"), "A");
     expect(screen.getByLabelText("First?").props.value).toBe("A");
     await fireEvent.changeText(screen.getByLabelText("First?"), "Apple");
-    await fireEvent.press(screen.getByText("次へ"));
     expect(screen.getByLabelText("Second?").props.value).toBe("secret");
-    await fireEvent.press(screen.getByText("次へ"));
-    expect(screen.getByText("まとめて回答する")).toBeDisabled();
+    expect(screen.getByText("回答を送信")).toBeDisabled();
     await fireEvent.press(screen.getByText("C"));
     expect(respond).not.toHaveBeenCalled();
-    await fireEvent.press(screen.getByText("まとめて回答する"));
+    await fireEvent.press(screen.getByText("回答を送信"));
     expect(screen.getByText("offline")).toBeTruthy();
-    await fireEvent.press(screen.getByText("まとめて回答する"));
+    await fireEvent.press(screen.getByText("回答を送信"));
     expect(respond).toHaveBeenCalledTimes(2);
     expect(respond).toHaveBeenLastCalledWith(request, { answers: {
       a: { answers: ["Apple"] }, b: { answers: ["secret"] }, c: { answers: ["C"] },
@@ -1696,39 +1698,29 @@ describe("ChatScreen voice input", () => {
     await screen.unmount();
   });
 
-  it("lets questions scroll vertically and recognizes the next horizontal swipe in either direction", async () => {
+  it("keeps both decisions visible and sends only the choices explicitly confirmed together", async () => {
     const respond = jest.fn();
     mockChatInput = { connected: true, error: undefined, retry: jest.fn(), respond, requests: [], replyRequest };
-    mockPanelResponding = true;
+    mockPanelResponding = mockRenderMessageRows = true;
     mockPanelConversationMessages = [{ id: "question", itemId: "question", role: "assistant", content: "Which?",
-      questions: [{ title: "First?", options: Array.from({ length: 15 }, (_, i) => String(i)) }, { title: "Second?" }] }];
+      questions: [{ title: "配信を更新？\n終了後に再起動", options: ["再起動を予約", "見送る"] },
+        { title: "iPhone を更新？", options: ["ビルドを予約", "見送る"] }] }];
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
-    const drag = async (dx: number, dy: number) => {
-      const panel = screen.getByTestId("chat-question-panel").props;
-      const move = (time: number, from: number, to: number) => ({
-        nativeEvent: { touches: [{}] },
-        touchHistory: { numberActiveTouches: 1, indexOfSingleActiveTouch: 0, mostRecentTimeStamp: time,
-          touchBank: [{ touchActive: true, currentTimeStamp: time, previousPageX: dx * from, previousPageY: dy * from,
-            currentPageX: dx * to, currentPageY: dy * to }] },
-      });
-      panel.onStartShouldSetResponderCapture(move(1, 0, 0));
-      const start = move(2, 0, 0.25);
-      if (!panel.onMoveShouldSetResponderCapture(start)) return false;
-      panel.onResponderGrant(start);
-      panel.onResponderMove(move(3, 0.25, 1));
-      await act(async () => panel.onResponderRelease({ nativeEvent: { touches: [] } }));
-      return true;
-    };
-    expect(await drag(5, -120)).toBe(false);
-    expect(await drag(-100, 0)).toBe(true);
-    expect(screen.getByText("2 / 2")).toBeTruthy();
-    expect(await drag(100, 0)).toBe(true);
-    expect(screen.getByText("1 / 2")).toBeTruthy();
+    expect(screen.getByText("配信を更新？")).toBeTruthy();
+    expect(screen.getByText("終了後に再起動")).toBeTruthy();
+    expect(screen.getByText("iPhone を更新？")).toBeTruthy();
+    expect(screen.queryByRole("radio", { checked: true })).toBeNull();
+    await fireEvent.press(screen.getByText("再起動を予約"));
+    expect(screen.getByText("回答を送信")).toBeDisabled();
+    await fireEvent.press(screen.getByLabelText("iPhone を更新？: 見送る"));
+    expect(screen.getAllByRole("radio", { checked: true })).toHaveLength(2);
     expect(respond).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByText("回答を送信"));
+    expect(respond).toHaveBeenCalledWith(replyRequest, { text: "配信を更新？\n終了後に再起動: 再起動を予約\niPhone を更新？: 見送る" });
     await screen.unmount();
   });
 
-  it("keeps paged async answers separate from the draft and uses it only after the turn ends", async () => {
+  it("keeps async answers separate from the draft and uses it only after the turn ends", async () => {
     const respond = jest.fn().mockRejectedValueOnce(new Error("offline"));
     mockChatInput = { connected: true, error: undefined, retry: jest.fn(), respond, requests: [], replyRequest };
     mockPanelResponding = true;
@@ -1736,19 +1728,19 @@ describe("ChatScreen voice input", () => {
       questions: [{ title: "Which?", options: ["A", "B"] }, { title: "Anything else?" }] }];
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
     const composer = within(screen.getByTestId("chat-composer"));
-    expect(composer.getByText("作業継続中")).toBeTruthy();
+    expect(composer.getByText("作業中・回答は任意")).toBeTruthy();
     await fireEvent.changeText(composer.getByTestId("chat-composer-input"), "other draft");
     await fireEvent.press(composer.getByText("B"));
     await fireEvent.changeText(composer.getByLabelText("Anything else?"), "No");
     expect(respond).not.toHaveBeenCalled();
-    await fireEvent.press(composer.getByText("まとめて回答する"));
+    await fireEvent.press(composer.getByText("回答を送信"));
     expect(respond).toHaveBeenCalledWith(replyRequest, { text: "Which?: B\nAnything else?: No" });
     expect(composer.getByTestId("chat-composer-input").props.value).toBe("other draft");
     mockChatInput.replyRequest = undefined;
     await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
     mockPanelResponding = false;
     await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
-    expect(composer.getByText("2 / 2")).toBeTruthy();
+    expect(composer.getByText("2/2 回答済み")).toBeTruthy();
     await fireEvent.press(composer.getByText("入力欄に追加"));
     expect(composer.getByTestId("chat-composer-input").props.value).toBe("other draft\nWhich?: B\nAnything else?: No");
     expect(respond).toHaveBeenCalledTimes(1);
@@ -1766,7 +1758,7 @@ describe("ChatScreen voice input", () => {
     const input = screen.getByTestId("chat-composer-input");
     await fireEvent.changeText(input, "Which?: A");
     await fireEvent.press(screen.getByText("A"));
-    await fireEvent.press(screen.getByText("回答する"));
+    await fireEvent.press(screen.getByText("回答を送信"));
     expect(respond).toHaveBeenCalledWith(replyRequest, { text: "Which?: A" });
     expect(input.props.value).toBe("Which?: A");
     await screen.unmount();
@@ -1793,19 +1785,17 @@ describe("ChatScreen voice input", () => {
       questions: [{ title: "Which?", options: ["A", "B"] }] }];
     mockChatInput = { connected: true, error: undefined, retry: jest.fn(), respond, requests: [], replyRequest };
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
-    await fireEvent.press(screen.getByLabelText("Which?: A"));
-    expect(screen.getByLabelText("Which?: B")).toBeEnabled();
-    const beforeSend = mockLegendListProps.current?.extraData;
+    await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "Which?: A");
+    await fireEvent.press(screen.getByLabelText("Which?: B"));
+    expect(screen.getByLabelText("質問パネルの回答を送信")).toBeEnabled();
     await fireEvent.press(screen.getByLabelText("回答を送信"));
     expect(screen.queryByLabelText("回答を送信")).toBeNull();
     expect(screen.getByLabelText("応答を停止")).toBeEnabled();
-    expect(screen.getByLabelText("Which?: B")).toBeDisabled();
-    expect(mockLegendListProps.current?.extraData).not.toBe(beforeSend);
+    expect(screen.getByLabelText("質問パネルの回答を送信")).toBeDisabled();
     await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "next draft");
     mockChatInput.replyRequest = undefined;
     await act(async () => { accept(); });
-    expect(screen.getByLabelText("Which?: A")).toBeDisabled();
-    await fireEvent.press(screen.getByLabelText("Which?: A"));
+    expect(screen.queryByLabelText("Which?: A")).toBeNull();
     expect(screen.getByTestId("chat-composer-input").props.value).toBe("next draft");
     await screen.unmount();
   });
@@ -1818,8 +1808,8 @@ describe("ChatScreen voice input", () => {
       questions: [{ title: "Which?", options: ["A", "B"] }] }];
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
     expect(screen.queryByText("入力欄の回答を送信")).toBeNull();
-    expect(screen.getByText("回答する")).toBeDisabled();
-    await fireEvent.press(screen.getByLabelText("Which?: A"));
+    expect(screen.getByText("回答を送信")).toBeDisabled();
+    await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "Which?: A");
     expect(respond).not.toHaveBeenCalled();
     expect(screen.getByTestId("chat-composer-action")).toHaveTextContent(/arrow-up/);
     await fireEvent.press(screen.getByLabelText("回答を送信"));
@@ -1835,14 +1825,14 @@ describe("ChatScreen voice input", () => {
     mockChatInput.replyRequest = undefined;
     mockPanelConversationMessages = [...mockPanelConversationMessages, { id: "answer", role: "user", content: "edited answer" }];
     await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
-    expect(screen.getByLabelText("Which?: B")).toBeDisabled();
+    expect(screen.queryByLabelText("Which?: B")).toBeNull();
     mockPanelConversationMessages = [...mockPanelConversationMessages, { id: "followup", role: "assistant", content: "Done" }];
     mockPanelResponding = false;
     await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
     expect(screen.getByTestId("chat-message-answer")).toBeTruthy();
     expect(screen.getByTestId("chat-message-followup")).toBeTruthy();
     expect(mockLegendListProps.current?.data).toEqual(mockPanelConversationMessages);
-    expect(screen.getByLabelText("Which?: B")).toBeDisabled();
+    expect(screen.queryByLabelText("Which?: B")).toBeNull();
     await screen.unmount();
   });
 
@@ -1856,30 +1846,31 @@ describe("ChatScreen voice input", () => {
     mockChatInput = { connected: true, error: undefined, retry: jest.fn(), respond: jest.fn(), requests: [], replyRequest };
     const chat = <ChatScreen mode="mini_board_popup" panelId="panel-a" />;
     const screen = await render(chat);
-    const beforeAnswer = mockLegendListProps.current?.extraData;
+    expect(mockLegendListProps.current?.data).toEqual([]);
+    expect(mockRunnerWsConnectionStatusProps.current?.dataSync.status).toBe("ok");
     expect(screen.getByLabelText("Which?: A")).toBeEnabled();
 
     mockPanelConversationMessages = [question, { id: "answer", role: "user", content: "free-form reply" }];
     await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
-    expect(mockLegendListProps.current?.extraData).not.toBe(beforeAnswer);
-    expect(screen.getByLabelText("Which?: A")).toBeDisabled();
+    expect(mockLegendListProps.current?.data).toEqual(mockPanelConversationMessages);
+    expect(screen.queryByLabelText("Which?: A")).toBeNull();
     expect(screen.getByText("Which?")).toBeTruthy();
-    await fireEvent.press(screen.getByLabelText("Which?: A"));
+    expect(screen.getByText("A ・ B")).toBeTruthy();
     expect(screen.getByTestId("chat-composer-input").props.value).toBe("");
 
     mockPanelConversationMessages = [...mockPanelConversationMessages, followup];
     await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
-    expect(screen.getByLabelText("Next?: A")).toBeDisabled();
+    expect(screen.queryByLabelText("Next?: A")).toBeNull();
     mockChatInput.replyRequest = { ...replyRequest, requestId: "new", itemId: "next" };
     await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
     expect(screen.getByLabelText("Next?: A")).toBeEnabled();
-    expect(screen.getByLabelText("Which?: B")).toBeDisabled();
+    expect(screen.queryByLabelText("Which?: B")).toBeNull();
     await screen.unmount();
 
     mockPanelResponding = false;
     mockChatInput = undefined;
     const restored = await render(chat);
-    expect(restored.getByLabelText("Which?: A")).toBeDisabled();
+    expect(restored.getByText("A ・ B")).toBeTruthy();
     expect(restored.getByLabelText("Next?: A")).toBeEnabled();
     await restored.unmount();
   });
@@ -1893,13 +1884,13 @@ describe("ChatScreen voice input", () => {
     mockChatInput = { connected: true, error: undefined, retry: jest.fn(), respond: jest.fn(), requests: [], replyRequest };
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
     expect(screen.queryByText("Which?\n- A\n- B")).toBeNull();
-    expect(within(screen.getByTestId("legend-list")).getAllByText("Which?")).toHaveLength(1);
+    expect(within(screen.getByTestId("legend-list")).queryByText("Which?")).toBeNull();
     expect(within(screen.getByTestId("chat-composer")).getByText("Which?")).toBeTruthy();
     expect(screen.getByText("Anything else?")).toBeTruthy();
     await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "My own answer");
     expect(screen.getByTestId("chat-composer-input").props.value).toBe("My own answer");
     await fireEvent.press(screen.getByLabelText("Which?: B"));
-    expect(screen.getByTestId("chat-composer-input").props.value).toBe("My own answer\nWhich?: B");
+    expect(screen.getByTestId("chat-composer-input").props.value).toBe("My own answer");
     expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
     mockPanelSessionId = "other-session";
     mockPanelConversationMessages = [];
@@ -1913,7 +1904,9 @@ describe("ChatScreen voice input", () => {
     await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
     await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "I prefer");
     await fireEvent.press(screen.getByLabelText("Which?: A"));
-    expect(screen.getByTestId("chat-composer-input").props.value).toBe("I prefer\nWhich?: A");
+    await fireEvent.changeText(screen.getByLabelText("Anything else?"), "No");
+    await fireEvent.press(screen.getByText("入力欄に追加"));
+    expect(screen.getByTestId("chat-composer-input").props.value).toBe("I prefer\nWhich?: A\nAnything else?: No");
     await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "A different free-form answer");
     await fireEvent.press(screen.getByTestId("chat-composer-action"));
     expect(mockSendReplyTranscriptForPanel).toHaveBeenCalledWith("panel-a", "A different free-form answer", undefined);
