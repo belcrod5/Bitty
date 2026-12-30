@@ -201,9 +201,32 @@ describe("useReadyDrivenResumeSyncController", () => {
     expect(args.markSessionReadAsync).not.toHaveBeenCalled();
   });
 
-  it("skips the selected session while a turn request is in flight (turn.ts owns the seq resume)", async () => {
+  it("resyncs a selected session and its board card after the restored relay closed while loading", async () => {
     const args = baseArgs({
       replyLoadingRef: { current: true },
+      getConversationRuntimePreview: () => ({ isResponding: true }),
+      panelRuntimeEntriesByIdRef: {
+        current: { "skia_mini_preview_session-1": panelEntry("session-1") },
+      },
+    });
+    const manager = args.runnerWebSocketManager as unknown as FakeRunnerWebSocketManager;
+    await renderHook(() => useReadyDrivenResumeSyncController(args));
+
+    await act(async () => manager.setState("ready", 1));
+    await advance(READY_DEBOUNCE_MS);
+
+    expect(args.selectSpecificLlmSession).toHaveBeenCalledWith("session-1", expect.objectContaining({
+      preserveLiveObserver: true,
+    }));
+    expect(args.hydratePanelFromSessionHistoryRef.current).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: "session-1", panelId: "skia_mini_preview_session-1",
+    }));
+    expect(args.markSessionReadAsync).not.toHaveBeenCalled();
+  });
+
+  it("skips the selected session while a turn request is in flight (turn.ts owns the seq resume)", async () => {
+    const args = baseArgs({
+      hasActiveClientTurnForSession: (sessionId) => sessionId === "session-1",
       panelRuntimeEntriesByIdRef: {
         current: {
           "panel-a": panelEntry("session-3", "/repo", true),

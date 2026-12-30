@@ -240,9 +240,9 @@ describe("planResumeSyncTargets", () => {
     expect(plan.skipped).toEqual([]);
   });
 
-  it("skips panels whose session has an in-flight client turn (turn.ts owns the seq resume)", () => {
+  it("skips both the selected session and its panel for an in-flight client turn", () => {
     const plan = planResumeSyncTargets({
-      selectedSessionId: "session-1",
+      selectedSessionId: "session-2",
       observerThreadId: "",
       popupPanelId: "drawer_session_popup",
       panelEntries: [
@@ -252,13 +252,11 @@ describe("planResumeSyncTargets", () => {
       respondingSessionIds: [],
       turnInFlightSessionIds: ["session-2"],
     });
-    // ストリーミング中のパネル(観測observerなし・turn.ts経由)はready passの再hydrateから
-    // 外す。選択セッションのreplyLoadingスキップと同じ理屈で、seq resumeが復旧を担う。
     expect(plan.targets).toEqual([
-      { backendId: "codex", sessionId: "session-1", selected: true, panels: [] },
       { backendId: "codex", sessionId: "session-3", selected: false, panels: [{ panelId: "panel-a", directory: "/repo" }] },
     ]);
     expect(plan.skipped).toEqual([
+      { sessionId: "session-2", reason: "turn_in_flight" },
       { sessionId: "session-2", panelId: "drawer_session_popup", reason: "turn_in_flight" },
     ]);
   });
