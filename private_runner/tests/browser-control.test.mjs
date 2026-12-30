@@ -25,7 +25,7 @@ function fixture(t, options = {}) {
   const origin = { clientInstanceId: "phone", connectionGeneration, surfaceId: "panel", ownerGeneration: 1, target: session, chatId: "conversation", chatGeneration: 1 };
   const control = appControl.acceptTurn(ws, origin, { subjectId: "owner", callerOperationId: "turn", target: session });
   const context = control.instruction.match(/ctx_[a-f0-9-]+/)[0];
-  const prepare = async (_target, cb) => { prepared++; callbacks = cb; return { start: async () => { started++; }, pause: async () => { paused++; }, ack: async () => {}, input: async (value) => { inputs.push(value); }, close: () => { closed++; } }; };
+  const prepare = async (_target, cb) => { prepared++; callbacks = cb; return { documentId: "progress", start: async () => { started++; }, pause: async () => { paused++; }, ack: async () => {}, input: async (value) => { inputs.push(value); }, close: () => { closed++; } }; };
   const service = createBrowserControlService({ appControl, sendEnvelope, prepareDesktop: prepare, ...serviceOptions });
   t.after(() => { service.close(); appControl.close(); });
   const body = { requestId: randomUUID(), context, target };
@@ -664,4 +664,169 @@ test("removed browser discovery endpoints cannot return connection metadata", as
     await handler({ method: "GET", [RUNNER_AUTHENTICATION]: { local: true, ownerSubjectId: "owner" } }, {}, pathname);
     assert.deepEqual(replies.at(-1), { status: 404, payload: { status: "not_found" } });
   }
+});
+
+function approvedFixture(t, options = {}) {
+  const approvedTask = { requestId: randomUUID(), ownerSubjectId: "owner", sessionId: "authenticated-phone",
+    documentId: "progress", texts: ["記録\n", "次回\n"], expiresAt: Date.now() + 30_000 };
+  const f = fixture(t, { approvedTask, ...options });
+  f.body.requestId = approvedTask.requestId;
+  f.snapshot({ computerVisible: true });
+  return { ...f, approvedTask };
+}
+
+const textStep = (sequence, text) => ({ sequence, frameId: 1, input: { type: "text", focusRevision: "rev1", text } });
+
+test("approved desktop executes exactly the approved texts once, even with duplicate or competing starts", async (t) => {
+  const f = approvedFixture(t);
+  assert.equal((await computerRequest(f, f.body.requestId)).status, "pending");
+  await Promise.all([f.command("start"), f.command("start"), f.command("start", { controlId: randomUUID() })]);
+  assert.equal(f.prepared(), 1);
+  assert.equal((await f.command("ack", { frameId: 1 })).status, "active");
+  const first = textStep(1, "記録\n");
+  assert.equal((await f.command("input", first)).status, "active");
+  assert.equal((await f.command("input", first)).status, "invalid_command");
+  assert.equal((await f.command("input", textStep(2, "次回\n"))).status, "active");
+  assert.equal((await f.command("finish")).status, "completed");
+  assert.equal((await computerRequest(f, f.body.requestId)).status, "completed");
+  assert.equal((await f.command("start", { controlId: randomUUID() })).status, "request_unavailable");
+  assert.deepEqual(f.inputs.map(({ text }) => text), ["記録\n", "次回\n"]);
+  assert.equal(f.counts().closed, 1);
+});
+
+test("approved desktop cannot be replaced by a different request, manual session, document or text", async (t) => {
+  const f = approvedFixture(t);
+  assert.equal((await computerRequest(f)).status, "request_unavailable");
+  await assert.rejects(f.service.request("owner", f.body), { code: "request_unavailable" });
+  await computerRequest(f, f.body.requestId);
+  await f.command("start");
+  assert.equal((await f.command("input", textStep(1, "次回\n"))).status, "invalid_command");
+  assert.equal((await f.command("input", { sequence: 1, frameId: 1, input: { type: "key", key: "Enter" } })).status, "invalid_command");
+  assert.deepEqual(f.inputs, []);
+  let starts = 0;
+  const g = approvedFixture(t, { prepareDesktop: async () => ({ documentId: "other", start() { starts++; }, close() {} }) });
+  await computerRequest(g, g.body.requestId);
+  assert.equal((await g.command("start")).status, "failed");
+  assert.equal(starts, 0);
+});
+
+test("approved desktop cancellation, pause and disconnect are final before and after start", async (t) => {
+  for (const action of ["cancel", "disconnect", "pause"]) for (const started of [false, true]) {
+    if (action === "pause" && !started) continue;
+    const f = approvedFixture(t);
+    await computerRequest(f, f.body.requestId);
+    if (started) await f.command("start");
+    if (action === "disconnect") f.service.disconnect(f.ws);
+    else await f.command(action);
+    assert.equal((await computerRequest(f, f.body.requestId)).status, "cancelled");
+    assert.equal((await f.command("start", { controlId: randomUUID() })).status, "request_unavailable");
+    assert.equal(f.prepared(), Number(started));
+  }
+});
+
+test("approved desktop disconnect while preparing never starts a late handle or resumes on another socket", async (t) => {
+  const preparing = deferred(); let starts = 0, closes = 0;
+  const f = approvedFixture(t, { prepareDesktop: () => preparing.promise });
+  await computerRequest(f, f.body.requestId);
+  await f.command("start");
+  f.service.disconnect(f.ws);
+  const socket = {};
+  assert.equal(sync(f, socket)[0].status, "cancelled");
+  assert.equal((await f.command("start", { controlId: randomUUID() }, socket)).status, "request_unavailable");
+  preparing.resolve({ documentId: "progress", start() { starts++; }, close() { closes++; } });
+  await tick();
+  assert.equal(starts, 0);
+  assert.equal(closes, 1);
+});
+
+test("approved desktop expiry bars start and later input independently of session expiry", async (t) => {
+  for (const started of [false, true]) {
+    let clock = Date.now();
+    const f = approvedFixture(t, { now: () => clock });
+    await computerRequest(f, f.body.requestId);
+    if (started) await f.command("start");
+    clock += 60_000;
+    if (started) await f.command("input", textStep(1, "記録\n"));
+    else await f.command("start");
+    assert.equal(f.service.getResult("owner", f.body.requestId).status, "expired");
+    assert.deepEqual(f.inputs, []);
+    assert.equal(f.prepared(), Number(started));
+  }
+});
+
+test("approved desktop fails closed without its adapter, device or current document binding", async (t) => {
+  assert.throws(() => approvedFixture(t, { prepareDesktop: undefined }), { code: "invalid_request" });
+  const f = approvedFixture(t);
+  for (const auth of [{ ...f.auth, sessionId: "other" }, { ...f.auth, ownerSubjectId: "another" }]) {
+    assert.equal((await computerRequest(f, f.body.requestId, f.ws, auth)).status, "request_unavailable");
+  }
+  await computerRequest(f, f.body.requestId);
+  await f.command("start");
+  assert.equal((await f.command("finish")).status, "invalid_command");
+  f.callbacks().onViewInvalidated();
+  assert.equal((await f.command("input", textStep(1, "記録\n"))).status, "request_unavailable");
+  assert.deepEqual(f.inputs, []);
+  assert.equal(f.counts().closed, 1);
+});
+
+test("approved desktop cancels queued steps on interruption and keeps stale input unapplied", async (t) => {
+  for (const interrupt of ["cancel", "disconnect", "expired", "stale_focus"]) {
+    const applied = [], first = deferred();
+    let clock = Date.now();
+    const f = approvedFixture(t, { now: () => clock, prepareDesktop: async () => ({
+      documentId: "progress", start() {}, close() {},
+      async input(input) { applied.push(input.text); await first.promise; },
+    }) });
+    await computerRequest(f, f.body.requestId);
+    await f.command("start");
+    await f.command("input", textStep(1, "記録\n"));
+    await f.command("input", textStep(2, "次回\n"));
+    if (interrupt === "cancel") await f.command("cancel");
+    if (interrupt === "disconnect") f.service.disconnect(f.ws);
+    if (interrupt === "expired") clock += 60_000;
+    if (interrupt === "stale_focus") first.reject(Object.assign(new Error(), { code: interrupt }));
+    else first.resolve();
+    await tick();
+    assert.deepEqual(applied, ["記録\n"]);
+    assert.equal((await f.command("start", { controlId: randomUUID() })).status, "request_unavailable");
+    const result = f.service.getResult("owner", f.body.requestId);
+    if (interrupt === "cancel" || interrupt === "disconnect") assert.equal(result.inputStatusUnknown, true);
+    if (interrupt === "stale_focus") assert.equal(result.status, "invalidated");
+  }
+});
+
+test("approved desktop does not claim completion on an unconfirmed native stop", async (t) => {
+  const stop = deferred();
+  const f = approvedFixture(t, { prepareDesktop: async () => ({ documentId: "progress", start() {}, input() {}, close: () => stop.promise }) });
+  await computerRequest(f, f.body.requestId);
+  await f.command("start");
+  await f.command("input", textStep(1, "記録\n"));
+  await f.command("input", textStep(2, "次回\n"));
+  await f.command("finish");
+  assert.equal(f.service.getResult("owner", f.body.requestId).status, "active");
+  stop.reject(new Error("unconfirmed"));
+  await tick();
+  assert.equal(f.service.getResult("owner", f.body.requestId).status, "control_status_unknown");
+});
+
+test("approved desktop snapshots the grant and never reuses it after result eviction or close", async (t) => {
+  let clock = Date.now();
+  const f = approvedFixture(t, { now: () => clock });
+  f.approvedTask.texts[0] = "changed";
+  await computerRequest(f, f.body.requestId);
+  await f.command("start");
+  assert.equal((await f.command("input", textStep(1, "changed"))).status, "invalid_command");
+  const step = textStep(1, "記録\n");
+  const pending = f.command("input", step);
+  step.input.text = "changed";
+  await pending;
+  assert.deepEqual(f.inputs.map(({ text }) => text), ["記録\n"]);
+  await f.command("cancel");
+  clock += 16 * 60_000;
+  assert.equal(f.service.getResult("owner", f.body.requestId).status, "not_found");
+  clock -= 16 * 60_000;
+  assert.equal((await computerRequest(f, f.body.requestId)).status, "request_unavailable");
+  f.service.close();
+  assert.equal((await computerRequest(f, f.body.requestId)).status, "request_unavailable");
+  assert.equal(f.prepared(), 1);
 });
