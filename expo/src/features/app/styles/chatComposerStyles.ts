@@ -169,28 +169,12 @@ export function createChatComposerStyles(theme: VisualTheme) {
     borderRadius: 11,
     backgroundColor: theme.colors.textSecondary,
   },
-  chatActionRow: {
-    flexDirection: "row",
-    gap: 8,
-  },
-  chatPrimaryButton: {
-    flex: 1,
-    borderRadius: 10,
-    backgroundColor: theme.colors.primaryAction,
-    paddingVertical: 11,
-    alignItems: "center",
-  },
   chatSecondaryButton: {
     flex: 1,
     borderRadius: 10,
     backgroundColor: theme.colors.textSecondary,
     paddingVertical: 11,
     alignItems: "center",
-  },
-  chatButtonText: {
-    color: theme.colors.textOnAccent,
-    fontSize: theme.typography.body.fontSize,
-    fontWeight: "700",
   },
   chatHint: {
     color: theme.colors.textMuted,

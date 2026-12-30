@@ -208,6 +208,8 @@ export function createAgentService({
 
   function acceptsAction(subscriber, action) {
     const kind = String(action.payload.kind || "");
+    // Free-form input is only for the composer. It never represents a pending question or approval.
+    if (kind === "turn_input") return Boolean(subscriber.actionConsumerId && subscriber.actionScope === "user_input");
     return Boolean(
       subscriber.actionConsumerId &&
       (subscriber.actionScope === "all" || (
@@ -222,7 +224,7 @@ export function createAgentService({
 
   function claimPendingActions(run, notify = true) {
     for (const action of run.activeActions.values()) {
-      if (action.payload.kind === "user_input" || action.consumerId) continue;
+      if (action.shared || action.consumerId) continue;
       const subscriber = Array.from(run.subscribers).find((candidate) => acceptsAction(candidate, action));
       if (!subscriber) continue;
       action.consumerId = subscriber.actionConsumerId;
@@ -348,7 +350,7 @@ export function createAgentService({
       : null;
     if (requestedAction) {
       requestedAction.event = event;
-      if (requestedAction.payload.kind !== "user_input" && !requestedAction.consumerId) {
+      if (!requestedAction.shared && !requestedAction.consumerId) {
         const subscriber = Array.from(run.subscribers).find((candidate) => acceptsAction(candidate, requestedAction));
         if (subscriber) requestedAction.consumerId = subscriber.actionConsumerId;
       }
@@ -356,7 +358,7 @@ export function createAgentService({
     for (const subscriber of run.subscribers) {
       if (subscriber.actionScope === "user_input" && !type.startsWith("action.") && !AGENT_TERMINAL_EVENT_TYPES.has(type)) continue;
       if (!requestedAction || (
-        requestedAction.payload.kind === "user_input"
+        requestedAction.shared
           ? acceptsAction(subscriber, requestedAction)
           : requestedAction.consumerId && requestedAction.consumerId === subscriber.actionConsumerId
       )) {
@@ -618,6 +620,7 @@ export function createAgentService({
       }
       run.activeActions.set(requestId, {
         payload: { ...payload, requestId },
+        shared: payload.kind === "user_input" || payload.kind === "turn_input",
         consumerId: null,
         claimState: null,
         event: null,
@@ -1037,9 +1040,9 @@ export function createAgentService({
       && action.consumerId === context.actionConsumerId;
     const approvalResponder = context.approvalResponder === true
       && ["approval", "permission"].includes(String(action.payload.kind || ""));
-    const questionResponder = action.payload.kind === "user_input" && Array.from(run.subscribers).some((subscriber) =>
+    const inputResponder = action.shared && Array.from(run.subscribers).some((subscriber) =>
       subscriber.actionConsumerId === context.actionConsumerId && acceptsAction(subscriber, action));
-    if ((!ownsAction && !approvalResponder && !questionResponder) || action.claimState === "responding") {
+    if ((!ownsAction && !approvalResponder && !inputResponder) || action.claimState === "responding") {
       throw agentError("action_expired", "action request is owned by another consumer", { backendId: run.backendId });
     }
     const normalizedDecision = String(decision || "").trim();
@@ -1109,7 +1112,7 @@ export function createAgentService({
       replayFromSequence: oldestSequence,
       latestSequence: run.sequence,
       activeActions: Array.from(run.activeActions.values())
-        .filter((action) => action.payload.kind === "user_input" ? acceptsAction(subscriber, action) : action.consumerId === actionConsumerId)
+        .filter((action) => action.shared ? acceptsAction(subscriber, action) : action.consumerId === actionConsumerId)
         .map((action) => action.payload),
       unsubscribe: () => {
         if (!run.subscribers.delete(subscriber) || !actionConsumerId) return;

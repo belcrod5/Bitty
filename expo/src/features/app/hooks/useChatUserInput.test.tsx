@@ -39,6 +39,26 @@ function harness() {
 const replyAction = { kind: "user_input", requestId: "reply", input: { method: "turn/steer",
   params: { threadId: "session-1", turnId: "turn", itemId: "question" } } };
 
+test("plain turn input accepts a fresh request before acknowledgement without reviving stale questions", async () => {
+  const h = harness();
+  const input = { kind: "turn_input", requestId: "first", input: { method: "turn/steer",
+    params: { threadId: "session-1", turnId: "turn", itemId: "" } } };
+  h.pending.set("session-1", [input]);
+  const view = await renderHook(() => useChatUserInput(h.manager, "codex", "session-1"));
+  const first = view.result.current.replyRequest!;
+  expect(first.itemId).toBe("");
+  expect(view.result.current.requests).toEqual([]);
+  h.request.mockImplementationOnce(async () => {
+    h.emit("action.resolved", { requestId: "first" });
+    h.emit("action.requested", { ...input, requestId: "next" });
+    return { op: "action.response.accepted" };
+  });
+  await act(async () => { await view.result.current.respond(first, { text: "also test this" }); });
+  expect(view.result.current.replyRequest?.requestId).toBe("next");
+  await act(async () => { h.emit("turn.interrupted", {}); });
+  expect(view.result.current.replyRequest).toBeUndefined();
+});
+
 test("an async question uses the active run through reconnect and sends plain text separately from blocking answers", async () => {
   const h = harness();
   h.pending.set("session-1", [replyAction]);

@@ -646,9 +646,9 @@ export function ChatScreen({
   const canSendForView = draftReady && hasComposerTextForView && (!replyLoadingForView || codexCompactRunningForView)
     && (!mediaDraft.unknown || mediaDraft.retryReady);
   const [sendingReply, setSendingReply] = useState<typeof replyRequest>();
-  const submittingReply = sendingReply && sendingReply.requestId === replyRequest?.requestId;
+  const submittingReply = sendingReply && sendingReply.runId === replyRequest?.runId;
   const canReply = draftReady && userInput.connected && !mediaDraft.unknown && !mediaDraft.images.length && !submittingReply;
-  const selectableQuestion = historyPending || submittingReply || (replyLoadingForView && !replyRequest)
+  const selectableQuestion = historyPending || submittingReply || (replyLoadingForView && !replyRequest?.itemId)
     ? undefined : selectableQuestionId(allConversationMessagesForView, replyRequest);
   const replyDisabled = !canReply || !hasComposerTextForView;
   const selectedSessionExecutionFactForView = useMemo(() => {
@@ -1304,7 +1304,7 @@ export function ChatScreen({
       choosingCaller.current = false;
     }
   };
-  const sendAnswer = async (value = transcriptForView, onAccepted?: () => void) => {
+  const sendTurnInput = async (value = transcriptForView, onAccepted?: () => void) => {
     if (!replyRequest || !canReply || !value.trim()) return;
     setSendingReply(replyRequest);
     try {
@@ -1313,7 +1313,7 @@ export function ChatScreen({
       if (draft.scope !== replyDraftScope) return;
       if (onAccepted) onAccepted();
       else if (draft.text === value) draft.changeText("");
-      showChatBottomToast("assistant", "回答を送信しました");
+      showChatBottomToast("assistant", replyRequest.itemId ? "回答を送信しました" : "追加の指示を送信しました");
     } catch (error) {
       if (replyDraftRef.current.scope === replyDraftScope) {
         showChatBottomToast("assistant", error instanceof Error ? error.message : String(error));
@@ -1904,6 +1904,9 @@ export function ChatScreen({
           label={`画像 ${index + 1}`} disabled={mediaDraft.busy || mediaDraft.preparing || mediaDraft.unknown || mediaDraft.pending}
           onRemove={() => mediaDraft.remove(entry.uploadId)} />)}
       </ScrollView>
+      {replyRequest && mediaDraft.images.length ? <Text style={{ color: theme.colors.textSecondary }}>
+        実行中はテキストのみ送信できます
+      </Text> : null}
       {mediaDraft.busy ? <Text style={{ color: theme.colors.textSecondary }}>
         {mediaDraft.preparing ? "画像のアップロード後に送信します" : "画像をアップロード中"}
         {`（${mediaDraft.images.filter((entry) => entry.image).length}/${mediaDraft.images.length}）`}
@@ -2724,14 +2727,6 @@ export function ChatScreen({
           <>
             <View style={styles.chatInset}>
               {composerAttachments}
-              {replyRequest ? (
-                <View style={styles.chatActionRow}>
-                  <TouchableOpacity style={[styles.chatPrimaryButton, replyDisabled && styles.buttonDisabled]}
-                    accessibilityRole="button" disabled={replyDisabled} onPress={() => void sendAnswer()}>
-                    <Text style={styles.chatButtonText}>{mediaDraft.images.length ? "回答には画像を添付できません" : "入力欄の回答を送信"}</Text>
-                  </TouchableOpacity>
-                </View>
-              ) : null}
             </View>
             <View style={styles.chatComposerRow}>
               <ChatComposerInput
@@ -2750,11 +2745,24 @@ export function ChatScreen({
                   if (usesPanelComposerState) setPanelComposerFocused(false);
                   setComposerInputFocused(false);
                 }}
-                onSubmit={replyRequest ? sendAnswer : sendReplyTranscriptByPanel}
+                onSubmit={replyRequest ? sendTurnInput : sendReplyTranscriptByPanel}
                 submitRequestId={composerSubmitRequestId}
                 onOpenFullscreen={openComposerFullscreenForView}
               />
-              <TouchableOpacity
+              {replyRequest ? (
+                <TouchableOpacity
+                  testID="chat-composer-steer"
+                  accessibilityRole="button"
+                  accessibilityLabel={replyRequest.itemId ? "回答を送信" : "追加の指示を送信"}
+                  style={[styles.chatComposerActionButton, { marginLeft: 4 }, replyDisabled && styles.buttonDisabled]}
+                  disabled={replyDisabled}
+                  onPress={() => void sendTurnInput()}
+                >
+                  <View pointerEvents="none" style={[styles.chatComposerActionBackground, { backgroundColor: theme.colors.primaryAction }]} />
+                  <Ionicons name="arrow-up" size={22} color={theme.colors.textOnAccent} />
+                </TouchableOpacity>
+              ) : null}
+              {canStopLlmTurnForView || !replyRequest ? <TouchableOpacity
                 testID="chat-composer-action"
                 accessibilityRole="button"
                 accessibilityLabel={composerAction.label}
@@ -2774,7 +2782,7 @@ export function ChatScreen({
                   size={showComposerMic ? 24 : 18}
                   color={showComposerMic ? theme.colors.textSecondary : theme.colors.textOnAccent}
                 />
-              </TouchableOpacity>
+              </TouchableOpacity> : null}
             </View>
           </>
           )}
@@ -2827,7 +2835,7 @@ export function ChatScreen({
           value={transcriptForView}
           history={composerMessageHistory}
           onChangeText={setTranscriptForView}
-          onSubmit={replyRequest ? sendAnswer : sendReplyTranscriptByPanel}
+          onSubmit={replyRequest ? sendTurnInput : sendReplyTranscriptByPanel}
           submitKeyEvents={Platform.OS === "macos" ? MACOS_CHAT_SUBMIT_KEY_EVENTS : undefined}
           onClose={closePopupComposerFullscreen}
           onFocus={() => {

@@ -46,8 +46,8 @@ async function createQuestionRuntime(t, { blocking, startupConfig, sleepAfterQue
 
     const ask = sleepAfterQuestion ? modelRequests.length === 1 : modelRequests.length % 2 === 1;
     let item;
-    if (sleepAfterQuestion && modelRequests.length === 2) {
-      item = { id: "fc_2", type: "function_call", call_id: "sleep_call", namespace: "clock", name: "sleep",
+    if (sleepAfterQuestion && [2, 3].includes(modelRequests.length)) {
+      item = { id: `fc_${modelRequests.length}`, type: "function_call", call_id: `sleep_${modelRequests.length}`, namespace: "clock", name: "sleep",
         arguments: JSON.stringify({ duration_ms: 60000 }) };
     } else if (ask) {
       item = { id: `fc_${modelRequests.length}`, type: "function_call", call_id: `call_${modelRequests.length}`,
@@ -165,7 +165,7 @@ for (const blocking of [false, true]) test(`isolated Codex ${blocking ? "blockin
       "a later async answer reaches the model as an ordinary user message");
   });
 
-test("a resumed chat can answer an async question during clock.sleep without starting another turn",
+test("a resumed chat can answer an async question and send free text during clock.sleep in the same turn",
   { skip: !enabled, timeout: 20000 }, async (t) => {
     const { root, codexHome, modelRequests, startAppServer } = await createQuestionRuntime(t, { sleepAfterQuestion: true });
     const { client } = await startAppServer();
@@ -180,36 +180,37 @@ test("a resumed chat can answer an async question during clock.sleep without sta
       resolveCanonicalCwd: async (cwd) => cwd, workspaceAdmission: { assertAllowed: async () => root } });
     const owner = { subjectId: "owner", regularChat: true };
     const run = await service.startTurn(startRequest({ backendId: "codex", cwd: root }), owner);
+    const messages = ["Which?: B", "Also check the tests"];
     let sessionRef;
+    let index = 0;
     for await (const event of run.events) {
-      if (event.type === "item.started" && event.payload.itemType === "sleep") {
-        sessionRef = event.sessionRef;
-        break;
-      }
+      if (event.type !== "item.started" || event.payload.itemType !== "sleep") continue;
+      sessionRef = event.sessionRef;
+      assert.equal(service.getActiveRun(sessionRef, owner).waitingForAction, false);
+      const actionConsumerId = {};
+      const resumed = service.subscribe(run.runId, { actionConsumerId, actionScope: "user_input", onEvent() {} }, owner);
+      const [request] = resumed.activeActions;
+      assert.equal(request.kind, index === 0 ? "user_input" : "turn_input");
+      assert.equal(request.input.method, "turn/steer");
+      assert.equal(request.input.params.threadId, sessionRef.nativeSessionId);
+      const reply = { runId: run.runId, requestId: request.requestId, decision: "result", result: { text: messages[index++] } };
+      await service.respondToAction(reply, { ...owner, actionConsumerId });
+      await assert.rejects(service.respondToAction(reply, { ...owner, actionConsumerId }), (error) => error.code === "action_expired");
+      resumed.unsubscribe();
     }
-    assert.ok(sessionRef, "expected clock.sleep");
-    assert.equal(service.getActiveRun(sessionRef, owner).waitingForAction, false);
-    const actionConsumerId = {};
-    const resumed = service.subscribe(run.runId, { actionConsumerId, actionScope: "user_input", onEvent() {} }, owner);
-    const [question] = resumed.activeActions;
-    assert.equal(question.input.method, "turn/steer");
-    assert.equal(question.input.params.threadId, sessionRef.nativeSessionId);
-    const reply = { runId: run.runId, requestId: question.requestId, decision: "result", result: { text: "Which?: B" } };
-    await service.respondToAction(reply, { ...owner, actionConsumerId });
-    await assert.rejects(service.respondToAction(reply, { ...owner, actionConsumerId }), (error) => error.code === "action_expired");
     assert.equal((await run.completion).outcome, "completed");
-    assert.equal(modelRequests.length, 3);
-    const input = modelRequests[2].input;
-    assert.match(input.find((item) => item.type === "function_call_output" && item.call_id === "sleep_call").output, /interrupted by new input/i);
-    assert.equal(input.filter((item) => item.role === "user").at(-1).content[0].text, "Which?: B");
-    assert.equal(replies.length, 1);
-    assert.deepEqual(replies[0].content, [{ type: "text", text: "Which?: B" }]);
+    assert.equal(modelRequests.length, 4);
+    for (const [i, text] of messages.entries()) {
+      const input = modelRequests[i + 2].input;
+      assert.match(input.find((item) => item.type === "function_call_output" && item.call_id === `sleep_${i + 2}`).output, /interrupted by new input/i);
+      assert.equal(input.filter((item) => item.role === "user").at(-1).content[0].text, text);
+    }
+    assert.deepEqual(replies.map((reply) => reply.content), messages.map((text) => [{ type: "text", text }]));
     const rollout = (await fs.readdir(codexHome, { recursive: true })).find((file) => file.endsWith(`${sessionRef.nativeSessionId}.jsonl`));
     const saved = await createReaders().readSessionMessagesFromRolloutFile(path.join(codexHome, rollout), { sessionId: sessionRef.nativeSessionId, limit: 20 });
     const users = saved.messages.filter((message) => message.role === "user");
-    assert.deepEqual(users.map((message) => message.content), ["hello", "Which?: B"]);
-    assert.equal(users[1].itemId, replies[0].itemId, "replay and saved history must identify the same answer");
-    resumed.unsubscribe();
+    assert.deepEqual(users.map((message) => message.content), ["hello", ...messages]);
+    assert.deepEqual(users.slice(1).map((message) => message.itemId), replies.map((reply) => reply.itemId));
   });
 
 for (const configuredStartup of [false, true]) test(`Codex observer loads a persisted thread before its owner with ${configuredStartup ? "configured" : "default"} startup`,
