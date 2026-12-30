@@ -1999,6 +1999,36 @@ describe("ChatScreen voice input", () => {
     await screen.unmount();
   });
 
+  it.each(["active", "completed", "replaced"])("waits for macOS IME text and steers only the original request (%s)", async (status) => {
+    Object.defineProperty(Platform, "OS", { configurable: true, value: "macos" });
+    const respond = jest.fn(async () => {});
+    const request = { ...replyRequest, itemId: "" };
+    mockPanelResponding = true;
+    mockChatInput = { connected: true, error: undefined, retry: jest.fn(), respond, requests: [], replyRequest: request };
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    const input = screen.getByTestId("chat-composer-input");
+    await fireEvent.changeText(input, "t");
+    await fireEvent(input, "focus");
+    await fireEvent.press(screen.getByLabelText("追加の指示を送信"));
+    expect(respond).not.toHaveBeenCalled();
+
+    if (status !== "active") {
+      mockPanelResponding = status === "replaced";
+      mockChatInput.replyRequest = mockPanelResponding ? { ...request, requestId: "next" } : undefined;
+      await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    }
+    await fireEvent(input, "endEditing", { nativeEvent: { text: "続けて" } });
+    expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
+    if (status === "active") {
+      expect(respond).toHaveBeenCalledWith(request, { text: "続けて" });
+      expect(input.props.value).toBe("");
+    } else {
+      expect(respond).not.toHaveBeenCalled();
+      expect(input.props.value).toBe("続けて");
+    }
+    await screen.unmount();
+  });
+
   it("uses text committed by macOS end editing before the send-button press", async () => {
     Object.defineProperty(Platform, "OS", { configurable: true, value: "macos" });
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);

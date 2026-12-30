@@ -31,7 +31,8 @@ type ChatComposerInputProps = {
   onFocus: () => void;
   onBlur: () => void;
   onSubmit: (value: string, onAccepted: () => void) => Promise<void>;
-  submitRequestId: number;
+  submitRequest?: { target: string };
+  submitTarget: string;
   onOpenFullscreen: () => void;
   editable?: boolean;
 };
@@ -47,7 +48,8 @@ export function ChatComposerInput({
   onFocus,
   onBlur,
   onSubmit,
-  submitRequestId,
+  submitRequest,
+  submitTarget,
   onOpenFullscreen,
   editable = true,
 }: ChatComposerInputProps) {
@@ -56,9 +58,9 @@ export function ChatComposerInput({
   const { theme } = useVisualTheme();
   const latestValueRef = useRef(value);
   const [focused, setFocused] = useState(false);
-  const pendingSubmitRef = useRef(false);
+  const pendingSubmitTarget = useRef<string | null>(null);
   const submitInFlightRef = useRef(false);
-  const handledSubmitRequestIdRef = useRef(submitRequestId);
+  const handledSubmitRequestRef = useRef(submitRequest);
 
   const expanded = !focused;
   const preview = !focused && value ? value.replace(/[\r\n]+/g, " ") : "";
@@ -74,15 +76,16 @@ export function ChatComposerInput({
   }, [value]);
 
   useEffect(() => {
-    if (handledSubmitRequestIdRef.current === submitRequestId) return;
-    handledSubmitRequestIdRef.current = submitRequestId;
+    if (handledSubmitRequestRef.current === submitRequest) return;
+    handledSubmitRequestRef.current = submitRequest;
+    if (submitRequest?.target !== submitTarget) return;
     if (Platform.OS === "macos" && focused) {
-      pendingSubmitRef.current = true;
+      pendingSubmitTarget.current = submitTarget;
       inputRef.current?.blur();
       return;
     }
     submit(latestValueRef.current);
-  }, [focused, inputRef, onSubmit, submitRequestId]);
+  }, [focused, inputRef, onSubmit, submitRequest, submitTarget]);
 
   const changeText = (next: string) => {
     latestValueRef.current = next;
@@ -147,7 +150,7 @@ export function ChatComposerInput({
             setFocused(true);
             // blur経由の送信予約がonEndEditing未達で残留した場合に、後続の
             // 無関係な編集終了で誤送信しないよう、再フォーカス時に破棄する。
-            pendingSubmitRef.current = false;
+            pendingSubmitTarget.current = null;
             onFocus();
           }}
           onBlur={() => {
@@ -157,9 +160,10 @@ export function ChatComposerInput({
           onEndEditing={(event: NativeSyntheticEvent<TextInputEndEditingEventData>) => {
             setFocused(false);
             changeText(event.nativeEvent.text);
-            if (!pendingSubmitRef.current) return;
-            pendingSubmitRef.current = false;
-            submit(event.nativeEvent.text);
+            const target = pendingSubmitTarget.current;
+            pendingSubmitTarget.current = null;
+            // IME確定待ちの間にターンが終了しても、次のターンには送らない。
+            if (target === submitTarget) submit(event.nativeEvent.text);
           }}
         />
         {preview ? (

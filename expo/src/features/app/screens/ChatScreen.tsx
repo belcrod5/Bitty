@@ -627,7 +627,7 @@ export function ChatScreen({
   const replyDraftScope = chatIdentity;
   const replyDraftRef = useRef({ scope: replyDraftScope, text: transcriptForView, changeText: setTranscriptForView });
   replyDraftRef.current = { scope: replyDraftScope, text: transcriptForView, changeText: setTranscriptForView };
-  const [composerSubmitRequestId, setComposerSubmitRequestId] = useState(0);
+  const [composerSubmitRequest, setComposerSubmitRequest] = useState<{ target: string }>();
   const imageInput = useComposerImageInput({
     scope: JSON.stringify([runnerUrl, backendIdForView, selectedSessionIdForView, mediaDraft.identity]),
     paste: mediaDraft.paste,
@@ -641,6 +641,7 @@ export function ChatScreen({
   const hasRunnerWsEndpoint = !!suggestRunnerWsUrlFromRunnerUrl(runnerUrl);
   const replyRequest = replyLoadingForView && !codexCompactRunningForView && !userInput.requests.length
     ? userInput.replyRequest : undefined;
+  const submitTarget = replyRequest?.requestId ?? chatIdentity;
   const draftReady = !historyPending && hasRunnerWsEndpoint
     && !imageInput.busy && !mediaDraft.preparing && !mediaDraft.conflict && !mediaDraft.pending;
   const canSendForView = draftReady && hasComposerTextForView && (!replyLoadingForView || codexCompactRunningForView)
@@ -1282,13 +1283,14 @@ export function ChatScreen({
   const choosingCaller = useRef(false);
   const sendComposerText = async () => {
     if (Platform.OS === "macos") {
-      setComposerSubmitRequestId((requestId) => requestId + 1);
+      setComposerSubmitRequest({ target: submitTarget });
       return;
     }
+    if (replyRequest) return sendTurnInput();
     chatComposerInputRef.current?.blur();
     if (choosingCaller.current) return;
     const current = () => replyDraftRef.current.scope === replyDraftScope && replyDraftRef.current.text === transcriptForView;
-    const rename = mediaDraft.images.length || mediaDraft.retryReady || mediaDraft.unknown || replyRequest
+    const rename = mediaDraft.images.length || mediaDraft.retryReady || mediaDraft.unknown
       ? undefined : renameCallerFromChat(transcriptForView, current);
     if (!rename) return sendReplyTranscriptByPanel();
     choosingCaller.current = true;
@@ -2746,7 +2748,8 @@ export function ChatScreen({
                   setComposerInputFocused(false);
                 }}
                 onSubmit={replyRequest ? sendTurnInput : sendReplyTranscriptByPanel}
-                submitRequestId={composerSubmitRequestId}
+                submitRequest={composerSubmitRequest}
+                submitTarget={submitTarget}
                 onOpenFullscreen={openComposerFullscreenForView}
               />
               {replyRequest ? (
@@ -2756,7 +2759,7 @@ export function ChatScreen({
                   accessibilityLabel={replyRequest.itemId ? "回答を送信" : "追加の指示を送信"}
                   style={[styles.chatComposerActionButton, { marginLeft: 4 }, replyDisabled && styles.buttonDisabled]}
                   disabled={replyDisabled}
-                  onPress={() => void sendTurnInput()}
+                  onPress={() => void sendComposerText()}
                 >
                   <View pointerEvents="none" style={[styles.chatComposerActionBackground, { backgroundColor: theme.colors.primaryAction }]} />
                   <Ionicons name="arrow-up" size={22} color={theme.colors.textOnAccent} />
