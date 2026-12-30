@@ -69,7 +69,7 @@ export function ChatQuestionPanel(props: Props) {
           const clearChoice = answer?.option === undefined || sending ? undefined : () => update(index, "");
           const pair = count > 1 && question.options?.length === 2;
           return <View key={index} style={[styles.question, index > 0 && styles.divider, { borderColor: colors.borderSubtle }]}>
-            <Text accessibilityLiveRegion="polite" style={[count > 1 ? typography.control : typography.title, styles.bold,
+            <Text accessibilityLiveRegion="polite" style={[count > 1 ? typography.control : typography.subtitle, styles.bold,
               { color: colors.textPrimary }]}>{heading}</Text>
             {!!detail.length && <Text style={muted}>{detail.join("\n")}</Text>}
             {!!question.options?.length && <View style={pair ? styles.pair : styles.question}>
@@ -85,7 +85,7 @@ export function ChatQuestionPanel(props: Props) {
                   <Ionicons name={selected ? "checkmark-circle" : "ellipse-outline"} size={22}
                     color={selected ? colors.primaryAction : colors.textMuted} />
                   <View style={styles.fill}>
-                    <Text style={[pair ? typography.input : typography.control, selected && styles.bold,
+                    <Text style={[typography.input, selected && styles.bold,
                       { color: selected ? colors.primaryActionStrong : colors.textPrimary }]}>{label}</Text>
                     {!!description && <Text style={muted}>{description}</Text>}
                   </View>
