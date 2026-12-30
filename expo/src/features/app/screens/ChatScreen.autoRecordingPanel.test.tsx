@@ -1621,6 +1621,38 @@ describe("ChatScreen voice input", () => {
     await screen.unmount();
   });
 
+  it("lets questions scroll vertically and recognizes the next horizontal swipe in either direction", async () => {
+    const respond = jest.fn();
+    mockChatInput = { connected: true, error: undefined, retry: jest.fn(), respond, requests: [], replyRequest };
+    mockPanelResponding = true;
+    mockPanelConversationMessages = [{ id: "question", itemId: "question", role: "assistant", content: "Which?",
+      questions: [{ title: "First?", options: Array.from({ length: 15 }, (_, i) => String(i)) }, { title: "Second?" }] }];
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    const drag = async (dx: number, dy: number) => {
+      const panel = screen.getByTestId("chat-question-panel").props;
+      const move = (time: number, from: number, to: number) => ({
+        nativeEvent: { touches: [{}] },
+        touchHistory: { numberActiveTouches: 1, indexOfSingleActiveTouch: 0, mostRecentTimeStamp: time,
+          touchBank: [{ touchActive: true, currentTimeStamp: time, previousPageX: dx * from, previousPageY: dy * from,
+            currentPageX: dx * to, currentPageY: dy * to }] },
+      });
+      panel.onStartShouldSetResponderCapture(move(1, 0, 0));
+      const start = move(2, 0, 0.25);
+      if (!panel.onMoveShouldSetResponderCapture(start)) return false;
+      panel.onResponderGrant(start);
+      panel.onResponderMove(move(3, 0.25, 1));
+      await act(async () => panel.onResponderRelease({ nativeEvent: { touches: [] } }));
+      return true;
+    };
+    expect(await drag(5, -120)).toBe(false);
+    expect(await drag(-100, 0)).toBe(true);
+    expect(screen.getByText("2 / 2")).toBeTruthy();
+    expect(await drag(100, 0)).toBe(true);
+    expect(screen.getByText("1 / 2")).toBeTruthy();
+    expect(respond).not.toHaveBeenCalled();
+    await screen.unmount();
+  });
+
   it("keeps paged async answers separate from the draft and uses it only after the turn ends", async () => {
     const respond = jest.fn().mockRejectedValueOnce(new Error("offline"));
     mockChatInput = { connected: true, error: undefined, retry: jest.fn(), respond, requests: [], replyRequest };

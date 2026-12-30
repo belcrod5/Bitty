@@ -65,7 +65,8 @@ export function ChatQuestionPanel(props: Props) {
     : count > 1 ? "まとめて回答する" : "回答する";
   const disabled = last ? blocked || answered !== count : sending;
 
-  return <View style={[styles.panel, { backgroundColor: tone.background, borderColor: tone.foreground }]}>
+  return <View testID="chat-question-panel" style={[styles.panel, { backgroundColor: tone.background, borderColor: tone.foreground }]}
+    {...(count > 1 && !collapsed && !sending ? swipe.panHandlers : {})}>
     <Pressable accessibilityRole="button" accessibilityState={{ expanded: !collapsed }}
       onPress={() => setCollapsed(!collapsed)} style={styles.row}>
       <Ionicons name="help-circle" size={22} color={tone.foreground} />
@@ -79,8 +80,7 @@ export function ChatQuestionPanel(props: Props) {
       <Ionicons name={collapsed ? "chevron-up" : "chevron-down"} size={18} color={muted.color} />
     </Pressable>
     {!collapsed && <>
-      <ScrollView key={current} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}
-        {...(count > 1 && !sending ? swipe.panHandlers : {})}>
+      <ScrollView key={current} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
         <Text accessibilityLiveRegion="polite" style={[styles.bold, { color: text.color, fontSize: theme.typography.control.fontSize }]}>{title}</Text>
         {question.options?.map((option, index) => {
           const label = typeof option === "string" ? option : option.label;
