@@ -119,7 +119,7 @@ function isTransientHistoryError(error: unknown) {
     return [408, 429, 500, 502, 503, 504].includes(Number(error.status));
   }
   const message = errorMessage(error);
-  if (/runner_ws_(auth_failed|url_required|token_required)/.test(message)) return false;
+  if (/runner_ws_auth_failed|runner_ws_url_required|runner_token_required|cloudflare_access_credentials_required/.test(message)) return false;
   return /^(Network request failed|Failed to fetch|request timeout|Agent connection changed)\b/i.test(message)
     || /^runner_ws_(disconnected|not_ready|request_timeout|connect_failed|closed_before_ready|send_failed)\b/.test(message);
 }

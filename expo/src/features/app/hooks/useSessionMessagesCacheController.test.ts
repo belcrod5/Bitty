@@ -871,8 +871,13 @@ describe("session history across Runner reconnection", () => {
     expect(fetch).toHaveBeenCalledTimes(action === "ready" ? 2 : 1);
   });
 
-  it.each([new Error("session not found"), new Error("runner_ws_auth_failed"),
-    Object.assign(new Error("Network request failed"), { status: 403 })])("does not retry permanent failure %s", async (error) => {
+  it.each([
+    new Error("session not found"),
+    new Error("runner_ws_auth_failed"),
+    new Error("runner_ws_not_ready: idle (runner_token_required)"),
+    new Error("runner_ws_not_ready: idle (cloudflare_access_credentials_required)"),
+    Object.assign(new Error("Network request failed"), { status: 403 }),
+  ])("does not retry permanent failure %s", async (error) => {
     const fetch = jest.fn().mockRejectedValue(error);
     const { result } = await renderHook(() => useSessionMessagesCacheController({ fetchSessionMessages: fetch }));
     const waitForRetry = jest.fn();
