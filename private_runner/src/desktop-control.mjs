@@ -72,10 +72,10 @@ async function connectDesktopControl(signal) {
 }
 
 // Only the authenticated private viewer sees these frames. No capture or input endpoint is exposed to agents.
-export async function prepareDesktopControl(target, { signal, onFrame, onViewInvalidated, onFocus, onInvalidated, connect = connectDesktopControl, timeoutMs = 5000 } = {}) {
+export async function prepareDesktopControl(target, { signal, onFrame, onViewInvalidated, onFocus, onInvalidated, connect = connectDesktopControl, development = false, timeoutMs = development ? 12000 : 5000 } = {}) {
   validateDesktopControlTarget(target);
   const { socket, token } = await connect(signal);
-  let stopped = false, active = false, sequence = 0, buffer = "", lastFrame = 0;
+  let stopped = false, active = false, developmentStarted = false, sequence = 0, buffer = "", lastFrame = 0;
   const sessionId = randomUUID(), pending = new Map(), displayed = new Set();
   let closing, stopId, stopTimer, finishClose;
   function close(unexpected = false) {
@@ -108,7 +108,7 @@ export async function prepareDesktopControl(target, { signal, onFrame, onViewInv
     if (stopped || signal?.aborted || socket.destroyed) { reject(failure()); return; }
     const id = ++sequence;
     const timer = setTimeout(() => { pending.delete(id); reject(failure()); close(true); }, timeoutMs);
-    pending.set(id, { resolve, reject, timer });
+    pending.set(id, { method, resolve, reject, timer });
     socket.write(JSON.stringify({ id, method, ...(method === "authenticate" ? {} : { sessionId }), ...fields }) + "\n", (error) => { if (error) close(true); });
   });
   socket.on("error", () => { if (closing) finishClose?.(false); else void close(true); });
@@ -122,17 +122,21 @@ export async function prepareDesktopControl(target, { signal, onFrame, onViewInv
       let message;
       try { message = JSON.parse(line); } catch { close(true); return; }
       if (stopped) {
-        if (message?.id === stopId) finishClose?.(message.sessionId === sessionId && !message.error && message.result?.stopped === true);
+        if (message?.id === stopId) finishClose?.(message.sessionId === sessionId && !message.error && message.result?.stopped === true
+            && (!developmentStarted || message.result?.relocked === true));
         continue;
       }
       if (Number.isSafeInteger(message?.id) && pending.has(message.id)) {
         const request = pending.get(message.id); pending.delete(message.id); clearTimeout(request.timer);
-        if (message.sessionId !== undefined && message.sessionId !== sessionId) { request.reject(failure()); close(true); return; }
-        if (message.error) request.reject(failure(nativeErrors.has(message.error.code) ? message.error.code : undefined));
-        else request.resolve(message.result || {});
+        if ((message.sessionId !== undefined || development && active) && message.sessionId !== sessionId) { request.reject(failure()); close(true); return; }
+        if (message.error) {
+          if (request.method === "beginDevelopment" && message.error.attempted === false && !message.result) developmentStarted = false;
+          request.reject(failure(nativeErrors.has(message.error.code) ? message.error.code : undefined));
+        } else request.resolve(message.result || {});
         continue;
       }
       if (!active || message.sessionId !== sessionId) continue;
+      if (development) { close(true); return; }
       if (message.type === "invalidated") { displayed.clear(); onViewInvalidated?.(); continue; }
       if (message.type === "focus") {
         const f = message.focus;
@@ -152,6 +156,14 @@ export async function prepareDesktopControl(target, { signal, onFrame, onViewInv
     if (signal?.aborted) { close(); throw failure(); }
     const authenticated = await call("authenticate", { token });
     if (authenticated.protocolVersion !== 3) throw failure("desktop_app_update_required");
+    if (development) {
+      if (authenticated.development !== true) throw failure("desktop_app_update_required");
+      active = true;
+      developmentStarted = true;
+      const result = await call("beginDevelopment");
+      if (stopped || result.unlocked !== true) throw failure();
+      return { close };
+    }
     return {
       close,
       async start() { active = true; try { await call("start"); } catch (error) { try { await close(); } catch { error.stopUnconfirmed = true; } throw error; } },
@@ -166,5 +178,10 @@ export async function prepareDesktopControl(target, { signal, onFrame, onViewInv
         await call("input", { frameId, input });
       },
     };
-  } catch (error) { try { await close(); } catch { error.stopUnconfirmed = true; } throw error; }
+  } catch (error) {
+    try { await close(); } catch {
+      if (!development || developmentStarted) error.stopUnconfirmed = true;
+    }
+    throw error;
+  }
 }

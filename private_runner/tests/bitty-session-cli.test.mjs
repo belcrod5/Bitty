@@ -416,3 +416,22 @@ test('team rejects missing, ambiguous, excluded, self and wrong backend before e
   assert.match(result.stderr, /could not be verified/);
   assert.equal(f.requests.filter(r => r.method === 'POST').length, 1);
 });
+
+test('desktop never takes a caller approval or retries an uncertain local operation', async t => {
+  const f = await fixture(t, ({ body }, response) => {
+    if (body.context === 'ctx_lost') return response.destroy();
+    send(response, { status: body.operation === 'begin' ? 'active' : 'relocked' });
+  });
+  const begin = ['desktop', 'begin', '--context', 'ctx_current', '--reason', '表示確認'];
+  assert.equal((await f.run([...begin, '--approved', 'true'])).code, 1);
+  assert.equal((await f.run(begin)).code, 0);
+  assert.equal((await f.run(['desktop', 'end', '--context', 'ctx_current'])).code, 0);
+  assert.equal((await f.run(['desktop', 'begin', '--context', 'ctx_lost', '--reason', '表示確認'])).code, 1);
+  assert.deepEqual(f.requests.map(({ body }) => body), [
+    { context: 'ctx_current', operation: 'begin', reason: '表示確認' },
+    { context: 'ctx_current', operation: 'end' },
+    { context: 'ctx_lost', operation: 'begin', reason: '表示確認' },
+  ]);
+  assert.ok(f.requests.every(r => r.method === 'POST' && r.url === '/app-control/desktop'
+    && r.headers.authorization === 'Bearer test-private-token'));
+});
