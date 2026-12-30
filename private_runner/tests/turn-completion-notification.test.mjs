@@ -588,3 +588,12 @@ test("account usage alerts keep account grouping and episode without adding a se
     usageLimitReached: true, episode: "episode-one",
   });
 });
+
+test("operation alerts respect disabled push and handle APNs delivery failure without affecting success", async () => {
+  const disabled = createHarness({ pushEnabled: false });
+  assert.equal(await disabled.notifier.notifyOperationCompleted("ios-build"), 0);
+  assert.deepEqual(disabled.sends, []);
+  const failed = createHarness({ apnsClient: { async sendToDevice() { throw new Error("offline"); } } });
+  assert.equal(await failed.notifier.notifyOperationCompleted("runner-restart"), 0);
+  assert.match(failed.warnings[0], /offline/);
+});

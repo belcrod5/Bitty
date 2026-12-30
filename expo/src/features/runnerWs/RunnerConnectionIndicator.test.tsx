@@ -1,15 +1,39 @@
 import React, { useEffect } from "react";
-import { Keyboard, Pressable, StyleSheet, Text } from "react-native";
+import { Alert, Keyboard, Pressable, StyleSheet, Text } from "react-native";
 import { act, fireEvent, render } from "@testing-library/react-native";
 import { RunnerConnectionIndicator, RunnerConnectionRecovery } from "./RunnerConnectionIndicator";
 import type { RunnerWsAppState, RunnerWsConnectionState } from "./types";
 
 let mockConnectionState: RunnerWsConnectionState = "ready";
 let mockAppState: RunnerWsAppState = "active";
+let mockFailure: { id: string; at: string; stage: string } | undefined;
+const mockManager = { send: jest.fn() };
 jest.mock("./RunnerWebSocketContext", () => ({
-  useRunnerWebSocketSnapshot: () => ({ connectionState: mockConnectionState, appState: mockAppState }),
+  useRunnerWebSocketManager: () => mockManager,
+  useRunnerWebSocketSnapshot: () => ({ connectionState: mockConnectionState, appState: mockAppState, restartFailure: mockFailure }),
 }));
-beforeEach(() => { mockConnectionState = "ready"; mockAppState = "active"; });
+beforeEach(() => { mockConnectionState = "ready"; mockAppState = "active"; mockFailure = undefined; });
+
+test("restart failure waits for an active verified connection and is acknowledged only on confirmation", async () => {
+  const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  mockFailure = { id: "failure-id", at: "2026-01-01T00:00:00.000Z", stage: "runner" };
+  const content = (enabled = true) => <RunnerConnectionRecovery enabled={enabled}>{null}</RunnerConnectionRecovery>;
+  const screen = await render(content(false));
+  mockAppState = "background";
+  await screen.rerender(content());
+  expect(alert).not.toHaveBeenCalled();
+  mockAppState = "active";
+  await screen.rerender(content());
+  expect(alert).toHaveBeenCalledTimes(1);
+  expect(alert.mock.calls[0][1]).toContain("Bitty Runner の起動");
+  expect(mockManager.send).not.toHaveBeenCalled();
+  alert.mock.calls[0][2]?.[0].onPress?.();
+  expect(mockManager.send).toHaveBeenCalledWith({ channel: "control", op: "restart_failure_ack", payload: { id: "failure-id" } });
+  mockFailure = { ...mockFailure };
+  await screen.rerender(content());
+  expect(alert).toHaveBeenCalledTimes(1);
+  alert.mockRestore();
+});
 
 test("HTTP interruption shows a tiny animated, touch-through icon even while WebSocket is ready", async () => {
   const screen = await render(<RunnerConnectionIndicator enabled connectionInterrupted />);

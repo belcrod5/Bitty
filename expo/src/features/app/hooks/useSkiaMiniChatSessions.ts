@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useCodexSchedules } from "../../codexSchedules/CodexSchedulesContext";
 import { useRunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketContext";
-import { PendingUserInputSessionsContext } from "./useRegisteredDirectoryActiveSessionCount";
+import { PendingUserInputSessionsContext, type PendingUserInput } from "./useRegisteredDirectoryActiveSessionCount";
 import { useSessionChildCounts } from "./useSessionChildCounts";
 import { useChatScreen } from "../contexts/ChatScreenContext";
 import { useConversation } from "../contexts/ConversationContext";
@@ -49,7 +49,7 @@ export type SkiaMiniChatSession = {
   unread: boolean;
   needsAttention?: boolean;
   isResponding: boolean;
-  waitingForUserInput: boolean;
+  pendingInput?: PendingUserInput;
   hasScheduledExecution: boolean;
   activityTrail: Array<{ kind: SessionActivity; active: boolean }>;
   subagentLoading: boolean;
@@ -485,6 +485,7 @@ export function useSkiaMiniChatSessions() {
       const holdsSession = !!assignment && snapshot.selectedSessionId === candidate.sessionId;
       const isResponding = holdsSession && snapshot.isResponding;
       const runtimeActivityTrail = holdsSession ? snapshot.runtimeActivityTrail || [] : [];
+      const pendingInput = pendingUserInput?.get(sessionKey);
       const built: SkiaMiniChatSession = {
         kind: "session",
         backendId: candidate.backendId,
@@ -500,9 +501,9 @@ export function useSkiaMiniChatSessions() {
           : preview?.lastMessageContent || "",
         updatedAtLabel: formatSkiaMiniChatUpdatedAt(candidate.updatedAt, nowMs),
         unread: candidate.unread,
-        needsAttention: Boolean(card.attentionId),
+        needsAttention: Boolean(card.attentionId) || pendingInput === "blocking",
         isResponding,
-        waitingForUserInput: pendingUserInput?.has(sessionKey) ?? false,
+        pendingInput,
         hasScheduledExecution: candidate.backendId === "codex" && scheduledThreadIds.has(candidate.sessionId),
         activityTrail: runtimeActivityTrail.map((kind, index) => ({
           kind,

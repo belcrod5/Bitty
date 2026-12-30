@@ -2016,8 +2016,11 @@ export function createAgentService({
       for (const run of runs.values()) {
         if (run.terminal || run.subjectId !== subjectId) continue;
         // Board cards may outlive a directory registration or represent a child session.
-        if (run.sessionRef && Array.from(run.activeActions.values()).some((action) => action.payload.kind === "user_input")) {
-          pendingUserInputSessions.push(run.sessionRef);
+        if (run.sessionRef && run.activeActions.size) {
+          const questions = Array.from(run.activeActions.values()).filter((action) => action.payload.kind === "user_input");
+          if (questions.length) {
+            pendingUserInputSessions.push({ ...run.sessionRef, blocking: questions.some((action) => action.payload.blocking !== false) });
+          }
         }
         if (run.isSubagent || !allowedCwds.has(run.cwd)) continue;
         activeSessions.add(run.sessionRef ? sessionKey(run.sessionRef) : `run:${run.runId}`);

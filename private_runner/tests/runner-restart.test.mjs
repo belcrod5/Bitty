@@ -8,7 +8,7 @@ import path from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { createRunnerLoginHttp } from "../src/runner-login-http.mjs";
+import { createRunnerLoginHttp, RUNNER_AUTHENTICATION } from "../src/runner-login-http.mjs";
 import { createRunnerRestart } from "../src/runner-restart.mjs";
 
 const execFile = promisify(execute);
@@ -85,9 +85,72 @@ test("a failed launcher releases admission and permits a new request", async t =
   t.mock.timers.tick(10_000);
   for (let i = 0; i < 100 && restart.starting; i++) await delay(30);
   assert.equal(restart.control("GET").state, "failed");
+  assert.equal(restart.unreadFailure().stage, "handoff");
   restart.beginOperation()();
   assert.equal(restart.control("POST", "main").state, "waiting");
   restart.close();
+});
+
+async function installFailureReporter(worktree) {
+  for (const file of ["tools/notify-operation.mjs", "src/runner-restart.mjs", "src/agent/agent-protocol.mjs"]) {
+    const target = path.join(worktree, "private_runner", file);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.copyFile(path.join("private_runner", file), target);
+  }
+}
+
+test("missing token before worktree bootstrap does not create a private logs directory", async t => {
+  const { worktree } = await fixture(t);
+  await installFailureReporter(worktree);
+  const logs = path.join(worktree, "private_runner/logs");
+  await fs.unlink(logs);
+  await assert.rejects(execFile("bash", ["private_runner/restart-keep-token.sh"], {
+    cwd: worktree, env: { PATH: process.env.PATH, HOME: worktree },
+  }), { code: 1, stderr: /runner token file is not readable/ });
+  await assert.rejects(fs.lstat(logs), { code: "ENOENT" });
+});
+
+test("offline restart failure survives recovery across worktrees and only the matching ack consumes it", async t => {
+  const { root, worktree, logs } = await fixture(t);
+  await installFailureReporter(worktree);
+  const report = stage => execFile(process.execPath,
+    [path.join(worktree, "private_runner/tools/notify-operation.mjs"), "runner-failure", stage]);
+  const recover = () => createRunnerRestart({ root, busy: () => false });
+  const file = path.join(logs, "runner-restart-failure.json");
+  await fs.writeFile(file, "incomplete");
+  assert.equal(recover().unreadFailure(), undefined);
+  await report("codex");
+  const first = recover().unreadFailure();
+  assert.equal(first.stage, "codex");
+  assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+  await report("runner");
+  await report("unsafe");
+  const current = recover();
+  current.acknowledgeFailure(first.id);
+  const next = current.unreadFailure();
+  assert.equal(next.stage, "runner");
+  assert.notEqual(next.id, first.id);
+  assert.deepEqual(Object.keys(next), ["id", "at", "stage"]);
+  assert.deepEqual(recover().unreadFailure(), next);
+  const runtime = await isolatedRuntime(logs);
+  t.mock.method(runtime.codexWsProxyDebugLogWriter, "append", async () => ({ droppedLines: 0 }));
+  t.mock.method(runtime.runnerRestart, "unreadFailure", current.unreadFailure);
+  t.mock.method(runtime.runnerRestart, "acknowledgeFailure", current.acknowledgeFailure);
+  for (const authenticated of [false, true]) {
+    const sent = [];
+    const socket = new EventEmitter();
+    socket.readyState = 1;
+    socket.send = data => sent.push(JSON.parse(data));
+    runtime.runnerWsServer.emit("connection", socket, {
+      url: "/runner-ws", headers: { host: "127.0.0.1" }, socket: { remoteAddress: "test" },
+      [RUNNER_AUTHENTICATION]: authenticated ? { sessionId: "fixture" } : undefined,
+    });
+    assert.deepEqual(sent.find(event => event.op === "ready").payload.restartFailure, authenticated ? next : undefined);
+    assert.deepEqual(recover().unreadFailure(), next);
+    socket.emit("message", JSON.stringify({ channel: "control", op: "restart_failure_ack", payload: { id: next.id } }), false);
+    socket.emit("close");
+    assert.deepEqual(recover().unreadFailure(), authenticated ? undefined : next);
+  }
 });
 
 test("checkout selection, cancellation, replacement of a script and shutdown fail safely", async t => {

@@ -1,8 +1,27 @@
 # PUSH通知 設計ドキュメント
 
+## サーバー再起動とアプリビルドの結果
+
+手動・予約の再起動では、新しい Runner のヘルスチェックと PID の一致を確認してからプッシュを送る。
+通常の start、Mac ログイン時の自動起動、起動後の停止は通知対象外。
+
+再起動に失敗した場合は、共有の `private_runner/logs/runner-restart-failure.json` に
+直近 1 件の ID、時刻、失敗した段階を保存する。共有ログ先がまだない worktree では保存を省く。
+復旧後、認証済みの WebSocket の
+`control/ready` で未確認の失敗を渡し、更新済みのアプリが前面で表示する。
+「確認」を押すと `control/restart_failure_ack` で ID を返し、Runner が同じ ID を
+`.json.ack` に記録する。既読は端末間で共有する。再起動失敗のプッシュは送らない。
+
+iOS 実機ビルドではインストールと指定時の起動後、macOS ビルドでは署名とバンドル ID の確認後に
+成功を通知する。スクリプトがエラーで終了した場合は、失敗した段階を定型文で通知する。
+
+プッシュには対応版 Runner の稼働と APNs 設定が必要。スクリプトは認証済みローカルソケットに
+操作種別と失敗時の段階だけを送る。Runner は登録端末に `OPERATION_COMPLETED` を標準音で送り、
+会話の未読数やバッジは変更しない。未接続や配信失敗でも操作結果を変えず、再送しない。
+
 ## 用途別アイコン・通知音（2026-10）
 
-現在のリモート通知は次の5用途。分類は既存の `aps.category` をそのまま用い、
+用途別の画像と音を使うリモート通知は次の5用途。分類は既存の `aps.category` をそのまま用い、
 通知を作る2つのサービスから `push-notification-presentation.mjs` を共有する。
 本文からの推測、送信先やAPNsクライアントでの用途判断は行わない。
 
@@ -17,7 +36,7 @@
 利用上限の重複抑止はアカウントサービスが所有し、スケジュールの利用上限失敗は
 別途 `SCHEDULE_FAILED` を送らない。通常完了の既読判定、通知badge、承認buttons、
 タップ時の遷移、前景での通知抑制は既存どおり。前景でOSの通知と音を出すのは
-`SCHEDULE_FAILED` のみで、`CODEX_USAGE_LIMIT` はWS経由で利用状況表示を更新する。
+`SCHEDULE_FAILED` と `OPERATION_COMPLETED`。`CODEX_USAGE_LIMIT` はWS経由で利用状況表示を更新する。
 
 初期素材は `expo/notifications/assets` のsimple案。用途シンボル単体を中央に描いた
 PNGと、用途別の短いPCM WAVを同梱する。PNG名はcategoryを小文字・ハイフンへ

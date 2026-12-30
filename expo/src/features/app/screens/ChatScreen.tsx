@@ -1,11 +1,11 @@
-import { selectableQuestionId } from "../utils/sessionRuntimeStatus";
+import { selectableQuestionMessage } from "../utils/sessionRuntimeStatus";
 import { parseSlashCommandInput } from "../utils/statusText";
 import { useRunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketContext";
 import { renameCallerFromChat } from "../../callerId/renameCallerFromChat";
 import { useChatMediaDraft } from "../hooks/useChatMediaDraft";
 import { useChatMediaSnapshot } from "../hooks/useChatMediaSnapshot";
 import { useChatUserInput } from "../hooks/useChatUserInput";
-import { UserInputForm } from "../components/UserInputForm";
+import { ChatQuestionPanel } from "../components/ChatQuestionPanel";
 import { ReplyQuestions } from "../components/ReplyQuestions";
 import { ChatMediaImages } from "../components/ChatMediaImages";
 import { useComposerImageInput } from "../components/ComposerImageButtons";
@@ -649,8 +649,10 @@ export function ChatScreen({
   const [sendingReply, setSendingReply] = useState<typeof replyRequest>();
   const submittingReply = sendingReply && sendingReply.runId === replyRequest?.runId;
   const canReply = draftReady && userInput.connected && !mediaDraft.unknown && !mediaDraft.images.length && !submittingReply;
-  const selectableQuestion = historyPending || submittingReply || (replyLoadingForView && !replyRequest?.itemId)
-    ? undefined : selectableQuestionId(allConversationMessagesForView, replyRequest);
+  const blockingRequest = userInput.requests[0];
+  const questionMessage = selectableQuestionMessage(allConversationMessagesForView, replyRequest);
+  const canShowQuestion = !blockingRequest && !historyPending && (!replyLoadingForView || !!replyRequest?.itemId);
+  const selectableQuestion = canShowQuestion && !submittingReply ? questionMessage?.id : undefined;
   const replyDisabled = !canReply || !hasComposerTextForView;
   const selectedSessionExecutionFactForView = useMemo(() => {
     if (!isMiniBoardPopupMode) return selectedSessionExecutionFact;
@@ -1286,7 +1288,10 @@ export function ChatScreen({
       setComposerSubmitRequest({ target: submitTarget });
       return;
     }
-    if (replyRequest) return sendTurnInput();
+    if (replyRequest) return sendTurnInput(transcriptForView, () => {
+      const draft = replyDraftRef.current;
+      if (draft.text === transcriptForView) draft.changeText("");
+    });
     chatComposerInputRef.current?.blur();
     if (choosingCaller.current) return;
     const current = () => replyDraftRef.current.scope === replyDraftScope && replyDraftRef.current.text === transcriptForView;
@@ -1306,15 +1311,18 @@ export function ChatScreen({
       choosingCaller.current = false;
     }
   };
-  const sendTurnInput = async (value = transcriptForView, onAccepted?: () => void) => {
+  const appendQuestionToDraft = (text: string) => {
+    const draft = replyDraftRef.current;
+    if (draft.scope === replyDraftScope) draft.changeText(draft.text ? `${draft.text}\n${text}` : text);
+  };
+  const sendTurnInput = async (value: string, onAccepted?: () => void) => {
     if (!replyRequest || !canReply || !value.trim()) return;
     setSendingReply(replyRequest);
     try {
       await userInput.respond(replyRequest, { text: value.trim() });
       const draft = replyDraftRef.current;
       if (draft.scope !== replyDraftScope) return;
-      if (onAccepted) onAccepted();
-      else if (draft.text === value) draft.changeText("");
+      onAccepted?.();
       showChatBottomToast("assistant", replyRequest.itemId ? "回答を送信しました" : "追加の指示を送信しました");
     } catch (error) {
       if (replyDraftRef.current.scope === replyDraftScope) {
@@ -2028,10 +2036,7 @@ export function ChatScreen({
             />
           ) : null}
           {showReplyQuestions ? <ReplyQuestions questions={message.questions!} disabled={message.id !== selectableQuestion}
-            onSelect={(answer) => {
-              const draft = replyDraftRef.current;
-              if (draft.scope === replyDraftScope) draft.changeText(draft.text ? `${draft.text}\n${answer}` : answer);
-            }} /> : null}
+            onSelect={appendQuestionToDraft} /> : null}
           {mediaSnapshot.imagesForMessage(message).length > 0 ? <ChatMediaImages images={mediaSnapshot.imagesForMessage(message)} active={mediaSnapshot.isVisible(message)}
             identity={message.mediaIdentity && JSON.stringify(message.mediaIdentity) !== JSON.stringify(mediaDraft.identity) ? undefined : mediaDraft.identity}
             connection={{ runnerUrl, runnerToken }} /> : null}
@@ -2488,13 +2493,6 @@ export function ChatScreen({
                   {userInput.error ? <TouchableOpacity onPress={userInput.retry} accessibilityRole="button" accessibilityLabel="質問を再取得">
                     <Text style={styles.errorText}>{userInput.error} · タップして再試行</Text>
                   </TouchableOpacity> : null}
-                  {userInput.requests.map((request) => <View key={`${request.runId}:${request.requestId}`} style={styles.chatMessageGroup}>
-                    <View style={[styles.chatBubble, styles.chatBubbleAssistant]}>
-                      <Text style={[styles.chatBubbleLabel, styles.chatBubbleLabelAssistant]}>ASSISTANT</Text>
-                      <UserInputForm questions={request.questions} disabled={historyPending || !userInput.connected}
-                        onDecide={(response) => userInput.respond(request, response)} />
-                    </View>
-                  </View>)}
                   {replyLoadingForView && !userInput.requests.length ? (
                     <View style={styles.chatMessageGroup}>
                       <View style={[styles.chatBubble, styles.chatBubbleAssistant]}>
@@ -2661,7 +2659,7 @@ export function ChatScreen({
           onSave={writeChatFileContent}
         />
         <View testID="chat-composer" accessibilityElementsHidden={browserTyping} importantForAccessibility={browserTyping ? "no-hide-descendants" : "auto"}
-          style={browserTyping && { display: "none" }}>
+          style={[{ flexShrink: 1 }, browserTyping && { display: "none" }]}>
           <View style={[styles.chatInset, styles.chatComposerDivider]}>
             <View style={styles.connectionStatusArea}>
               <View style={styles.chatScrollControls}>
@@ -2695,6 +2693,20 @@ export function ChatScreen({
               />
             </View>
           </View>
+          {blockingRequest ? (
+            <View style={[styles.chatInset, { flexShrink: 1 }]}>
+              <ChatQuestionPanel key={`${chatIdentity}:${blockingRequest.runId}:${blockingRequest.requestId}`}
+                mode="blocking" questions={blockingRequest.questions} disabled={historyPending || !userInput.connected}
+                onSubmit={(response) => userInput.respond(blockingRequest, response)} />
+            </View>
+          ) : questionMessage?.questions ? (
+            <View style={[styles.chatInset, { flexShrink: 1 }, !canShowQuestion && { display: "none" }]}>
+              <ChatQuestionPanel key={`${chatIdentity}:${questionMessage.id}`}
+                mode={replyRequest ? "async" : "draft"} questions={questionMessage.questions}
+                disabled={replyRequest ? !canReply : !draftReady || mediaDraft.unknown}
+                onSubmit={replyRequest ? sendTurnInput : appendQuestionToDraft} />
+            </View>
+          ) : null}
           {streamingStt.active || editingSttTranscript ? (
             <Reanimated.View style={styles.chatInset} testID="streaming-stt-transition" entering={voicePanelFadeIn} exiting={voicePanelFadeOut}>
               <StreamingSttFooter

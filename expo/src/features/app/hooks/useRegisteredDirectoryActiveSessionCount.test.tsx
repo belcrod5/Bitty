@@ -55,19 +55,26 @@ test("requests the Runner's registered directory count and refreshes after share
 });
 
 test("refreshes pending answers without a count change, restoring on reconnect and clearing on older responses", async () => {
-  const waiting = { ...result(2), payload: { count: 2, pendingUserInputSessions: [{ backendId: "codex", nativeSessionId: "chat" }] } };
+  const waiting = { ...result(2), payload: { count: 2, pendingUserInputSessions: [
+    { backendId: "codex", nativeSessionId: "chat", blocking: true },
+    { backendId: "codex", nativeSessionId: "running", blocking: false },
+    { backendId: "codex", nativeSessionId: "legacy" },
+  ] } };
+  const expected = new Map([
+    ['["codex","chat"]', "blocking"], ['["codex","running"]', "async"], ['["codex","legacy"]', "pending"],
+  ]);
   const hook = await renderHook(() => useContext(PendingUserInputSessionsContext), { wrapper });
   expect(hook.result.current).toBeNull();
   mockRequest.mockResolvedValue(waiting);
   await act(async () => { mockHandlers.get("sessions_active_changed")?.({}); });
-  expect(hook.result.current).toEqual(new Set(['["codex","chat"]']));
+  expect(hook.result.current).toEqual(expected);
   mockConnected = false;
   await hook.rerender({});
   expect(hook.result.current).toBeNull();
   mockConnected = true;
   mockGeneration++;
   await hook.rerender({});
-  expect(hook.result.current).toEqual(new Set(['["codex","chat"]']));
+  expect(hook.result.current).toEqual(expected);
   mockRequest.mockResolvedValue(result(2));
   await act(async () => { mockHandlers.get("sessions_active_changed")?.({}); });
   expect(hook.result.current).toBeNull();

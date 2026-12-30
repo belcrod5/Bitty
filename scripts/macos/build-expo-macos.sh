@@ -3,6 +3,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+build_stage=prepare
+trap 'if [[ $? != 0 ]]; then node "${REPO_ROOT}/private_runner/tools/notify-operation.mjs" macos-build-failed "$build_stage" || :; fi' EXIT
+
 EXPO_DIR="${REPO_ROOT}/expo"
 WORKSPACE_PATH="${EXPO_DIR}/macos/bitty.xcworkspace"
 DERIVED_DATA_PATH="${EXPO_DIR}/build/macos-release"
@@ -74,6 +77,7 @@ echo "[build-macos] Preparing native dependencies"
 
 cd "${EXPO_DIR}"
 
+build_stage=build
 echo "[build-macos] Building Release"
 # Keep Application Support outside the sandbox container under the existing Release entitlement policy.
 xcodebuild \
@@ -90,6 +94,7 @@ xcodebuild \
   "${CODE_SIGN_ARGS[@]}" \
   build
 
+build_stage=verify
 if [[ ! -d "${APP_PATH}" ]]; then
   echo "[build-macos] app not found: ${APP_PATH}" >&2
   exit 1
@@ -107,3 +112,4 @@ fi
 touch "${APP_PATH}"
 
 echo "[build-macos] Built ${APP_PATH}"
+node "${REPO_ROOT}/private_runner/tools/notify-operation.mjs" macos-build || echo "[push] Could not start notifier." >&2

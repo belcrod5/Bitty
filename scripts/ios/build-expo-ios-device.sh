@@ -3,6 +3,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+build_stage=prepare
+trap 'if [[ $? != 0 ]]; then node "${REPO_ROOT}/private_runner/tools/notify-operation.mjs" ios-build-failed "$build_stage" || :; fi' EXIT
+
 IOS_DIR="${REPO_ROOT}/expo/ios"
 ENV_FILE="${IOS_ENV_FILE:-${REPO_ROOT}/.env.ios.local}"
 BOOTSTRAP_LOCAL_SCRIPT="${REPO_ROOT}/scripts/worktree/bootstrap-local.sh"
@@ -66,6 +69,7 @@ if ! command -v xcrun >/dev/null 2>&1; then
   exit 1
 fi
 
+build_stage=build
 echo "[build-ios] Building scheme=${SCHEME} configuration=${CONFIGURATION}"
 xcodebuild_args=(
   -workspace "${WORKSPACE_PATH}" \
@@ -82,6 +86,7 @@ fi
 
 xcodebuild "${xcodebuild_args[@]}" build
 
+build_stage=verify
 PRODUCTS_DIR="${DERIVED_DATA_PATH}/Build/Products/${CONFIGURATION}-iphoneos"
 APP_PATH="$(find "${PRODUCTS_DIR}" -maxdepth 1 -type d -name '*.app' | head -n 1)"
 
@@ -99,10 +104,12 @@ if [[ "${APP_ENTITLEMENTS}" != *"aps-environment"* ]]; then
   exit 1
 fi
 
+build_stage=install
 echo "[build-ios] Installing ${APP_PATH} to device ${DEVICE_ID}"
 xcrun devicectl device install app --device "${DEVICE_ID}" "${APP_PATH}"
 
 if [[ "${LAUNCH_AFTER_INSTALL}" == "1" ]]; then
+  build_stage=launch
   BUNDLE_ID="${BUNDLE_ID_OVERRIDE}"
   if [[ -z "${BUNDLE_ID}" ]]; then
     BUNDLE_ID="$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "${APP_PATH}/Info.plist")"
@@ -112,3 +119,4 @@ if [[ "${LAUNCH_AFTER_INSTALL}" == "1" ]]; then
 fi
 
 echo "[build-ios] Completed successfully"
+node "${REPO_ROOT}/private_runner/tools/notify-operation.mjs" ios-build || echo "[push] Could not start notifier." >&2

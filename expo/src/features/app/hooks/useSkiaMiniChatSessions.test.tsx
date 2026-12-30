@@ -29,7 +29,7 @@ import { useConversationRuntimeStoreController } from "./useConversationRuntimeS
 import type { PanelRuntimePreview, PanelRuntimeSnapshot } from "../contexts/PanelRuntimeStoreContext";
 import type { SkiaBoardCard, SkiaBoardState } from "../utils/skiaBoardState";
 
-import { PendingUserInputSessionsContext } from "./useRegisteredDirectoryActiveSessionCount";
+import { PendingUserInputSessionsContext, type PendingUserInput } from "./useRegisteredDirectoryActiveSessionCount";
 import { useSessionChildCounts } from "./useSessionChildCounts";
 jest.mock("./useSessionChildCounts", () => ({
   ...jest.requireActual("./useSessionChildCounts"),
@@ -291,18 +291,23 @@ describe("useSkiaMiniChatSessions", () => {
   it("marks a read card before panel hydration, independent of unread state and backend collisions", async () => {
     seedRunnerBoard([sessionCard("session-1", 0, 0), sessionCard("session-2", 1, 0)]);
     mockConversation([{ ...session(1), lastReadAt: session(1).updatedAt }, session(2)]);
-    let waiting = new Set(['["codex","session-1"]', '["claude","session-2"]']);
+    let waiting = new Map<string, PendingUserInput>([
+      ['["codex","session-1"]', "blocking"], ['["claude","session-2"]', "blocking"],
+    ]);
     const wrapper = ({ children }: PropsWithChildren) => (
       <PendingUserInputSessionsContext.Provider value={waiting}><BoardWrapper>{children}</BoardWrapper></PendingUserInputSessionsContext.Provider>
     );
     const { result, rerender } = await renderHook(useSkiaMiniChatSessions, { wrapper });
     await flush();
     const before = result.current.sessions;
-    expect(before).toMatchObject([{ waitingForUserInput: true, unread: false, isResponding: false },
-      { waitingForUserInput: false, unread: true }]);
-    waiting = new Set();
+    expect(before).toMatchObject([{ pendingInput: "blocking", needsAttention: true, unread: false, isResponding: false },
+      { pendingInput: undefined, needsAttention: false, unread: true }]);
+    waiting = new Map([['["codex","session-1"]', "async"]]);
     await rerender({});
-    expect(result.current.sessions[0]).toMatchObject({ waitingForUserInput: false, unread: false });
+    expect(result.current.sessions[0]).toMatchObject({ pendingInput: "async", needsAttention: false, unread: false });
+    waiting = new Map();
+    await rerender({});
+    expect(result.current.sessions[0]).toMatchObject({ pendingInput: undefined, needsAttention: false, unread: false });
     expect(result.current.sessions[1]).toBe(before[1]);
   });
 
