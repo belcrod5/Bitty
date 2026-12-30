@@ -185,3 +185,39 @@ test("a pending command on another phone preserves local state and retries after
     jest.useRealTimers();
   }
 });
+
+test.each(["alerting", "countdown", "paused"] as const)("upgrades existing schedules once, deferring a weekly alarm while %s", async state => {
+  snapshot.groups[0].enabled = true;
+  snapshot.alarms = [school, { ...holiday, label: "起床" }, personal];
+  states.a = state;
+  states.b = "scheduled";
+  cache = JSON.stringify({ [storeId]: { alarms: snapshot.alarms, armedAt: snapshot.armedAt } });
+  await syncAlarms(auth);
+  await syncAlarms(auth);
+  expect(mockDevice.act.mock.calls).toEqual([["cancel", "b"]]);
+  expect(mockDevice.schedule).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(mockDevice.schedule.mock.calls[0][0]).label).toBe("09:00  起床");
+  expect(snapshot.alarms[1].label).toBe("起床");
+  expect(states.a).toBe(state);
+  expect(states.p).toBe("countdown");
+
+  states.a = "scheduled";
+  await syncAlarms(auth);
+  await syncAlarms(auth);
+  expect(mockDevice.act.mock.calls).toEqual([["cancel", "b"], ["cancel", "a"]]);
+  expect(mockDevice.schedule).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(mockDevice.schedule.mock.calls[1][0]).label).toBe("07:00  アラーム");
+  expect(states).toEqual({ a: "scheduled", b: "scheduled", p: "countdown", foreign: "scheduled" });
+});
+
+test("applies an explicit time edit to a snoozing weekly alarm even during the title upgrade", async () => {
+  snapshot.groups[0].enabled = true;
+  snapshot.groups[1].enabled = false;
+  states.a = "countdown";
+  snapshot.alarms = [{ ...school, time: "07:30" }, holiday, personal];
+  await syncAlarms(auth);
+  expect(mockDevice.act.mock.calls).toEqual([["cancel", "a"]]);
+  expect(mockDevice.schedule).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(mockDevice.schedule.mock.calls[0][0])).toMatchObject({ id: "a", time: "07:30", label: "07:30  アラーム" });
+  expect(reports[0].states).toEqual({ a: "scheduled", p: "countdown" });
+});

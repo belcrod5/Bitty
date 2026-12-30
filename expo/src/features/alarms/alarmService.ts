@@ -74,19 +74,29 @@ async function project(native: AlarmDevice, snapshot: AlarmSnapshot) {
 
   await recover();
   const states = await native.states();
-  const desired = snapshot.alarms.filter(item => active(snapshot, item));
+  const desired: Alarm[] = [];
+  const added: Alarm[] = [];
   const keep = new Set<string>();
-  const added = desired.filter(item => {
+  for (const alarm of snapshot.alarms) {
+    if (!active(snapshot, alarm)) continue;
+    // AlarmKit stores its title at schedule time. Compare the actual title without editing the Runner label.
+    const item = { ...alarm, label: `${alarm.time}  ${alarm.label || "アラーム"}` };
     const previous = old.alarms.find(other => other.id === item.id);
     const sameActivation = previous && old.armedAt[item.id] === armedAt[item.id];
-    if (sameActivation && states[item.id] && (!scheduleChanged(previous, item) || states[item.id] !== "scheduled" && !item.weekdays.length)) {
-      keep.add(item.id);
-      return false;
+    if (sameActivation && states[item.id]) {
+      // Defer the title upgrade during a live alert, but still apply edits to a repeating alarm.
+      const defer = states[item.id] !== "scheduled" && (!item.weekdays.length || !scheduleChanged(previous, alarm));
+      if (defer || !scheduleChanged(previous, item)) {
+        desired.push(previous);
+        keep.add(item.id);
+        continue;
+      }
     }
+    desired.push(item);
     // Missing one-shots that were already installed have been dismissed.
-    if (!item.weekdays.length && (sameActivation && !states[item.id] || expired(item, armedAt[item.id]))) return false;
-    return true;
-  });
+    if (!item.weekdays.length && (sameActivation && !states[item.id] || expired(item, armedAt[item.id]))) continue;
+    added.push(item);
+  }
   const removed = old.alarms.filter(item => states[item.id] && !keep.has(item.id));
   if (removed.length || added.length) {
     old.pending = { added: added.map(item => item.id), removed: removed.map(item => item.id) };

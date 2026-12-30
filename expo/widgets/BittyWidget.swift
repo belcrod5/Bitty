@@ -293,35 +293,79 @@ struct BittyAlarmMetadata: AlarmMetadata {}
 
 @available(iOS 26.0, *)
 struct AlarmSnoozeWidget: Widget {
+  private let alarmsURL = URL(string: "bitty://settings/alarms")
+
   var body: some WidgetConfiguration {
     ActivityConfiguration(for: AlarmAttributes<BittyAlarmMetadata>.self) { context in
-      HStack {
-        Image(systemName: "alarm.fill").foregroundStyle(.orange)
-        Text(context.attributes.presentation.alert.title).lineLimit(1)
-        Spacer()
-        countdown(context.state)
-      }.font(.headline).padding()
+      HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 4) {
+          status(context.state).font(.subheadline.weight(.medium)).foregroundStyle(.orange)
+          Text(context.attributes.presentation.alert.title)
+            .font(.title2.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+        }
+        Spacer(minLength: 0)
+        if case .countdown(let timer) = context.state.mode {
+          countdown(timer).font(.largeTitle.weight(.light)).foregroundStyle(.orange)
+        }
+      }
+      .padding()
+      .widgetURL(alarmsURL)
     } dynamicIsland: { context in
       DynamicIsland {
-        DynamicIslandExpandedRegion(.leading) { Text("スヌーズ") }
-        DynamicIslandExpandedRegion(.trailing) { countdown(context.state) }
-        DynamicIslandExpandedRegion(.bottom) { Text(context.attributes.presentation.alert.title).lineLimit(1) }
+        DynamicIslandExpandedRegion(.leading) {
+          status(context.state).font(.subheadline).foregroundStyle(.orange)
+        }
+        DynamicIslandExpandedRegion(.trailing) {
+          if case .countdown(let timer) = context.state.mode {
+            countdown(timer).font(.title2).foregroundStyle(.orange)
+          }
+        }
+        DynamicIslandExpandedRegion(.bottom) {
+          Text(context.attributes.presentation.alert.title).font(.headline).monospacedDigit().lineLimit(1)
+        }
       } compactLeading: {
         Image(systemName: "alarm.fill").foregroundStyle(.orange)
       } compactTrailing: {
-        countdown(context.state).frame(width: 54)
+        switch context.state.mode {
+        case .countdown(let timer):
+          countdown(timer).foregroundStyle(.orange)
+        case .alert(let alert):
+          Text(String(format: "%02d:%02d", alert.time.hour, alert.time.minute)).monospacedDigit()
+        case .paused:
+          Image(systemName: "pause.fill")
+        @unknown default:
+          EmptyView()
+        }
       } minimal: {
-        Image(systemName: "alarm.fill")
+        Image(systemName: "alarm.fill").foregroundStyle(.orange)
       }
+      .widgetURL(alarmsURL)
     }
   }
 
   @ViewBuilder
-  private func countdown(_ state: AlarmPresentationState) -> some View {
-    if case .countdown(let timer) = state.mode {
-      Text(timerInterval: timer.startDate...timer.fireDate, countsDown: true)
-        .monospacedDigit().multilineTextAlignment(.trailing)
+  private func status(_ state: AlarmPresentationState) -> some View {
+    switch state.mode {
+    case .countdown(let timer):
+      Label("スヌーズ · \(timer.fireDate, style: .time)", systemImage: "alarm.fill")
+    case .paused:
+      Label("一時停止中", systemImage: "pause.fill")
+    case .alert:
+      Label("鳴動中", systemImage: "alarm.fill")
+    @unknown default:
+      Image(systemName: "alarm.fill")
     }
+  }
+
+  private func countdown(_ timer: AlarmPresentationState.Mode.Countdown) -> some View {
+    // Timer text expands to its proposed width. Reserve just enough for m:ss or mm:ss.
+    Text(timer.totalCountdownDuration >= 600 ? "00:00" : "0:00").hidden()
+      .overlay {
+        Text(timerInterval: timer.startDate...timer.fireDate, countsDown: true)
+          .multilineTextAlignment(.trailing)
+      }
+      .monospacedDigit()
+      .fixedSize()
   }
 }
 
