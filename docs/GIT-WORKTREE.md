@@ -863,7 +863,33 @@ gh pr merge "$BRANCH" --rebase --delete-branch
 マージ結果を確認する。
 
 gh pr view "$BRANCH"
-git fetch origin --prune
+
+### マージ後の main への反映
+
+並行作業では、各エージェントがマージ直後にメインリポジトリで次を実行する。作業ブランチや変更中のファイルを強制的に切り替えない。同期できなければ原因を確認してから予約する。
+
+```sh
+cd "$MAIN_REPO_ROOT" &&
+  test "$(git branch --show-current)" = main &&
+  git fetch origin --prune &&
+  git merge --ff-only origin/main
+```
+
+第29節に従って未使用の作業先を片付ける。再起動・ビルドは個別に承認された操作だけを [bitty-restart](../skills/bitty-restart/SKILL.md) で予約し、受付結果を伝えてターンを終了する。第3.2節の個別検証と区別し、並行する各作業で直接実機ビルドを走らせない。例のうち該当する1行を使う。
+
+```sh
+node skills/bitty-restart/scripts/bitty-restart.mjs schedule main
+node skills/bitty-restart/scripts/bitty-restart.mjs build ios
+node skills/bitty-restart/scripts/bitty-restart.mjs build macos
+node skills/bitty-restart/scripts/bitty-restart.mjs build both --restart
+```
+
+* 初回は予約対応版を main に同期し、承認後に `schedule main` で Runner を更新する。稼働中の Runner と main 側のスクリプトが両方とも対応してからビルドを予約する。
+* `build` は main 専用。`ios` は実機インストールまで、`macos` は署名確認まで、`both` は両方。どの指定でも main の再起動を加える場合だけ `--restart` を付ける。再起動だけの予約はビルドを追加しない。
+* 同じ Runner に追加された予約は OS ごとにまとめ、再起動は最後に1回だけ行う。全セッション終了から10秒後に直列実行し、途中でセッションが始まったら続きは再度10秒の待機後に実行する。別の worktree への切り替えとはまとめない。
+* 最新版の基準はローカル main。Runner はリモートに接続しない。ビルド中の変更は `expo/`、対象 OS の `scripts/`、`scripts/worktree/bootstrap-local.sh` のコミット差分で判定し、Markdown と他 OS のネイティブディレクトリを除外する。iOS インストール直前にも確認し、変更のあった対象だけを再ビルドする。インストール開始後の変更は再インストールになる場合がある。
+* `status` で予約内容を確認する。`cancel` は待機中の予約全体を取り消す。ビルド中・引き継ぎ中は取消不可。ビルドに失敗した場合は再起動せず、原因を解消してから再予約する。Runner が停止すると予約は失われる。
+* 起動中に Runner の関連コードが更新されたら、古い起動の成功通知を抑え、再起動を予約し直す。引き継ぎ後の新たなアプリ変更は次の予約が必要。再接続後は `status` の `current` と `runningRevision` で起動元と起動時のコミットを確認できる。
 
 29. worktreeを削除する
 
@@ -877,7 +903,7 @@ worktree外に保存したものやチャットで共有済みのものも対象
 node skills/bitty-restart/scripts/bitty-restart.mjs status
 ```
 
-* 稼働先や予約状況が不明な場合と、`state` が `waiting` または `starting` で `target` が対象worktreeの場合は、削除を保留する。既存の予約は取り消さない。
+* 稼働先や予約状況が不明な場合と、`state` が `waiting`、`building` または `starting` で `target` が対象worktreeの場合は、削除を保留する。既存の予約は取り消さない。
 * 稼働先 `current` も予約・引き継ぎ先も対象外なら、再起動の提案やユーザーへの再確認をせず、削除手順に進む。
 * `current` が対象worktreeなら、mainへの切り替えが必要。予約・引き継ぎがなければ下記のコマンドとリンクを提示する。承認後は第3.2節に従い `schedule main` で予約し、予約を伝えてターンを終了する。アプリの再ビルドが必要なら別途確認する。ユーザーから再起動成功の確認を得た後、状態を再確認する。
 

@@ -488,6 +488,7 @@ set -eu
 case "$1" in
   --input-type=module) echo "$HOME/control.sock" ;;
   -e) echo generated ;;
+  */bitty-restart.mjs) echo "$2 $3" >> "$HOME/notifications" ;;
   */notify-operation.mjs) echo "$2\${3:+ $3}" >> "$HOME/notifications" ;;
   */server.mjs)
     test -z "\${BITTY_RUNNER_APP-}\${BITTY_RUNNER_PREVIOUS-}\${RUN_LOCAL_RUNNER_TOKEN-}"
@@ -529,6 +530,15 @@ esac`, { mode: 0o755 });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(notifications().length, command === "start" ? 3 : 4);
   }
+  writeFileSync(join(runner, "bin/git"), `#!/bin/bash
+case "$1" in
+  rev-parse) echo before ;;
+  diff) test "$4" = before && exit "$GIT_DIFF_STATUS"; exit 128 ;;
+esac`, { mode: 0o755 });
+  assert.equal(run({ GIT_DIFF_STATUS: "1" }).status, 0);
+  assert.equal(run({ GIT_DIFF_STATUS: "128" }).status, 0);
+  assert.equal(run({ GIT_DIFF_STATUS: "0" }).status, 0);
+  assert.deepEqual(notifications().slice(4), ["schedule current", "runner-failure runner", "runner-restart"]);
   writeFileSync(token, "");
   assert.equal(run().status, 1);
   assert.equal(notifications().at(-1), "runner-failure prepare");

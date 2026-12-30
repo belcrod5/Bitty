@@ -1575,6 +1575,7 @@ let agentService;
 const rawSessionChildren = { children: new Map(), pending: new Map() };
 const runnerRestart = createRunnerRestart({
   root: WORKSPACE_ROOT,
+  notify: turnCompletionNotifier.notifyOperationCompleted,
   busy: () => agentService.hasActiveSessions() || voiceContextService.activeSessionCount() > 0
     || [...codexWsRelaysById.values()].some(relay => relay.agentLease)
     || [...rawSessionChildren.children.values()].some(isActiveCodexChild)
@@ -5972,6 +5973,12 @@ const handleRunnerRequest = async (req, res) => {
 
   if (RUNNER_LOG_REQUESTS) {
     console.log(`[request] ${req.method} ${pathname} from ${req.socket.remoteAddress || "unknown"}`);
+  }
+
+  if (pathname === "/runner/build" && req[RUNNER_AUTHENTICATION]?.local && req.method === "POST") {
+    const body = await readJsonBody(req, 256).catch(() => null);
+    const result = runnerRestart.build(body?.platform, body?.restart);
+    return json(res, result.error ? 409 : 200, result);
   }
 
   if (pathname === "/runner/restart" && req[RUNNER_AUTHENTICATION]?.local) {

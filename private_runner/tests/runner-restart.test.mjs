@@ -22,7 +22,9 @@ async function fixture(t) {
   const worktree = path.join(dir, "bitty-worktree/feature one");
   await fs.mkdir(logs, { recursive: true });
   const git = (...args) => execFileSync("git", ["-C", root, ...args], { stdio: "pipe" });
-  git("init", "-q");
+  git("init", "-q", "-b", "main");
+  await fs.mkdir(path.join(root, "private_runner/src"));
+  await fs.copyFile("private_runner/src/main-build.mjs", path.join(root, "private_runner/src/main-build.mjs"));
   await fs.copyFile("private_runner/restart-keep-token.sh", path.join(root, "private_runner/restart-keep-token.sh"));
   await fs.writeFile(path.join(root, "private_runner/run-local.sh"), `#!/bin/bash
 set -eu
@@ -37,7 +39,7 @@ echo ready >> private_runner/logs/ready
   git("worktree", "add", "--detach", "-q", worktree);
   await fs.symlink(logs, path.join(worktree, "private_runner/logs"));
   await fs.writeFile(path.join(logs, "runner-token"), "fixture-token", { mode: 0o600 });
-  return { root, worktree, logs };
+  return { root, worktree, logs, git };
 }
 
 test("idle restart rechecks active work and keeps admission closed during a slow handoff", async t => {
@@ -92,7 +94,7 @@ test("a failed launcher releases admission and permits a new request", async t =
 });
 
 async function installFailureReporter(worktree) {
-  for (const file of ["tools/notify-operation.mjs", "src/runner-restart.mjs", "src/agent/agent-protocol.mjs"]) {
+  for (const file of ["tools/notify-operation.mjs", "src/runner-restart.mjs", "src/main-build.mjs", "src/agent/agent-protocol.mjs"]) {
     const target = path.join(worktree, "private_runner", file);
     await fs.mkdir(path.dirname(target), { recursive: true });
     await fs.copyFile(path.join("private_runner", file), target);
@@ -234,6 +236,17 @@ test("restart CLI uses the owner socket and network session authentication canno
   assert.equal(JSON.parse((await run("cancel")).stdout).state, "none");
   await assert.rejects(run("schedule", root), { stderr: /invalid_restart_target/ });
   await assert.rejects(run("schedule", "relative"), { stderr: /schedule/ });
+  assert.equal((await fetch(new URL("/runner/build", url), {
+    method: "POST", headers: { authorization: "Bearer session" }, body: JSON.stringify({ platform: "ios" }),
+  })).status, 404);
+  const restart = createRunnerRestart({ root, busy: () => true });
+  t.mock.method(runtime.runnerRestart, "build", restart.build);
+  assert.equal(JSON.parse((await run("build", "ios")).stdout).restart, false);
+  const both = JSON.parse((await run("build", "both", "--restart")).stdout);
+  assert.deepEqual(both.builds, ["ios", "macos"]);
+  assert.equal(both.restart, true);
+  await assert.rejects(run("build", "macos", "--unknown"), { stderr: /schedule/ });
+  await assert.rejects(run("build", root), { stderr: /schedule/ });
   await fs.chmod(path.join(logs, "runner-token"), 0o644);
   await assert.rejects(run("status"), { stderr: /control unavailable/ });
 });
@@ -274,4 +287,155 @@ test("only the last raw upstream retiring clears child activity and invalidates 
   assert.equal(children.size, 1);
   runtime.cleanupCodexRelay(replacement);
   assert.equal(children.size, 0);
+});
+
+async function waitFor(condition) {
+  for (let i = 0; i < 200; i++) {
+    if (await condition()) return;
+    await delay(25);
+  }
+  assert.fail("timed out waiting for build");
+}
+
+async function buildFixture(t) {
+  const { root, logs, worktree, git } = await fixture(t);
+  const calls = path.join(logs, "calls");
+  const hold = path.join(logs, "hold");
+  const commit = async (file, value = "changed") => {
+    await fs.mkdir(path.dirname(path.join(root, file)), { recursive: true });
+    await fs.writeFile(path.join(root, file), value);
+    git("add", file);
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "--no-gpg-sign", "-qm", file);
+  };
+  for (const dir of ["scripts/ios", "scripts/macos", "expo/ios/Bitty.xcworkspace",
+    "expo/ios/build/oneshot-derived-data/Build/Products/Release-iphoneos/Bitty.app", "bin"]) {
+    await fs.mkdir(path.join(root, dir), { recursive: true });
+  }
+  await fs.copyFile("scripts/ios/build-expo-ios-device.sh", path.join(root, "scripts/ios/build-expo-ios-device.sh"));
+  await fs.writeFile(path.join(root, ".env.ios.local"), "IOS_DEVICE_ID=fixture\n");
+  const stub = async (name, body) => fs.writeFile(path.join(root, name), `#!/bin/bash\nset -eu\n${body}\n`, { mode: 0o755 });
+  await stub("scripts/ios/prepare-keychain.sh", "exit 0");
+  await stub("bin/npx", "exit 0");
+  await stub("bin/codesign", "echo aps-environment");
+  await stub("bin/xcodebuild", 'echo ios >> private_runner/logs/calls; while test -f private_runner/logs/hold; do sleep 0.02; done');
+  await stub("bin/xcrun", "echo install >> private_runner/logs/calls");
+  await stub("scripts/macos/build-expo-macos.sh", "echo macos >> private_runner/logs/calls; while test -f private_runner/logs/hold-mac; do sleep 0.02; done");
+  const oldPath = process.env.PATH;
+  process.env.PATH = path.join(root, "bin") + ":" + oldPath;
+  t.after(() => { process.env.PATH = oldPath; });
+  git("add", "scripts");
+  await commit("expo/App.tsx", "initial");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const sent = [];
+  const runner = createRunnerRestart({
+    root: worktree, busy: () => false, notify: (operation, stage) => sent.push([operation, stage]),
+  });
+  const status = () => runner.control("GET");
+  const readCalls = () => fs.readFile(calls, "utf8").catch(() => "");
+  return { root, logs, hold, runner, sent, commit, readCalls, status, git };
+}
+
+test("parallel agents merge approved main operations, wait again for sessions and never install stale iOS", async t => {
+  const { logs, hold, runner, sent, commit, readCalls, status } = await buildFixture(t);
+  await fs.writeFile(hold, "");
+  assert.equal(runner.control("POST", "main").state, "waiting");
+  assert.equal(runner.build("ios").restart, true);
+  assert.equal(runner.control("POST", "current").error, "restart_already_scheduled");
+  t.mock.timers.tick(10_000);
+  await waitFor(async () => await readCalls() === "ios\n");
+  assert.equal(status().state, "building");
+  assert.equal(runner.control("DELETE").error, "build_in_progress");
+  const finish = runner.beginOperation();
+  assert.deepEqual(runner.build("both").builds, ["ios", "macos"]);
+  await commit("expo/App.tsx");
+  await fs.unlink(hold);
+  await waitFor(() => status().state === "waiting");
+  t.mock.timers.tick(60_000);
+  finish();
+  t.mock.timers.tick(9999);
+  assert.equal(await readCalls(), "ios\n");
+  assert.deepEqual(sent, []);
+  t.mock.timers.tick(1);
+  await waitFor(() => runner.starting);
+  assert.equal(runner.build("ios").error, "restart_in_progress");
+  assert.equal(await readCalls(), "ios\nios\ninstall\nmacos\n");
+  assert.deepEqual(sent, [["ios-build", undefined], ["macos-build", undefined]]);
+  await waitFor(async () => await fs.stat(path.join(logs, "ready")).catch(() => false));
+  assert.equal(await fs.readFile(path.join(logs, "ready"), "utf8"), "ready\n");
+});
+
+test("duplicate build-only requests ignore docs and server commits and do not restart", async t => {
+  const { hold, runner, sent, commit, readCalls, status } = await buildFixture(t);
+  await fs.writeFile(hold, "");
+  assert.equal(runner.build("ios").restart, false);
+  t.mock.timers.tick(10_000);
+  await waitFor(async () => await readCalls() === "ios\n");
+  await commit("docs/guide.md");
+  await commit("expo/macos/AppDelegate.mm");
+  await commit("private_runner/src/example.mjs");
+  assert.deepEqual(runner.build("ios").builds, ["ios"]);
+  await fs.unlink(hold);
+  await waitFor(() => status().state === "none");
+  assert.equal(await readCalls(), "ios\ninstall\n");
+  assert.deepEqual(sent, [["ios-build", undefined]]);
+});
+
+test("unapproved operations, changed main branches and build failures stop before restart", async t => {
+  const { root, runner, sent, readCalls, status, git } = await buildFixture(t);
+  assert.equal(runner.build("../ios").error, "invalid_build_request");
+  assert.equal(runner.build("ios", "false").error, "invalid_build_request");
+  runner.build("both", true);
+  assert.equal(runner.control("DELETE").state, "none");
+  t.mock.timers.tick(10_000);
+  assert.equal(await readCalls(), "");
+  await fs.writeFile(path.join(root, "bin/xcrun"), "#!/bin/bash\nexit 37\n");
+  runner.build("ios", true);
+  t.mock.timers.tick(10_000);
+  await waitFor(() => status().state === "failed");
+  assert.deepEqual(sent, [["ios-build-failed", "install"]]);
+  assert.equal(status().failed, "ios");
+  assert.equal(status().stage, "install");
+  t.mock.timers.tick(60_000);
+  assert.equal(await readCalls(), "ios\n");
+  runner.build("macos", true);
+  git("switch", "-c", "different");
+  t.mock.timers.tick(10_000);
+  assert.equal(status().state, "failed");
+  assert.equal(runner.build("macos").error, "invalid_restart_target");
+  assert.equal(await readCalls(), "ios\n");
+});
+
+test("a shared change during the second build refreshes both versions before notifying once", async t => {
+  const { logs, runner, sent, commit, readCalls, status } = await buildFixture(t);
+  const hold = path.join(logs, "hold-mac");
+  await fs.writeFile(hold, "");
+  runner.build("both");
+  t.mock.timers.tick(10_000);
+  await waitFor(async () => (await readCalls()).endsWith("macos\n"));
+  assert.deepEqual(sent, []);
+  await commit("expo/App.tsx", "newer");
+  await fs.unlink(hold);
+  await waitFor(() => status().state === "none");
+  assert.equal(await readCalls(), "ios\ninstall\nmacos\nios\ninstall\nmacos\n");
+  assert.deepEqual(sent, [["ios-build", undefined], ["macos-build", undefined]]);
+});
+
+test("an old main checkout cannot accidentally receive build-and-restart requests", async t => {
+  const { root, worktree } = await fixture(t);
+  await fs.unlink(path.join(root, "private_runner/src/main-build.mjs"));
+  const runner = createRunnerRestart({ root: worktree, busy: () => true });
+  assert.equal(runner.build("ios", true).error, "invalid_restart_target");
+  assert.equal(runner.control("GET").state, "none");
+});
+
+test("scheduled builds reject a replaced script at execution, without a restart", async t => {
+  const { root, runner, sent, status, readCalls } = await buildFixture(t);
+  runner.build("ios", true);
+  const script = path.join(root, "scripts/ios/build-expo-ios-device.sh");
+  await fs.unlink(script);
+  await fs.symlink("../macos/build-expo-macos.sh", script);
+  t.mock.timers.tick(10_000);
+  assert.equal(status().state, "failed");
+  assert.deepEqual(sent, [["ios-build-failed", "prepare"]]);
+  assert.equal(await readCalls(), "");
 });

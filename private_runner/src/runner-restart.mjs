@@ -5,6 +5,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { parseEnv } from "node:util";
+import { buildCurrent, mainRevision, runBuild } from "./main-build.mjs";
 import { agentError } from "./agent/agent-protocol.mjs";
 
 const failureStages = new Set(["prepare", "handoff", "codex", "runner"]);
@@ -36,10 +37,12 @@ function latestFailure(root) {
 // sharing this Runner's state may be launched. Check again at handoff.
 function checkout(root, requested) {
   const entries = execFileSync("git", ["-C", root, "worktree", "list", "--porcelain", "-z"],
-    { encoding: "utf8", timeout: 3000 }).split("\0\0").map(entry => entry.split("\0")[0].slice("worktree ".length));
-  const main = entries[0];
+    { encoding: "utf8", timeout: 3000 }).split("\0\0");
+  const paths = entries.map(entry => entry.split("\0")[0].slice("worktree ".length));
+  const main = paths[0];
   const target = requested === "current" ? root : requested === "main" ? main : requested;
-  if (!target || !entries.includes(target) || realpathSync(target) !== target) throw new Error("unknown checkout");
+  if (!target || !paths.includes(target) || realpathSync(target) !== target) throw new Error("unknown checkout");
+  if (target === main && !entries[0].split("\0").includes("branch refs/heads/main")) throw new Error("not on main");
   if (target !== main) {
     const envFile = path.join(main, ".env");
     const env = existsSync(envFile) ? parseEnv(readFileSync(envFile, "utf8")) : {};
@@ -79,42 +82,120 @@ function launch(target) {
   }
 }
 
-export function createRunnerRestart({ root, busy }) {
+export function createRunnerRestart({ root, busy, notify }) {
   let pending = 0;
   let timer;
   let request = null;
   let closed = false;
+  const completed = new Set();
 
   function changed() {
-    if (request?.state !== "waiting") return;
+    if (!request) return;
     if (pending || busy()) {
+      if (request.state === "building") request.interrupted = true;
       clearTimeout(timer);
       timer = null;
       return;
     }
-    if (timer) return;
+    if (request.state !== "waiting" || timer) return;
     const scheduled = request;
     timer = setTimeout(() => {
       timer = null;
       if (scheduled !== request || pending || busy()) return;
-      scheduled.state = "starting";
-      const previousFailure = latestFailure(root)?.id;
-      function failed() {
-        if (request !== scheduled || scheduled.state !== "starting") return;
-        scheduled.state = "failed";
-        if (latestFailure(root)?.id === previousFailure) recordRestartFailure(root, "handoff");
-        console.warn("[runner] restart handoff failed, check run-local.log");
-      }
-      try {
-        const child = launch(checkout(root, scheduled.target));
-        child.once("error", failed);
-        // macOS open acknowledges delivery before the new supervisor starts.
-        // Elapsed time cannot prove that the old Runner is safe to use again.
-        child.once("exit", code => { if (code !== 0) failed(); });
-      } catch {
-        failed();
-      }
+      void run(scheduled);
     }, 10_000);
+  }
+
+  async function report(operation, stage) {
+    try { await notify?.(operation, stage); }
+    catch { console.warn("[runner] build notification unavailable"); }
+  }
+
+  async function run(job) {
+    // Never hold the session admission gate while Xcode runs. New activity
+    // resets the quiet period before the next build or the restart.
+    while (job.builds.length) {
+      if (request !== job) return;
+      if (job.interrupted || pending || busy()) {
+        delete job.interrupted;
+        job.state = "waiting";
+        changed();
+        return;
+      }
+      job.state = "building";
+      let platform;
+      try {
+        const head = mainRevision(job.target);
+        platform = job.builds.find(p => !buildCurrent(job.target, p, job.built[p], head));
+        if (!platform) {
+          if (!completed.size) break;
+          // A later platform can invalidate an earlier one. Announce only the
+          // final versions, then recheck after the asynchronous APNs calls.
+          const ready = [...completed];
+          completed.clear();
+          await Promise.all(ready.map(p => report(p + "-build")));
+          continue;
+        }
+        job.platform = platform;
+        const failure = await runBuild(job.target, platform, head);
+        if (request !== job) return;
+        delete job.platform;
+        if (!buildCurrent(job.target, platform, head, mainRevision(job.target))) continue;
+        if (!failure) {
+          job.built[platform] = head;
+          completed.add(platform);
+          continue;
+        }
+        job.stage = failure;
+      } catch {
+        delete job.platform;
+        job.stage = "prepare";
+      }
+      job.state = "failed";
+      job.failed = platform || job.builds[0];
+      await report(job.failed + "-build-failed", job.stage);
+      return;
+    }
+    if (!job.restart) {
+      request = null;
+      return;
+    }
+    job.state = "starting";
+    const previousFailure = latestFailure(root)?.id;
+    function failed() {
+      if (request !== job || job.state !== "starting") return;
+      job.state = "failed";
+      if (latestFailure(root)?.id === previousFailure) recordRestartFailure(root, "handoff");
+      console.warn("[runner] restart handoff failed, check run-local.log");
+    }
+    try {
+      const child = launch(checkout(root, job.target));
+      child.once("error", failed);
+      // macOS open acknowledges delivery before the new supervisor starts.
+      // Elapsed time cannot prove that the old Runner is safe to use again.
+      child.once("exit", code => { if (code !== 0) failed(); });
+    } catch {
+      failed();
+    }
+  }
+
+  function schedule(target, builds, restart) {
+    if (closed) return { error: "runner_stopping" };
+    try {
+      target = checkout(root, target);
+      if (builds.length) mainRevision(target);
+    } catch { return { error: "invalid_restart_target" }; }
+    if (request && request.state !== "failed") {
+      if (target !== request.target) return { error: "restart_already_scheduled" };
+      if (request.state === "starting" && builds.length) return { error: "restart_in_progress" };
+    } else {
+      completed.clear();
+      request = { target, state: "waiting", builds: [], built: {}, restart: false };
+    }
+    request.restart ||= restart;
+    for (const platform of builds) if (!request.builds.includes(platform)) request.builds.push(platform);
+    changed();
+    return { current: root, ...request };
   }
 
   return {
@@ -145,24 +226,23 @@ export function createRunnerRestart({ root, busy }) {
     },
     get starting() { return closed || request?.state === "starting"; },
     close() { closed = true; clearTimeout(timer); request = null; },
+    build(platform, restart = false) {
+      if (!["ios", "macos", "both"].includes(platform) || typeof restart !== "boolean") {
+        return { error: "invalid_build_request" };
+      }
+      return schedule("main", platform === "both" ? ["ios", "macos"] : [platform], restart);
+    },
     control(method, target) {
       if (closed) return { error: "runner_stopping" };
-      if (method === "POST") {
-        try { target = checkout(root, target); }
-        catch { return { error: "invalid_restart_target" }; }
-        if (request && request.state !== "failed") {
-          if (target !== request.target) return { error: "restart_already_scheduled" };
-        } else {
-          request = { target, state: "waiting" };
-          changed();
-        }
-      } else if (method === "DELETE") {
+      if (method === "POST") return schedule(target, [], true);
+      if (method === "DELETE") {
         if (request?.state === "starting") return { error: "restart_in_progress" };
+        if (request?.state === "building") return { error: "build_in_progress" };
         clearTimeout(timer);
         timer = null;
         request = null;
       }
-      return { current: root, state: "none", ...request };
+      return { current: root, state: "none", ...request, runningRevision: process.env.RUNNER_STARTED_REVISION };
     },
   };
 }
