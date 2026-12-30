@@ -37,7 +37,7 @@ import { WebView } from "react-native-webview";
 import { useAppStyles } from "./styles";
 import { AppProviders } from "./AppProviders";
 import { AppModalHost } from "./components/AppModal";
-import { RunnerConnectionIndicator, RunnerConnectionRecovery } from "../runnerWs/RunnerConnectionIndicator";
+import { RunnerActivityProvider, RunnerConnectionIndicator, RunnerConnectionRecovery } from "../runnerWs/RunnerConnectionIndicator";
 import { AppDrawer } from "./components/AppDrawer";
 import { AppDrawerLayout } from "./components/AppDrawerLayout";
 import { AppScreenContent } from "./components/AppScreenContent";
@@ -830,7 +830,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
   });
   // /session-messages のメモリ+ファイルキャッシュ。キャッシュがあれば sinceCursor 差分
   // 取得に置き換わる。olderページング(cursor指定)は素通しで従来どおりサーバーへ。
-  const { fetchRunnerSessionMessagesCached, sessionPreviews } = useSessionMessagesCacheController({
+  const { fetchRunnerSessionMessagesCached, sessionPreviews, syncingHistory } = useSessionMessagesCacheController({
     runnerUrl, runnerToken, manager: runnerWebSocketManager,
     fetchSessionMessages: fetchRunnerSessionMessages,
     onSessionDiagLog: handleSessionDiagLog,
@@ -6210,11 +6210,13 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         chatScreen={chatScreenContextValue}
       >
       <KeyboardProvider>
+      <RunnerActivityProvider
+        enabled={settingsLoaded && !!runnerUrl && !!runnerToken}
+        connectionInterrupted={runnerClientStateConnectionInterrupted}
+        syncingHistory={syncingHistory}
+      >
       <AppModalHost foreground={<>
-        <RunnerConnectionIndicator
-          enabled={settingsLoaded && !!runnerUrl && !!runnerToken}
-          connectionInterrupted={runnerClientStateConnectionInterrupted}
-        />
+        <RunnerConnectionIndicator />
         {runnerSessionVerified && chatBottomToast ? (
           <KeyboardAvoidingView pointerEvents="none" style={styles.toastForeground}
             enabled={Platform.OS === "ios"} behavior="height" automaticOffset>
@@ -6292,6 +6294,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         </RunnerConnectionRecovery>
         <WidgetSnapshotPublisher ready={settingsLoaded} />
       </AppModalHost>
+      </RunnerActivityProvider>
       </KeyboardProvider>
       </AppProviders>
       </BrowserControlContext.Provider>

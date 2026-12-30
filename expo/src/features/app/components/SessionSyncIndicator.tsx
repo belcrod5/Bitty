@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { Animated, Easing, StyleSheet, View } from "react-native";
+import { RunnerActivityContext } from "../../runnerWs/RunnerConnectionIndicator";
 import { useReduceMotionEnabled } from "../hooks/useReduceMotionEnabled";
 import { useVisualTheme } from "../theme/VisualThemeContext";
 import type { DirectorySessionSyncState } from "../types/directorySessions";
@@ -15,7 +16,8 @@ export function SessionSyncIndicator({ phase, variant }: Props) {
   const reduceMotion = useReduceMotionEnabled();
   const progress = useRef(new Animated.Value(0)).current;
   const [width, setWidth] = useState(0);
-  const active = phase === "loading" || phase === "refreshing";
+  const activity = useContext(RunnerActivityContext);
+  const active = phase !== undefined && (activity !== null || phase === "loading" || phase === "refreshing");
 
   useEffect(() => {
     progress.setValue(0);
@@ -44,7 +46,7 @@ export function SessionSyncIndicator({ phase, variant }: Props) {
       style={[styles.bar, { backgroundColor: theme.colors.primaryActionMuted }]}
       onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
       accessibilityRole="progressbar"
-      accessibilityLabel="登録ディレクトリのセッション同期"
+      accessibilityLabel={activity ?? "登録ディレクトリのセッション同期"}
       testID="session-sync-bar"
     >
       <Animated.View style={{
@@ -61,7 +63,7 @@ export function SessionSyncIndicator({ phase, variant }: Props) {
     <Animated.View
       pointerEvents="none"
       accessibilityRole="progressbar"
-      accessibilityLabel="登録ディレクトリのセッション同期"
+      accessibilityLabel={activity ?? "登録ディレクトリのセッション同期"}
       testID="session-sync-ring"
       style={[
         styles.ring,
