@@ -1,8 +1,9 @@
+import CoreGraphics
 import Foundation
 
 // Only the simulated clock, display and input counters change in these tests.
 @MainActor
-final class SimulatedDesktop: DevelopmentCurtain {
+final class SimulatedDesktop: ScreenCurtain {
     var now = ContinuousClock.now
     var locked: Bool? = true
     var inputs: UInt32 = 0
@@ -19,8 +20,11 @@ final class SimulatedDesktop: DevelopmentCurtain {
     var isCovering = true
     var removals = 0
 
-    func prepare() -> Bool {
-        precondition(locked == true && !prepared)
+    var panelID: CGWindowID? = 42
+    func windowID(for display: CGDirectDisplayID) -> CGWindowID? { prepared ? panelID : nil }
+
+    func prepare(remote: Bool) -> Bool {
+        precondition((remote || locked == true) && !prepared)
         prepared = true
         return canPrepare
     }
@@ -32,15 +36,15 @@ final class SimulatedDesktop: DevelopmentCurtain {
 
     func make(remote: Bool = false) -> DesktopUnlock {
         let activity = DesktopActivity(declare: { [self] id in
-            precondition(prepared == !remote)
+            precondition(prepared)
             id = 1
             wakes += 1
             if autoUnlock { locked = false }
             return 0
         }, release: { _ in 0 })
-        return DesktopUnlock(activity: activity, curtain: remote ? nil : self, readLock: { self.locked }, inputCounters: { [self.inputs, self.motion] },
+        return DesktopUnlock(activity: activity, remote: remote, curtain: self, readLock: { self.locked }, inputCounters: { [self.inputs, self.motion] },
             requestLock: {
-                precondition(self.prepared == !remote)
+                precondition(self.prepared)
                 self.locks += 1
                 if self.lockWorks { self.locked = true }
             }, now: { self.now }, pause: {

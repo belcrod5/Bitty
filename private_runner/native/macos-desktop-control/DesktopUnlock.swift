@@ -6,8 +6,9 @@ import Carbon.HIToolbox
 // single-use PIN request. A successful submission alone never authorizes work.
 @MainActor
 final class DesktopUnlock {
-    private let activity: DesktopActivity
-    private let curtain: DevelopmentCurtain?
+    let activity: DesktopActivity
+    let remote: Bool
+    let curtain: ScreenCurtain
     private let readLock: () -> Bool?
     private let inputCounters: () -> [UInt32]
     private let requestLock: () -> Void
@@ -19,11 +20,12 @@ final class DesktopUnlock {
     private var active = false
     private var stopping: Task<Bool, Never>?
 
-    init(activity: DesktopActivity, curtain: DevelopmentCurtain?, readLock: @escaping () -> Bool?,
+    init(activity: DesktopActivity, remote: Bool, curtain: ScreenCurtain, readLock: @escaping () -> Bool?,
          inputCounters: @escaping () -> [UInt32], requestLock: @escaping () -> Void,
          now: @escaping () -> ContinuousClock.Instant = { .now },
          pause: @escaping () async -> Void = { try? await Task.sleep(for: .milliseconds(40)) }) {
         self.activity = activity
+        self.remote = remote
         self.curtain = curtain
         self.readLock = readLock
         self.inputCounters = inputCounters
@@ -38,7 +40,7 @@ final class DesktopUnlock {
         let events: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown,
                                      .otherMouseDown, .otherMouseUp, .leftMouseDragged, .rightMouseDragged,
                                      .otherMouseDragged, .scrollWheel, .mouseMoved]
-        return DesktopUnlock(activity: DesktopActivity(), curtain: remote ? nil : DesktopCurtain(), readLock: {
+        return DesktopUnlock(activity: DesktopActivity(), remote: remote, curtain: DesktopCurtain(), readLock: {
             guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
                   session[kCGSessionUserIDKey as String] as? uid_t == getuid(),
                   session[kCGSessionOnConsoleKey as String] as? Bool == true,
@@ -60,18 +62,18 @@ final class DesktopUnlock {
         })
     }
 
-    var remote: Bool { curtain == nil }
     // An owner who cancels before submitting should not lock a Mac that was
     // already open or was unlocked locally while the PIN prompt was visible.
     var needsRelock: Bool { !remote || submitted }
-    var allowsViewer: Bool {
+    var allowsViewer: Bool { canPrepareViewer && curtain.isCovering }
+    var canPrepareViewer: Bool {
         remote && stopping == nil && (!attempted || (active && submitted)) && readLock() == false
     }
 
     var allowsPIN: Bool {
         guard let wakeDeadline else { return false }
         return !active && stopping == nil && now() < wakeDeadline && readLock() == true &&
-               inputCounters() == baseline && curtain?.layoutMatches != false
+               inputCounters() == baseline && curtain.layoutMatches
     }
 
     private var pendingPIN: (key: SecKey, field: DesktopFocus.PINField)?
@@ -116,9 +118,13 @@ final class DesktopUnlock {
 
     // Only a locked remote session needs a PIN. Keep that request on this
     // connection and stop on local input or expiry before the owner submits.
-    func beginRemote(interrupted: @escaping () -> Void) throws -> Bool {
+    func beginRemote(allowPIN: Bool, interrupted: @escaping () -> Void) throws -> Bool {
         guard remote, let locked = readLock() else { throw ControlFailure.unavailable }
-        guard locked else { return false }
+        guard locked else {
+            guard curtain.prepare(remote: true) else { throw ControlFailure.displayUnavailable }
+            return false
+        }
+        guard allowPIN else { throw ControlFailure.displayUnavailable }
         try wake(seconds: 90)
         Task {
             while !submitted && allowsPIN { await pause() }
@@ -128,15 +134,25 @@ final class DesktopUnlock {
     }
 
     func confirmRemoteUnlock() async throws {
-        guard remote, submitted, await waitForUnlock(), allowsViewer else { throw ControlFailure.unavailable }
-        activity.close()
+        guard remote, submitted, await waitForUnlock(), canPrepareViewer else { throw ControlFailure.unavailable }
+    }
+
+    // AppKit visibility can lag behind the unlock or display wake.
+    func waitForCover() async -> Bool {
+        let deadline = now() + .seconds(1)
+        while stopping == nil, now() < deadline, readLock() == false, curtain.layoutMatches {
+            if let wakeDeadline, now() >= wakeDeadline || inputCounters() != baseline { return false }
+            if curtain.isCovering { return true }
+            await pause()
+        }
+        return false
     }
 
     private func wake(seconds: Int) throws {
         guard wakeDeadline == nil, stopping == nil else { throw ControlFailure.invalidCommand }
         baseline = inputCounters()
         guard readLock() == true else { throw ControlFailure.unavailable }
-        guard curtain?.prepare() != false else { throw ControlFailure.displayUnavailable }
+        guard curtain.prepare(remote: remote) else { throw ControlFailure.displayUnavailable }
         wakeDeadline = now() + .seconds(seconds)
         guard activity.declare() else { throw ControlFailure.unavailable }
     }
@@ -161,27 +177,22 @@ final class DesktopUnlock {
     }
 
     private func waitForUnlock() async -> Bool {
-        var coverDeadline: ContinuousClock.Instant?
         while stopping == nil, let deadline = wakeDeadline {
             guard let locked = readLock(), inputCounters() == baseline else {
                 pendingClear = nil
                 return false
             }
             if !locked { pendingClear = nil }
-            guard curtain?.layoutMatches != false else { return false }
+            guard curtain.layoutMatches else { return false }
             guard now() < deadline else {
                 if submitted { DesktopDiagnostic.record(.pinUnlockTimeout, error: ControlFailure.unavailable) }
                 return false
             }
             if !locked {
                 active = true
-                guard let curtain else { return true }
-                // Allow AppKit to report visibility after the lock screen goes away.
-                if coverDeadline == nil { coverDeadline = now() + .seconds(1) }
-                guard let coverDeadline, now() < coverDeadline else { return false }
-                if curtain.isCovering { return true }
-            } else if active {
-                return false
+                // Remote capture checks visibility after preparing the display.
+                if remote { return true }
+                return await waitForCover()
             }
             await pause()
         }
@@ -190,7 +201,7 @@ final class DesktopUnlock {
 
     private func monitor(until deadline: ContinuousClock.Instant, interrupted: () -> Void) async {
         while stopping == nil {
-            guard now() < deadline, inputCounters() == baseline, readLock() == false, curtain?.isCovering == true else {
+            guard now() < deadline, inputCounters() == baseline, readLock() == false, curtain.isCovering else {
                 interrupted()
                 stop()
                 return
@@ -218,7 +229,7 @@ final class DesktopUnlock {
     }
 
     private func relock() async -> Bool {
-        defer { curtain?.close() }
+        defer { curtain.close() }
         guard needsRelock else { return true }
         guard let wakeDeadline else { return false }
         // A cancelled wake may still finish. HID activity cancels the work
