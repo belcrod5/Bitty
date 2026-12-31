@@ -409,7 +409,7 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
                 guard owner == nil else { throw ControlFailure.busy }
                 owner = connection
                 connection.authenticated = true
-                result = ["protocolVersion": 3, "development": true, "developmentPIN": true]
+                result = ["protocolVersion": 3, "development": true, "developmentPIN": true, "developmentCurtain": true]
             } else if method == "stop" {
                 guard Set(message.keys) == ["id", "method", "sessionId"],
                       let sessionID = message["sessionId"] as? String, UUID(uuidString: sessionID) != nil,
@@ -810,7 +810,7 @@ extension DesktopApp {
         await command("authenticate", developer)
         let auth = try reply()["result"] as! [String: Any]
         precondition(auth["protocolVersion"] as? Int == 3 && auth["development"] as? Bool == true &&
-                     auth["developmentPIN"] as? Bool == true)
+                     auth["developmentPIN"] as? Bool == true && auth["developmentCurtain"] as? Bool == true)
         await command("beginDevelopment", developer, session: session)
         let began = try reply()["result"] as! [String: Bool]
         precondition(began["unlocked"] == true && app.session == nil && app.owner === developer)
@@ -917,7 +917,7 @@ extension DesktopApp {
             }
             await command("stop", phone, session: session)
             let stopped = try reply()["result"] as! [String: Bool]
-            precondition(stopped["relocked"] == (mode != "postUnknown") && app.owner == nil)
+            precondition(stopped["relocked"] == (mode != "postUnknown") && app.owner == nil && lockedMac.removals == 1)
             precondition(posted == (shouldConfirm ? [.keyDown, .keyUp] : []))
             precondition(cleared == ["writeFailed", "move", "expiry", "noUnlock", "cancel"].contains(mode))
         }
@@ -949,13 +949,13 @@ extension DesktopApp {
         await command("beginDevelopment", dropped, session: UUID().uuidString)
         app.disconnect(dropped)
         for _ in 0..<1000 where app.owner != nil { await Task.yield() }
-        precondition(mac.locks == 2 && app.owner == nil)
+        precondition(mac.locks == 2 && mac.removals == 2 && app.owner == nil)
         let stalled = connection()
         await command("authenticate", stalled)
         await command("beginDevelopment", stalled, session: UUID().uuidString)
         mac.inputs += 1
         for _ in 0..<40 where app.owner != nil { try await Task.sleep(for: .milliseconds(100)) }
-        precondition(mac.locks == 3 && app.owner == nil)
+        precondition(mac.locks == 3 && mac.removals == 3 && app.owner == nil)
         let manual = connection()
         await command("authenticate", manual)
         precondition(app.owner === manual)

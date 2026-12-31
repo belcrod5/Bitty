@@ -11,7 +11,7 @@ export function createDesktopDevelopment({ origin, threadId, reason, caller, emi
     startedAtMs: Date.now(),
     input: { method: "item/tool/requestUserInput", params: { threadId, questions: [{
       id: "desktop", header: "Macの一時解除", isOther: false, isSecret: false,
-      question: `Macの一時解除を許可しますか？\n許可後は90秒以内にiPhoneでカードのPINを入力して「承認して送信」を押してください。解除後は最大60秒、現地で画面全体が見えます。終了・中断時に再ロックします。\n作業　${reason}`,
+      question: `Macの一時解除を許可しますか？\n許可後は90秒以内にiPhoneでカードのPINを入力して「承認して送信」を押してください。解除後は最大60秒、現地の全画面を黒いパネルで覆います。OSの画面や切り替え時、異常時は内容が見えることがあります。終了・中断時に再ロックを試みます。\n作業　${reason}`,
       options: [{ label: "見送る", description: "ロックを維持します" }, { label: allow, description: "本人用のPIN入力画面を開きます" }],
     }] } },
   };

@@ -118,7 +118,7 @@ test("only the original authenticated chat consumer can permit one wake and one 
   const q = f.question();
   const field = q.input.params.questions[0];
   assert.equal(q.kind, "user_input");
-  assert.match(field.question, /60秒.*現地.*\n.*表示確認/);
+  assert.match(field.question, /60秒.*現地.*黒いパネル.*見えることがあります.*\n.*表示確認/);
   assert.equal(field.options[0].label, "見送る");
   const foreign = f.attach({});
   assert.deepEqual(f.sent.at(-1).payload.activeActions, []);
