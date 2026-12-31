@@ -152,7 +152,7 @@ test("cancellation during authenticate waits for cleanup and never starts the la
 
 function developmentConnection(reply) {
   return connection((request) => reply?.(request) ?? {
-    result: request.method === "authenticate" ? { protocolVersion: 3, development: true }
+    result: request.method === "authenticate" ? { protocolVersion: 3, development: true, developmentCurtain: true }
       : request.method === "beginDevelopment" ? { unlocked: true } : { stopped: true, relocked: true },
   });
 }
@@ -221,6 +221,21 @@ test("only an explicit pre-wake refusal from this session exempts relock evidenc
   }
 });
 
+test("older helpers still support manual viewing but cannot wake for development without a curtain", async () => {
+  const old = () => connection((m) => m.method === "authenticate"
+    ? { result: { protocolVersion: 3, development: true, developmentPIN: true } } : {});
+  for (const options of [{ development: true }, { onDevelopmentReady: () => assert.fail() }]) {
+    const f = old();
+    await assert.rejects(prepareDesktopControl(target, { connect: f.connect, ...options }), { code: "desktop_app_update_required" });
+    assert.deepEqual(f.messages.map((m) => m.method), ["authenticate", "stop"]);
+  }
+  const f = old();
+  const viewer = await prepareDesktopControl(target, { connect: f.connect });
+  await viewer.start();
+  await viewer.close();
+  assert.deepEqual(f.messages.map((m) => m.method), ["authenticate", "start", "stop"]);
+});
+
 test("PIN entry requires native support and never falls back to manual control", async () => {
   const f = developmentConnection();
   await assert.rejects(prepareDesktopControl(target, { connect: f.connect, onDevelopmentReady: () => assert.fail() }),
@@ -231,7 +246,7 @@ test("PIN entry requires native support and never falls back to manual control",
 test("PIN handoff requires one sealed submission and relock evidence without a remote viewer", async () => {
   const pinKey = "B".repeat(87) + "=", sealed = "A".repeat(120);
   for (const mode of ["ok", "missing relock", "premature", "frame"]) {
-    const f = connection((m) => m.method === "authenticate" ? { result: { protocolVersion: 3, developmentPIN: true } }
+    const f = connection((m) => m.method === "authenticate" ? { result: { protocolVersion: 3, developmentPIN: true, developmentCurtain: true } }
       : m.method === "startDevelopmentPIN" ? { result: { pinKey } }
       : m.method === "submitDevelopmentPIN" ? { result: { submitted: true } }
       : { result: { stopped: true, relocked: mode !== "missing relock" } });

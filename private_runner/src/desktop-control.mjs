@@ -167,6 +167,7 @@ export async function prepareDesktopControl(target, { signal, onFrame, onViewInv
     if (signal?.aborted) { close(); throw failure(); }
     const authenticated = await call("authenticate", { token });
     if (authenticated.protocolVersion !== 3) throw failure("desktop_app_update_required");
+    if ((development || onDevelopmentReady) && authenticated.developmentCurtain !== true) throw failure("desktop_app_update_required");
     if (onDevelopmentReady && authenticated.developmentPIN !== true) throw failure("desktop_app_update_required");
     if (development) {
       if (authenticated.development !== true) throw failure("desktop_app_update_required");

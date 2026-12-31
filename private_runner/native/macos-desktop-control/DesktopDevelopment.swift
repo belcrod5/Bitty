@@ -7,6 +7,7 @@ import Carbon.HIToolbox
 @MainActor
 final class DesktopDevelopment {
     private let activity: DesktopActivity
+    private let curtain: DevelopmentCurtain
     private let readLock: () -> Bool?
     private let inputCounters: () -> [UInt32]
     private let requestLock: () -> Void
@@ -18,11 +19,12 @@ final class DesktopDevelopment {
     private var active = false
     private var stopping: Task<Bool, Never>?
 
-    init(activity: DesktopActivity, readLock: @escaping () -> Bool?,
+    init(activity: DesktopActivity, curtain: DevelopmentCurtain, readLock: @escaping () -> Bool?,
          inputCounters: @escaping () -> [UInt32], requestLock: @escaping () -> Void,
          now: @escaping () -> ContinuousClock.Instant = { .now },
          pause: @escaping () async -> Void = { try? await Task.sleep(for: .milliseconds(40)) }) {
         self.activity = activity
+        self.curtain = curtain
         self.readLock = readLock
         self.inputCounters = inputCounters
         self.requestLock = requestLock
@@ -36,7 +38,7 @@ final class DesktopDevelopment {
         let events: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown,
                                      .otherMouseDown, .otherMouseUp, .leftMouseDragged, .rightMouseDragged,
                                      .otherMouseDragged, .scrollWheel, .mouseMoved]
-        return DesktopDevelopment(activity: DesktopActivity(), readLock: {
+        return DesktopDevelopment(activity: DesktopActivity(), curtain: DesktopCurtain(), readLock: {
             guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
                   session[kCGSessionUserIDKey as String] as? uid_t == getuid(),
                   session[kCGSessionOnConsoleKey as String] as? Bool == true,
@@ -60,7 +62,8 @@ final class DesktopDevelopment {
 
     var allowsPIN: Bool {
         guard let wakeDeadline else { return false }
-        return !active && stopping == nil && now() < wakeDeadline && readLock() == true && inputCounters() == baseline
+        return !active && stopping == nil && now() < wakeDeadline && readLock() == true &&
+               inputCounters() == baseline && curtain.layoutMatches
     }
 
     private var pendingPIN: (key: SecKey, field: DesktopFocus.PINField)?
@@ -107,6 +110,7 @@ final class DesktopDevelopment {
         guard wakeDeadline == nil, stopping == nil else { throw ControlFailure.invalidCommand }
         baseline = inputCounters()
         guard readLock() == true else { throw ControlFailure.unavailable }
+        guard curtain.prepare() else { throw ControlFailure.displayUnavailable }
         let deadline = now() + .seconds(ownerReady == nil ? 8 : 90)
         wakeDeadline = deadline
         guard activity.declare() else { throw ControlFailure.unavailable }
@@ -127,19 +131,26 @@ final class DesktopDevelopment {
     }
 
     private func waitForUnlock() async -> Bool {
+        var coverDeadline: ContinuousClock.Instant?
         while stopping == nil, let deadline = wakeDeadline {
             guard let locked = readLock(), inputCounters() == baseline else {
                 pendingClear = nil
                 return false
             }
             if !locked { pendingClear = nil }
+            guard curtain.layoutMatches else { return false }
             guard now() < deadline else {
                 if submitted { DesktopDiagnostic.record(.pinUnlockTimeout, error: ControlFailure.unavailable) }
                 return false
             }
             if !locked {
                 active = true
-                return true
+                // Allow AppKit to report visibility after the lock screen goes away.
+                if coverDeadline == nil { coverDeadline = now() + .seconds(1) }
+                guard let coverDeadline, now() < coverDeadline else { return false }
+                if curtain.isCovering { return true }
+            } else if active {
+                return false
             }
             await pause()
         }
@@ -148,7 +159,7 @@ final class DesktopDevelopment {
 
     private func monitor(until deadline: ContinuousClock.Instant, interrupted: () -> Void) async {
         while stopping == nil {
-            guard now() < deadline, inputCounters() == baseline, readLock() == false else {
+            guard now() < deadline, inputCounters() == baseline, readLock() == false, curtain.isCovering else {
                 interrupted()
                 stop()
                 return
@@ -176,6 +187,7 @@ final class DesktopDevelopment {
     }
 
     private func relock() async -> Bool {
+        defer { curtain.close() }
         guard let wakeDeadline else { return false }
         // A cancelled wake may still finish. HID activity cancels the work
         // but cannot tell us whether macOS is about to complete Auto Unlock.
