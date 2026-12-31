@@ -117,7 +117,7 @@ export function useChatUserInput(manager: RunnerWebSocketManager, backendId: str
     if (!expired && response.op !== "action.response.accepted") throw new Error(String(payload.message || "送信できませんでした"));
     const latest = current.current;
     if (latest?.scope === scope && latest.runId === request.runId) latest.forget(request.requestId);
-    if (expired && "itemId" in request) throw new Error("受付が終了しました。下書きを確認してください。");
+    if (expired && "itemId" in request) throw new Error("受付が終了しました。内容を確認して再度送信してください。");
   };
   const pending = state.scope === scope ? state.requests : [];
   return { requests: pending.filter((entry) => "questions" in entry),

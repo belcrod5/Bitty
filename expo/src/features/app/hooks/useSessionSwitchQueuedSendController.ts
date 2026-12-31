@@ -1,22 +1,6 @@
-import type { MediaSend } from "../../agent/media";
 import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
-import type {
-  ComposerInputDisposition,
-  ReplyRequestSessionSnapshot,
-  SessionSwitchQueuedSend,
-  SttMessageMeta,
-} from "../types/appTypes";
+import type { ReplyRequestOptions, SessionSwitchQueuedSend } from "../types/appTypes";
 import { parseSlashCommandInput } from "../utils/statusText";
-
-type QueuedSendOptions = {
-  inputDisposition?: ComposerInputDisposition;
-  onAccepted?: () => void;
-  media?: MediaSend;
-  onNativeAccepted?: () => void;
-  sttMeta?: SttMessageMeta;
-  panelId?: string;
-  sessionSnapshot?: ReplyRequestSessionSnapshot;
-};
 
 type UseSessionSwitchQueuedSendControllerArgs = {
   llmSessionRestoreInFlightRef: MutableRefObject<boolean>;
@@ -30,7 +14,7 @@ type UseSessionSwitchQueuedSendControllerArgs = {
   shouldProjectQueuedSendDebug: (panelId: string) => boolean;
   sendReplyRequest: (
     transcriptOverride?: string,
-    options?: QueuedSendOptions
+    options?: ReplyRequestOptions
   ) => Promise<void>;
 };
 
@@ -52,12 +36,14 @@ export function useSessionSwitchQueuedSendController({
 
   const queueSendReplyAfterSessionRestore = useCallback((
     transcriptOverride?: string,
-    options?: QueuedSendOptions,
+    options?: ReplyRequestOptions,
     source: SessionSwitchQueuedSend["source"] = "send_reply_request"
   ) => {
     if (!isSessionRestoreSwitching()) return false;
-    if (options?.media) {
-      showChatBottomToast("assistant", "画像付き送信はチャットの読込完了後に再試行してください。");
+    if (options?.media || options?.source === "question") {
+      showChatBottomToast("assistant", options.media
+        ? "画像付き送信はチャットの読込完了後に再試行してください。"
+        : "チャットの読込完了後に再度回答を送信してください。");
       return true;
     }
     const normalized = String((transcriptOverride ?? transcript) || "").trim();

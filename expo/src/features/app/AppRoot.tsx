@@ -1,4 +1,3 @@
-import type { MediaSend } from "../agent/media";
 import { getVoiceOrchestrators } from "./utils/voiceOrchestratorClient";
 import { getVoiceControl } from "../appControl/voiceControl";
 import { useBrowserControl } from "./hooks/useBrowserControl";
@@ -202,6 +201,8 @@ import type {
   LlmSessionMessage,
   LlmRuntimeLimitsSnapshot,
   PersistedDirectoryUiState,
+  ReplyRequestOptions,
+  ReplyRequestSessionSnapshot,
   SelectSpecificLlmSessionOptions,
   SessionRuntimeStatus,
   SessionSwitchQueuedSend,
@@ -4330,28 +4331,6 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     suspendReplyRequestFromCodex,
   });
 
-  type WriteSessionSnapshot = {
-    backendId?: string;
-    sessionId?: string;
-    threadId?: string;
-    directory?: string;
-    directoryDisplayName?: string;
-    sessionTitle?: string;
-    modelRef?: string;
-    reasoningEffort?: ReasoningEffort | string;
-    serviceTier?: string;
-    source?: string;
-  };
-  type SendReplyOptions = {
-    media?: MediaSend;
-    onNativeAccepted?: () => void;
-    inputDisposition?: ComposerInputDisposition;
-    sttMeta?: SttMessageMeta;
-    panelId?: string;
-    sessionSnapshot?: WriteSessionSnapshot;
-    onAccepted?: () => void;
-  };
-
   function resolveWritePanelId(panelIdRaw: unknown): string | null {
     const panelId = normalizeRuntimePanelId(panelIdRaw);
     if (panelRuntimeEntriesById[panelId]) return panelId;
@@ -4365,7 +4344,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     return null;
   }
 
-  function resolvePanelWriteSessionSnapshot(panelId: string): WriteSessionSnapshot | undefined {
+  function resolvePanelWriteSessionSnapshot(panelId: string): ReplyRequestSessionSnapshot | undefined {
     if (!panelId) return undefined;
     const entry = panelRuntimeEntriesById[panelId];
     const snapshot = entry?.snapshot;
@@ -4408,7 +4387,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
 
   async function sendReplyRequest(
     transcriptOverride?: string,
-    options?: SendReplyOptions
+    options?: ReplyRequestOptions
   ) {
     endNetworkUsageIdleObservation("send_action");
     const requestPanelId = normalizeRuntimePanelId(options?.panelId);
@@ -4459,7 +4438,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
 
   async function sendReplyTranscript(
     transcriptOverride?: string,
-    options?: SendReplyOptions
+    options?: ReplyRequestOptions
   ) {
     const resolvedPanelId = resolveWritePanelId(options?.panelId);
     if (!resolvedPanelId) {
@@ -4582,7 +4561,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     }, { throttleMs: 0 });
     return sendReplyRequest(transcriptValue, { panelId: panel });
   }, [sendReplyRequest]);
-  const sendReplyTranscriptForPanelFromContext = useCallback((panelId: string, transcriptOverride?: string, options?: SendReplyOptions) => {
+  const sendReplyTranscriptForPanelFromContext = useCallback((panelId: string, transcriptOverride?: string, options?: ReplyRequestOptions) => {
     const panel = normalizeRuntimePanelId(panelId);
     const transcriptChars = typeof transcriptOverride === "string"
       ? transcriptOverride.trim().length
