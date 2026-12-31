@@ -1,18 +1,19 @@
 import AppKit
 
 @MainActor
-protocol DevelopmentCurtain {
-    func prepare() -> Bool
+protocol ScreenCurtain {
+    func prepare(remote: Bool) -> Bool
+    func windowID(for display: CGDirectDisplayID) -> CGWindowID?
     var layoutMatches: Bool { get }
     var isCovering: Bool { get }
     func close()
 }
 
 @MainActor
-final class DesktopCurtain: DevelopmentCurtain {
+final class DesktopCurtain: ScreenCurtain {
     private var panels: [CGDirectDisplayID: (frame: CGRect, panel: NSPanel)] = [:]
 
-    func prepare() -> Bool {
+    func prepare(remote: Bool) -> Bool {
         let screens = NSScreen.screens
         guard !screens.isEmpty else { return false }
         for screen in screens {
@@ -31,7 +32,9 @@ final class DesktopCurtain: DevelopmentCurtain {
             panel.level = .screenSaver
             panel.setFrame(screen.frame, display: false)
 
-            let notice = NSTextField(labelWithString: "Bitty 開発中・キーまたはマウス操作で中断")
+            let notice = NSTextField(labelWithString: remote
+                ? "Bitty リモート操作中・Control + Command + Q で画面をロックして停止"
+                : "Bitty 開発中・キーまたはマウス操作で中断")
             notice.textColor = .lightGray
             notice.sizeToFit()
             notice.setFrameOrigin(NSPoint(x: (screen.frame.width - notice.frame.width) / 2, y: 48))
@@ -40,6 +43,11 @@ final class DesktopCurtain: DevelopmentCurtain {
             panel.display()
         }
         return layoutMatches
+    }
+
+    func windowID(for display: CGDirectDisplayID) -> CGWindowID? {
+        guard let number = panels[display]?.panel.windowNumber, number > 0 else { return nil }
+        return CGWindowID(exactly: number)
     }
 
     // The lock screen can obscure the panels until the session becomes active.
