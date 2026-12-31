@@ -163,7 +163,7 @@ final class SimulatedDesktop: DevelopmentCurtain {
                 }
             default: mac.locked = false
             }
-            if cause != "layoutChange" { precondition(!session.allowsPIN) }
+            precondition(!session.allowsPIN)
             if cause.hasPrefix("working") {
                 for _ in 0..<1000 where handoffs == 0 { await Task.yield() }
                 precondition(handoffs == 1 && mac.interruptions == 0)

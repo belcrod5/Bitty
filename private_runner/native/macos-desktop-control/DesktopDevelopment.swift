@@ -62,7 +62,8 @@ final class DesktopDevelopment {
 
     var allowsPIN: Bool {
         guard let wakeDeadline else { return false }
-        return !active && stopping == nil && now() < wakeDeadline && readLock() == true && inputCounters() == baseline
+        return !active && stopping == nil && now() < wakeDeadline && readLock() == true &&
+               inputCounters() == baseline && curtain.layoutMatches
     }
 
     private var pendingPIN: (key: SecKey, field: DesktopFocus.PINField)?
