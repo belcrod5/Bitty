@@ -64,7 +64,7 @@ async function main() {
   // Only the skill payload may be exposed through the link.
   for (const rel of Object.keys(sourceFiles)) {
     const supported = name === 'bitty-session-orchestrator'
-      ? ['scripts/bitty-session.mjs', 'scripts/runner-control.mjs'].includes(rel) || /^references\/[a-z-]+\.md$/.test(rel)
+      ? ['scripts/bitty-session.mjs', 'scripts/runner-control.mjs', 'scripts/desktop-screenshot.swift'].includes(rel) || /^references\/[a-z-]+\.md$/.test(rel)
       : (name === 'bitty-browser-control' && rel === 'scripts/bitty-browser-control.mjs') ||
         (['bitty-alarms', 'bitty-restart'].includes(name) && rel === `scripts/${name}.mjs`) ||
         (name === 'playwright-browser' && ['scripts/start-session.mjs', 'scripts/close-finished-tabs.mjs', 'scripts/screen-lock.swift',
