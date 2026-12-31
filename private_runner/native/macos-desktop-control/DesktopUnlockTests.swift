@@ -30,17 +30,17 @@ final class SimulatedDesktop: DevelopmentCurtain {
         prepared = false
     }
 
-    func make() -> DesktopDevelopment {
+    func make(remote: Bool = false) -> DesktopUnlock {
         let activity = DesktopActivity(declare: { [self] id in
-            precondition(prepared)
+            precondition(prepared == !remote)
             id = 1
             wakes += 1
             if autoUnlock { locked = false }
             return 0
         }, release: { _ in 0 })
-        return DesktopDevelopment(activity: activity, curtain: self, readLock: { self.locked }, inputCounters: { [self.inputs, self.motion] },
+        return DesktopUnlock(activity: activity, curtain: remote ? nil : self, readLock: { self.locked }, inputCounters: { [self.inputs, self.motion] },
             requestLock: {
-                precondition(self.prepared)
+                precondition(self.prepared == !remote)
                 self.locks += 1
                 if self.lockWorks { self.locked = true }
             }, now: { self.now }, pause: {
@@ -50,7 +50,7 @@ final class SimulatedDesktop: DevelopmentCurtain {
             })
     }
 
-    func run(_ session: DesktopDevelopment) async -> Bool {
+    func run(_ session: DesktopUnlock) async -> Bool {
         do {
             try await session.begin { self.interruptions += 1 }
             return true
