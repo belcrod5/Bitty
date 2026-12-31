@@ -53,7 +53,7 @@ test("desktop scope is explicit and manual typing follows native focus generatio
   const view = await render(content("pending"));
   expect(view.getByText("Mac全体（メイン画面）")).toBeTruthy();
   expect(f.controller.command).not.toHaveBeenCalled();
-  await fireEvent.press(view.getByText("Macを開く")); await view.rerender(content("active"));
+  await fireEvent.press(view.getByText("リモート操作")); await view.rerender(content("active"));
   await act(async () => { f.emit(frame); f.emitFocus({ editable: false, multiline: false, kind: "text", focusRevision: "os-1" }); });
   await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
   expect(view.getByTestId("browser-control-keyboard").props.focusRevision).toBeNull();
@@ -109,7 +109,7 @@ test("paste uses the current rendered editable focus without opening the keyboar
 test("starting feedback stays inside the open viewport", async () => {
   const f = fixture(); let entry = card;
   const content = () => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={entry} /></BrowserControlContext.Provider>;
-  const view = await render(content()); await fireEvent.press(view.getByText("Macを開く"));
+  const view = await render(content()); await fireEvent.press(view.getByText("リモート操作"));
   entry = { ...entry, status: "starting" }; await view.rerender(content());
   expect(view.getAllByText("Macに接続中…")).toHaveLength(1);
   expect(within(view.getByTestId("browser-control-screen")).getByText("Macに接続中…")).toBeTruthy();
@@ -122,7 +122,7 @@ test("starting feedback stays inside the open viewport", async () => {
 test.each([false, true])("focus and essential notices never add layout rows around the viewport (fullscreen: %s)", async (fullscreen) => {
   const f = fixture(); let entry = card;
   const content = () => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={entry} /></BrowserControlContext.Provider>;
-  const view = await render(content()); await fireEvent.press(view.getByText("Macを開く"));
+  const view = await render(content()); await fireEvent.press(view.getByText("リモート操作"));
   entry = { ...entry, status: "active" }; await view.rerender(content());
   await act(async () => f.emit(frame)); await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
   if (fullscreen) { await fireEvent.press(view.getByLabelText("全画面")); await fireEvent(view.getByLabelText("Macのメイン画面"), "load"); }
@@ -153,6 +153,7 @@ test.each([false, true])("focus and essential notices never add layout rows arou
 });
 
 test.each([
+  ["desktop_relock_unconfirmed", "Macの再ロックを確認できませんでした。Macの状態を確認してください。"],
   ["desktop_app_not_installed", "MacにBitty Desktop Controlをインストールしてください。"],
   ["desktop_app_update_required", "MacのBitty Desktop Controlを更新してください。"],
   ["desktop_display_unavailable", "Macの画面を利用できません。ロックを解除し、画面を点灯してから、もう一度操作を依頼してください。"],
@@ -168,7 +169,7 @@ test.each([
 
 test("already displayed identical frames acknowledge new IDs without another native load", async () => {
   const f = fixture(); const content = (status: BrowserControlRequest["status"]) => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...card, status }} /></BrowserControlContext.Provider>;
-  const view = await render(content("pending")); await fireEvent.press(view.getByText("Macを開く")); await view.rerender(content("active"));
+  const view = await render(content("pending")); await fireEvent.press(view.getByText("リモート操作")); await view.rerender(content("active"));
   await act(async () => f.emit(frame)); const oldLoad = view.getByLabelText("Macのメイン画面").props.onLoad;
   expect(f.controller.ack).not.toHaveBeenCalled(); await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
   await act(async () => f.emit({ ...frame, frameId: 2 }));
@@ -192,7 +193,7 @@ test("already displayed identical frames acknowledge new IDs without another nat
 });
 test("identical frames before the first native load are not acknowledged early", async () => {
   const f = fixture(); const content = (status: BrowserControlRequest["status"]) => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...card, status }} /></BrowserControlContext.Provider>;
-  const view = await render(content("pending")); await fireEvent.press(view.getByText("Macを開く")); await view.rerender(content("active"));
+  const view = await render(content("pending")); await fireEvent.press(view.getByText("リモート操作")); await view.rerender(content("active"));
   await act(async () => { f.emit(frame); f.emit({ ...frame, frameId: 2 }); }); expect(f.controller.ack).not.toHaveBeenCalled();
   await fireEvent(view.getByLabelText("Macのメイン画面"), "load"); expect(f.controller.ack.mock.calls).toEqual([["one", 2]]); await view.unmount();
 });
@@ -201,7 +202,7 @@ test("opening is explicit and switching conversations clears the private viewer"
   function Chat({ selected }: { selected: string }) { return <>{useBrowserControlRequests({ kind: "orchestrator", orchestratorId: selected }).map((r) => <BrowserControlCard key={r.requestId} request={r} />)}</>; }
   const content = (selected: string) => <BrowserControlContext.Provider value={f.controller}><Chat selected={selected} /></BrowserControlContext.Provider>;
   const view = await render(content("main")); expect(f.controller.command).not.toHaveBeenCalled();
-  await fireEvent.press(view.getByText("Macを開く")); expect(f.controller.command).toHaveBeenCalledWith("one", "start");
+  await fireEvent.press(view.getByText("リモート操作")); expect(f.controller.command).toHaveBeenCalledWith("one", "startRemote");
   await view.rerender(content("other")); await view.rerender(content("main"));
   expect(view.queryByLabelText("Macのメイン画面")).toBeNull(); expect(view.queryByTestId("browser-control-keyboard")).toBeNull();
   await view.unmount();
@@ -209,7 +210,7 @@ test("opening is explicit and switching conversations clears the private viewer"
   const f = fixture(); const view = await render(<BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...card, status: "active" }} /></BrowserControlContext.Provider>);
   // Open from pending, then activate; an active card never auto-opens on remount.
   await view.rerender(<BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={card} /></BrowserControlContext.Provider>);
-  await fireEvent.press(view.getByText("Macを開く")); await view.rerender(<BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...card, status: "active" }} /></BrowserControlContext.Provider>);
+  await fireEvent.press(view.getByText("リモート操作")); await view.rerender(<BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...card, status: "active" }} /></BrowserControlContext.Provider>);
   await act(async () => f.emit(frame)); const onLoad = view.getByLabelText("Macのメイン画面").props.onLoad; const onError = view.getByLabelText("Macのメイン画面").props.onError;
   await act(async () => f.emit(null)); await act(async () => onLoad()); expect(f.controller.ack).not.toHaveBeenCalled(); expect(view.queryByLabelText("Macのメイン画面")).toBeNull();
   await act(async () => f.emit({ ...frame, frameId: 2 })); await act(async () => onError()); expect(view.getByLabelText("Macのメイン画面")).toBeTruthy(); expect(f.controller.command).toHaveBeenCalledTimes(1); expect(f.controller.failDisplay).not.toHaveBeenCalled();
@@ -221,16 +222,16 @@ test("timeline rows preserve chronological order and original conversation data"
 });
 test("pausing under another chat closes the view and reopening starts with one tap", async () => {
   const f = fixture(); const content = (status: BrowserControlRequest["status"]) => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...card, status }} /></BrowserControlContext.Provider>;
-  const view = await render(content("pending")); await fireEvent.press(view.getByText("Macを開く"));
+  const view = await render(content("pending")); await fireEvent.press(view.getByText("リモート操作"));
   await view.rerender(content("active")); await act(async () => f.emit(frame));
   await view.rerender(content("pending")); expect(view.queryByLabelText("Macのメイン画面")).toBeNull();
   expect(f.controller.command).toHaveBeenCalledTimes(1);
-  await fireEvent.press(view.getByText("Macを開く")); expect(f.controller.command).toHaveBeenCalledTimes(2);
+  await fireEvent.press(view.getByText("リモート操作")); expect(f.controller.command).toHaveBeenCalledTimes(2);
   expect(f.controller.watch).toHaveBeenCalledTimes(2); await view.unmount();
 });
 test("a current image decode failure reports a fixed display failure", async () => {
   const f = fixture(); const content = (status: BrowserControlRequest["status"]) => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...card, status }} /></BrowserControlContext.Provider>;
-  const view = await render(content("pending")); await fireEvent.press(view.getByText("Macを開く")); await view.rerender(content("active"));
+  const view = await render(content("pending")); await fireEvent.press(view.getByText("リモート操作")); await view.rerender(content("active"));
   await act(async () => f.emit(frame)); await fireEvent(view.getByLabelText("Macのメイン画面"), "error", { nativeEvent: { error: "PRIVATE_ERROR" } });
   expect(f.controller.failDisplay).toHaveBeenCalledWith("one", "render_failed");
   expect(JSON.stringify(view.toJSON())).not.toContain("PRIVATE_ERROR"); await view.unmount();
@@ -240,7 +241,7 @@ test("a current image decode failure reports a fixed display failure", async () 
 async function touchFixture(request = card) {
   const f = fixture();
   const content = (status: BrowserControlRequest["status"]) => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...request, status }} /></BrowserControlContext.Provider>;
-  const view = await render(content("pending")); await fireEvent.press(view.getByText(request.scope === "desktop" ? "Macを開く" : "Macを開く")); await view.rerender(content("active"));
+  const view = await render(content("pending")); await fireEvent.press(view.getByText("リモート操作")); await view.rerender(content("active"));
   const pan = () => getByGestureTestId("browser-control-pan-one");
   const tap = () => getByGestureTestId("browser-control-tap-one");
   const longPress = () => getByGestureTestId("browser-control-long-press-one") as LongPressGesture;
@@ -691,12 +692,12 @@ test("finishing retains the view until queued input and the finish command settl
 test("a reconnectable card shows the uncertainty warning before reopening", async () => {
   const f = fixture(); const view = await render(<BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...card, inputStatusUnknown: true }} /></BrowserControlContext.Provider>);
   expect(view.getByText("直前の操作が反映されたか確認してください。")).toBeTruthy();
-  expect(view.getByText("Macを開く")).toBeTruthy();
+  expect(view.getByText("リモート操作")).toBeTruthy();
   await view.unmount();
 });
 
 
-test("the real hook drains private typing and finishes before the card releases its viewer", async () => {
+test("the chat card drains private typing before finish and reopens through PIN without another tap", async () => {
   const previous = AppState.currentState; AppState.currentState = "active";
   jest.spyOn(AppState, "addEventListener").mockImplementation(() => ({ remove: jest.fn() }));
   const handlers = new Map<string, (message: any) => void>();
@@ -707,7 +708,7 @@ test("the real hook drains private typing and finishes before the card releases 
     return { channel: "control", op: "browser.control.command.result", payload: { status: action === "finish" ? "completed" : "active" } };
   });
   const send = jest.fn();
-  const manager = { request, send, connect: jest.fn(async () => {}), getSnapshot: () => ({ connected: true, generation: 1, connectionOptionsGeneration: 1 }),
+  const manager = { request, send, connect: jest.fn(async () => {}), getSnapshot: () => ({ url: "wss://example.com/runner-ws", connected: true, generation: 1, connectionOptionsGeneration: 1 }),
     subscribe: ({ op }: { op: string }, listener: (message: any) => void) => { handlers.set(op, listener); return () => handlers.delete(op); },
     subscribeSnapshot: () => () => {},
   } as unknown as RunnerWebSocketManager;
@@ -715,7 +716,7 @@ test("the real hook drains private typing and finishes before the card releases 
   const view = await render(<Chat />);
   const emit = (op: string, payload: unknown) => handlers.get(`browser.control.${op}`)?.({ channel: "control", op: `browser.control.${op}`, payload });
   await act(async () => emit("request", card));
-  await fireEvent.press(view.getByText("Macを開く"));
+  await fireEvent.press(view.getByText("リモート操作"));
   const controlId = request.mock.calls[0][0].payload.controlId;
   await act(async () => emit("frame", { requestId: "one", controlId, ...frame }));
   await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
@@ -724,14 +725,27 @@ test("the real hook drains private typing and finishes before the card releases 
   const localRevision = view.getByTestId("browser-control-keyboard").props.focusRevision;
   await fireEvent(view.getByTestId("browser-control-keyboard"), "input", { nativeEvent: { text: "private queued text", focusRevision: localRevision } });
   await fireEvent.press(view.getByLabelText("操作を完了"));
-  expect(request.mock.calls.map(([message]) => message.payload.action)).toEqual(["start", "input"]);
+  expect(request.mock.calls.map(([message]) => message.payload.action)).toEqual(["startRemote", "input"]);
   expect(view.getByLabelText("Macのメイン画面")).toBeTruthy();
   await act(async () => finishInput?.());
-  expect(request.mock.calls.map(([message]) => message.payload.action)).toEqual(["start", "input", "finish"]);
+  expect(request.mock.calls.map(([message]) => message.payload.action)).toEqual(["startRemote", "input", "finish"]);
   expect(view.queryByLabelText("Macのメイン画面")).toBeNull();
   expect(view.getByText("Macの操作を終了しました")).toBeTruthy();
   expect(send.mock.calls.some(([message]) => message.payload?.action === "pause")).toBe(false);
   expect(JSON.stringify(view.toJSON())).not.toContain("private queued text");
+  expect(view.queryByText("キャンセル")).toBeNull();
+  const pinKey = "B".repeat(87) + "=";
+  request.mockImplementationOnce(async () => ({ channel: "control", op: "browser.control.command.result", payload: { status: "active", pinKey } }));
+  await fireEvent.press(view.getByText("リモート操作"));
+  expect(request.mock.calls.at(-1)![0].payload).toMatchObject({ action: "startRemote", target: card.target });
+  expect(view.queryByTestId("browser-control-screen")).toBeNull();
+  expect(view.getByText(/手元のMac/)).toBeTruthy();
+  await fireEvent(view.getByTestId("desktop-pin"), "sealed", { nativeEvent: { sealed: "A".repeat(120) } });
+  expect(view.queryByTestId("desktop-unlock")).toBeNull();
+  expect(view.getByTestId("browser-control-screen")).toBeTruthy();
+  await fireEvent.press(view.getByLabelText("操作を完了"));
+  await fireEvent.press(view.getByText("リモート操作"));
+  expect(request.mock.calls.slice(3).map(([message]) => message.payload.action)).toEqual(["startRemote", "submitPIN", "finish", "startRemote"]);
   await view.unmount(); AppState.currentState = previous;
 });
 
@@ -739,13 +753,13 @@ test("the real hook drains private typing and finishes before the card releases 
 test("an old finish result cannot close a newly reopened browser view", async () => {
   const f = fixture();
   const content = (status: BrowserControlRequest["status"]) => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...card, status }} /></BrowserControlContext.Provider>;
-  const view = await render(content("pending")); await fireEvent.press(view.getByText("Macを開く")); await view.rerender(content("active"));
+  const view = await render(content("pending")); await fireEvent.press(view.getByText("リモート操作")); await view.rerender(content("active"));
   await act(async () => f.emit(frame)); await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
   let finish: (() => void) | undefined;
   f.controller.command.mockImplementation(async (_id: string, action: string) => { if (action === "finish") await new Promise<void>((resolve) => { finish = resolve; }); });
   await fireEvent.press(view.getByLabelText("操作を完了"));
   await fireEvent.press(view.getByLabelText("閉じる")); await view.rerender(content("pending"));
-  await fireEvent.press(view.getByText("Macを開く")); await view.rerender(content("active"));
+  await fireEvent.press(view.getByText("リモート操作")); await view.rerender(content("active"));
   await act(async () => f.emit({ ...frame, frameId: 2 })); await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
   await act(async () => finish?.());
   expect(view.getByLabelText("Macのメイン画面")).toBeTruthy();
@@ -756,7 +770,7 @@ test("an old finish result cannot close a newly reopened browser view", async ()
 test("loading retains the last image without stale ACK/input; identical recovery pixels render immediately", async () => {
   const f = fixture();
   const content = (request: BrowserControlRequest) => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={request} /></BrowserControlContext.Provider>;
-  const view = await render(content(card)); await fireEvent.press(view.getByText("Macを開く")); await view.rerender(content({ ...card, status: "active" }));
+  const view = await render(content(card)); await fireEvent.press(view.getByText("リモート操作")); await view.rerender(content({ ...card, status: "active" }));
   await act(async () => f.emit(frame)); await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
   const oldLoad = view.getByLabelText("Macのメイン画面").props.onLoad;
   await act(async () => f.invalidate()); await view.rerender(content({ ...card, status: "pending", viewState: "reconnecting" }));
@@ -774,11 +788,11 @@ test("loading retains the last image without stale ACK/input; identical recovery
 
 test("backgrounding clears pixels while preserving the same fullscreen viewer for recovery", async () => {
   const f = fixture(); const content = (request: BrowserControlRequest) => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={request} /></BrowserControlContext.Provider>;
-  const view = await render(content(card)); await fireEvent.press(view.getByText("Macを開く")); await view.rerender(content({ ...card, status: "active" }));
+  const view = await render(content(card)); await fireEvent.press(view.getByText("リモート操作")); await view.rerender(content({ ...card, status: "active" }));
   await act(async () => f.emit(frame)); await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
   await fireEvent.press(view.getByLabelText("全画面"));
   await act(async () => f.emit(null)); await view.rerender(content({ ...card, viewState: "reconnecting" }));
-  expect(view.queryByText("Macを開く")).toBeNull(); expect(view.getByTestId("browser-control-screen")).toBeTruthy();
+  expect(view.queryByText("リモート操作")).toBeNull(); expect(view.getByTestId("browser-control-screen")).toBeTruthy();
   expect(view.getByTestId("browser-control-fullscreen")).toBeTruthy();
   expect(view.queryByLabelText("Macのメイン画面")).toBeNull();
   expect(view.getByTestId("browser-control-spinner")).toBeTruthy();
@@ -788,7 +802,7 @@ test("backgrounding clears pixels while preserving the same fullscreen viewer fo
 
 test.each([false, true])("navigation during a pending decode restores its source (early native load: %s)", async (earlyLoad) => {
   const f = fixture(); const content = (request: BrowserControlRequest) => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={request} /></BrowserControlContext.Provider>;
-  const view = await render(content(card)); await fireEvent.press(view.getByText("Macを開く")); await view.rerender(content({ ...card, status: "active" }));
+  const view = await render(content(card)); await fireEvent.press(view.getByText("リモート操作")); await view.rerender(content({ ...card, status: "active" }));
   await act(async () => f.emit(frame)); await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
   await act(async () => f.emit({ ...frame, frameId: 2, data: "Yg==" })); const oldLoad = view.getByLabelText("Macのメイン画面").props.onLoad;
   await act(async () => f.invalidate()); await view.rerender(content({ ...card, status: "active", viewState: "loading" }));
@@ -905,7 +919,7 @@ test("approved unlock mounts a private PIN view only after Mac preflight, never 
     </BrowserControlContext.Provider>;
   const view = await render(renderCard("pending"));
   expect(f.controller.command).toHaveBeenCalledWith("one", "start");
-  expect(view.queryByText("Macを開く")).toBeNull();
+  expect(view.queryByText("リモート操作")).toBeNull();
   expect(view.queryByTestId("desktop-pin")).toBeNull();
   await view.rerender(renderCard("active", { pinKey: "key" }));
   expect(view.queryByTestId("browser-control-keyboard")).toBeNull();

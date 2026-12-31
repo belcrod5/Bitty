@@ -278,3 +278,58 @@ test("PIN handoff requires one sealed submission and relock evidence without a r
     assert.ok(f.messages.slice(1).every((message) => message.sessionId === sessionId));
   }
 });
+
+test("remote viewing starts directly or after a single PIN and never releases an early frame before confirmation", async () => {
+  const pinKey = "B".repeat(87) + "=", sealed = "A".repeat(120);
+  for (const locked of [false, true]) {
+    const frames = [];
+    const f = connection((m) => {
+      if (m.method === "authenticate") return { result: { protocolVersion: 3, remotePIN: true } };
+      if (m.method === "startRemote" && locked) return { result: { pinKey } };
+      if (m.method === "stop") return { result: { stopped: true, ...(locked ? { relocked: true } : {}) } };
+      if (m.method === (locked ? "submitRemotePIN" : "startRemote")) {
+        f.emit({ sessionId: m.sessionId, type: "frame", frameId: 1, width: 640, height: 480, data: "aW1hZ2U=" });
+        assert.equal(frames.length, 0);
+        return { result: { started: true } };
+      }
+    });
+    const viewer = await prepareDesktopControl(target, { connect: f.connect, remotePIN: true, onFrame: (frame) => frames.push(frame) });
+    assert.equal(await viewer.start(), locked ? pinKey : undefined);
+    if (locked) {
+      assert.equal(frames.length, 0);
+      await assert.rejects(viewer.input({ type: "key", key: "Enter" }, 1));
+      await assert.rejects(viewer.submitPIN("123456"));
+      await viewer.submitPIN(sealed);
+    }
+    await assert.rejects(viewer.submitPIN(sealed));
+    assert.equal(frames.length, 1);
+    await viewer.ack(1);
+    await viewer.input({ type: "key", key: "Enter" }, 1);
+    await viewer.close();
+    assert.deepEqual(f.messages.map((m) => m.method), ["authenticate", "startRemote", ...(locked ? ["submitRemotePIN"] : []), "ack", "input", "stop"]);
+  }
+});
+
+test("remote PIN refuses older helpers, premature media, missing start evidence and unconfirmed relock", async () => {
+  const old = connection();
+  await assert.rejects(prepareDesktopControl(target, { connect: old.connect, remotePIN: true }), { code: "desktop_app_update_required" });
+  assert.deepEqual(old.messages.map((m) => m.method), ["authenticate", "stop"]);
+  for (const mode of ["cancel", "frame", "missingStart", "missingRelock"]) {
+    const f = connection((m) => m.method === "authenticate" ? { result: { protocolVersion: 3, remotePIN: true } }
+      : m.method === "startRemote" ? { result: { pinKey: "B".repeat(87) + "=" } }
+      : m.method === "submitRemotePIN" ? { result: { started: mode !== "missingStart" } }
+      : { result: { stopped: true } });
+    const viewer = await prepareDesktopControl(target, { remotePIN: true, connect: f.connect, onFrame: () => assert.fail() });
+    await viewer.start();
+    if (mode === "frame") {
+      f.emit({ type: "frame", sessionId: f.messages[1].sessionId, frameId: 1, width: 10, height: 10, data: "aW1hZ2U=" });
+      await assert.rejects(viewer.submitPIN("A".repeat(120)));
+    }
+    if (mode === "frame" || mode === "cancel") await viewer.close();
+    else {
+      const submit = viewer.submitPIN("A".repeat(120));
+      if (mode === "missingStart") await assert.rejects(submit); else await submit;
+      await assert.rejects(viewer.close(), { stopUnconfirmed: true });
+    }
+  }
+});

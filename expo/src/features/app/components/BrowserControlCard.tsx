@@ -16,6 +16,7 @@ const statusText = { starting: "Macに接続中…", completed: "Macの操作を
   failed: "画面を取得できませんでした。もう一度Macの操作を依頼してください。",
   control_status_unknown: "画面を確認できないため操作を停止しました。操作結果はMacで確認してください。" };
 const desktopFailureText = {
+  desktop_relock_unconfirmed: "Macの再ロックを確認できませんでした。Macの状態を確認してください。",
   desktop_pin_unavailable: "MacのPIN欄を確認できないため、PINを送信せずに中止しました。",
   desktop_app_not_installed: "MacにBitty Desktop Controlをインストールしてください。",
   desktop_display_unavailable: "Macの画面を利用できません。ロックを解除し、画面を点灯してから、もう一度操作を依頼してください。",
@@ -61,12 +62,12 @@ function UnlockCard({ request, initiallyOpened }: CardProps) {
   const { width, height } = useWindowDimensions();
   const { requestId, status, pinKey, pinSent, failureCode } = request;
   useEffect(() => {
-    if (!initiallyOpened || !controller) return;
+    if (!request.developmentUnlock || !initiallyOpened || !controller) return;
     const stop = controller.watch(requestId, () => {});
     if (!stop) return;
     void controller.command(requestId, "start");
     return stop;
-  }, [initiallyOpened, controller?.watch, controller?.command, requestId]);
+  }, [request.developmentUnlock, initiallyOpened, controller?.watch, controller?.command, requestId]);
   const text = { color: theme.colors.textPrimary };
   if (!controller) return null;
   if (!initiallyOpened || !["pending", "starting", "active"].includes(status)) {
@@ -83,6 +84,7 @@ function UnlockCard({ request, initiallyOpened }: CardProps) {
       <View style={[styles.fullscreenBody, { alignItems: "center", justifyContent: "center" }, width > height && { flexDirection: "row" }]}>
         <View style={{ alignItems: "center", gap: 14, flexShrink: 1 }}>
           <Text style={[text, { fontSize: 21, fontWeight: "700" }]}>Macのロック解除</Text>
+          {!request.developmentUnlock && <Text style={text}>解除後は手元のMacにも画面が表示されます。</Text>}
           <Text style={text}>{!NativePIN ? "対応するiPhone版のBittyが必要です。" :
             pinSent ? "Macの解除を確認中…" : pinKey ? "スマートカードのPIN（6〜16桁）" : "MacのPIN欄を確認中…"}</Text>
           <TouchableOpacity accessibilityRole="button" style={styles.button} onPress={cancel}>
@@ -156,9 +158,9 @@ function ManualCard({ request, initiallyOpened = false }: CardProps) {
       latestFrame.current = next; setFrame(next);
     }, updateFocus, invalidate);
     if (!stop) { clear(); setOpened(false); setFullscreen(false); return; }
-    void controller.command(request.requestId, "start");
+    void controller.command(request.requestId, request.target.kind === "computer" ? "start" : "startRemote");
     return stop;
-  }, [clear, controller?.command, controller?.watch, opened, request.requestId, updateCursor, updateFocus, updateZoom, invalidate, closeDesktopKeyboard]);
+  }, [clear, controller?.command, controller?.watch, opened, request.requestId, request.target.kind, updateCursor, updateFocus, updateZoom, invalidate, closeDesktopKeyboard]);
   useEffect(() => {
     const paused = request.status === "pending" && !request.viewState && (["starting", "active"].includes(previousStatus.current) || !!previousViewState.current);
     previousStatus.current = request.status; previousViewState.current = request.viewState;
@@ -333,6 +335,8 @@ function ManualCard({ request, initiallyOpened = false }: CardProps) {
   }, [ready, request.requestId]);
   if (!controller) return null;
   const viewing = opened && ["pending", "starting", "active"].includes(request.status);
+  const unlocking = viewing && (request.pinKey || request.pinSent);
+  const openLabel = request.target.kind === "computer" ? "Macを開く" : "リモート操作";
   const text = { color: theme.colors.textPrimary };
   const button = (label: string, onPress: () => void, disabled = false, icon?: ComponentProps<typeof MaterialCommunityIcons>["name"]) => <TouchableOpacity key={label} accessibilityRole="button" accessibilityLabel={label}
     accessibilityState={{ disabled }} disabled={disabled} onPress={onPress} style={[styles.button, icon && styles.iconButton, disabled && { opacity: 0.4 }]}>
@@ -408,13 +412,19 @@ function ManualCard({ request, initiallyOpened = false }: CardProps) {
     <Text style={[styles.title, text]}>Macを操作 · {formatMessageTimestampLabel(request.createdAt)}</Text>
     <Text style={text}>Mac全体（メイン画面）</Text><Text style={text}>{request.label}</Text>
     {request.inputStatusUnknown && !viewing && !request.viewState && <Text style={text}>直前の操作が反映されたか確認してください。</Text>}
-    {request.status === "pending" && !opened && <>
-      <Text style={text}>画面と入力はAIへの回答・会話履歴に送信しません。</Text>
-      <Text style={text}>メイン画面を表示し、Mac全体を操作します。パネルを開いている間だけ接続します。</Text>
-      <View style={styles.actions}>{button("キャンセル", () => { void controller.command(request.requestId, "cancel"); })}
-        {button("Macを開く", () => { setOpened(true); })}</View>
+    {!viewing && request.status !== "pending" && request.status !== "active" && <Text style={text}>{request.failureCode
+      ? desktopFailureText[request.failureCode] : statusText[request.status]}</Text>}
+    {!opened && (request.status === "pending" || request.canReopen) && <>
+      {request.status === "pending" && <>
+        <Text style={text}>画面と入力はAIへの回答・会話履歴に送信しません。</Text>
+        <Text style={text}>メイン画面を表示し、Mac全体を操作します。パネルを開いている間だけ接続します。</Text>
+      </>}
+      <View style={styles.actions}>
+        {request.status === "pending" && button("キャンセル", () => { void controller.command(request.requestId, "cancel"); })}
+        {button(openLabel, () => setOpened(true))}
+      </View>
     </>}
-    {viewing && (fullscreen
+    {unlocking ? <UnlockCard request={request} initiallyOpened /> : viewing && (fullscreen
       ? <AppModal visible presentationStyle="fullScreen" animationType="none" onRequestClose={() => switchFullscreen(false)} testID="browser-control-fullscreen">
           <GestureHandlerRootView style={styles.fullscreenRoot}>
             <SafeAreaView style={[styles.fullscreenRoot, { backgroundColor: theme.colors.surface }]} accessibilityViewIsModal>
@@ -425,8 +435,6 @@ function ManualCard({ request, initiallyOpened = false }: CardProps) {
             </SafeAreaView>
           </GestureHandlerRootView>
         </AppModal> : body)}
-    {!viewing && request.status !== "pending" && request.status !== "active" && <Text style={text}>{request.failureCode
-      ? desktopFailureText[request.failureCode] : statusText[request.status]}</Text>}
   </View>;
 }
 const styles = StyleSheet.create({ card: { padding: 16, gap: 12, borderRadius: 12, borderWidth: 1, marginVertical: 8 },

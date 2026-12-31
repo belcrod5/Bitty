@@ -737,9 +737,9 @@ describe("ChatScreen voice input", () => {
     const screen = await render(chat());
     expect(mockLegendListProps.current?.data.map((item: { id: string }) => item.id)).toEqual(["before", "browser-control:one", "after"]);
     const row = await render(<BrowserControlContext.Provider value={controller}>{mockLegendListProps.current?.renderItem({ item: mockLegendListProps.current.data[1], index: 1 })}</BrowserControlContext.Provider>);
-    await fireEvent.press(row.getByText("Macを開く"));
+    await fireEvent.press(row.getByText("リモート操作"));
     expect(row.queryByText("操作を開始")).toBeNull();
-    expect(controller.command).toHaveBeenCalledWith("one", "start");
+    expect(controller.command).toHaveBeenCalledWith("one", "startRemote");
     expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
     expect(JSON.stringify(mockPanelConversationMessages)).toBe(original);
     expect(JSON.stringify(mockStreamingSttOptions.current?.correctionContext)).not.toContain("Private field");

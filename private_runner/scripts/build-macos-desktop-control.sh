@@ -63,7 +63,7 @@ xcrun swiftc -swift-version 5 -module-cache-path "$BUILD_DIR/module-cache" \
   -framework AppKit -framework ScreenCaptureKit -framework ApplicationServices \
   -framework CoreImage -framework Security -framework IOKit \
   -o "$APP/Contents/MacOS/BittyDesktopControl" \
-  "$SOURCE_DIR/DesktopInput.swift" "$SOURCE_DIR/DesktopFrame.swift" "$SOURCE_DIR/DesktopFocus.swift" "$SOURCE_DIR/DesktopDiagnostic.swift" "$SOURCE_DIR/DesktopActivity.swift" "$SOURCE_DIR/DesktopCurtain.swift" "$SOURCE_DIR/DesktopDevelopment.swift" "$SOURCE_DIR/BittyDesktopControl.swift"
+  "$SOURCE_DIR/DesktopInput.swift" "$SOURCE_DIR/DesktopFrame.swift" "$SOURCE_DIR/DesktopFocus.swift" "$SOURCE_DIR/DesktopDiagnostic.swift" "$SOURCE_DIR/DesktopActivity.swift" "$SOURCE_DIR/DesktopCurtain.swift" "$SOURCE_DIR/DesktopUnlock.swift" "$SOURCE_DIR/BittyDesktopControl.swift"
 xcrun swiftc -swift-version 5 -module-cache-path "$BUILD_DIR/module-cache" \
   -target "$ARCH-apple-macos13.0" -parse-as-library -framework CoreGraphics -framework AppKit -framework ApplicationServices -framework ScreenCaptureKit -framework IOKit \
   -o "$BUILD_DIR/input-tests" "$SOURCE_DIR/DesktopInput.swift" "$SOURCE_DIR/DesktopFrame.swift" "$SOURCE_DIR/DesktopFocus.swift" "$SOURCE_DIR/DesktopFocusTests.swift" "$SOURCE_DIR/DesktopDiagnostic.swift" "$SOURCE_DIR/DesktopDiagnosticTests.swift" "$SOURCE_DIR/DesktopActivity.swift" "$SOURCE_DIR/DesktopActivityTests.swift" "$SOURCE_DIR/DesktopInputTests.swift"
@@ -73,7 +73,7 @@ xcrun swiftc -swift-version 5 -module-cache-path "$BUILD_DIR/module-cache" \
   -framework AppKit -framework ScreenCaptureKit -framework ApplicationServices \
   -framework CoreImage -framework Security -framework IOKit \
   -o "$BUILD_DIR/protocol-tests" \
-  "$SOURCE_DIR/DesktopInput.swift" "$SOURCE_DIR/DesktopFrame.swift" "$SOURCE_DIR/DesktopFocus.swift" "$SOURCE_DIR/DesktopDiagnostic.swift" "$SOURCE_DIR/DesktopActivity.swift" "$SOURCE_DIR/DesktopCurtain.swift" "$SOURCE_DIR/DesktopDevelopment.swift" "$SOURCE_DIR/DesktopDevelopmentTests.swift" "$SOURCE_DIR/BittyDesktopControl.swift"
+  "$SOURCE_DIR/DesktopInput.swift" "$SOURCE_DIR/DesktopFrame.swift" "$SOURCE_DIR/DesktopFocus.swift" "$SOURCE_DIR/DesktopDiagnostic.swift" "$SOURCE_DIR/DesktopActivity.swift" "$SOURCE_DIR/DesktopCurtain.swift" "$SOURCE_DIR/DesktopUnlock.swift" "$SOURCE_DIR/DesktopUnlockTests.swift" "$SOURCE_DIR/BittyDesktopControl.swift"
 "$BUILD_DIR/protocol-tests"
 
 xcrun swiftc -swift-version 5 -module-cache-path "$BUILD_DIR/module-cache" \
