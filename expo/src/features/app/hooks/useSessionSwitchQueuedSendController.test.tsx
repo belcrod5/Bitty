@@ -2,7 +2,7 @@ import { act, renderHook } from "@testing-library/react-native";
 import { useSessionSwitchQueuedSendController } from "./useSessionSwitchQueuedSendController";
 import type { SessionSwitchQueuedSend } from "../types/appTypes";
 
-test("preserves a Claude session snapshot while a restore queues and flushes a send", async () => {
+test("keeps a queued Claude send and its session snapshot when a question is answered during restore", async () => {
   const queuedRef: { current: SessionSwitchQueuedSend | null } = { current: null };
   let resolveSend: (() => void) | undefined;
   const sendStarted = new Promise<void>((resolve) => { resolveSend = resolve; });
@@ -38,6 +38,10 @@ test("preserves a Claude session snapshot while a restore queues and flushes a s
     })).toBe(true);
   });
   expect(queuedRef.current?.sessionSnapshot).toEqual(sessionSnapshot);
+  expect(result.current.queueSendReplyAfterSessionRestore("Which?: B", {
+    source: "question", panelId: "panel-1", sessionSnapshot,
+  })).toBe(true);
+  expect(queuedRef.current?.transcript).toBe("hello");
 
   await act(async () => {
     result.current.flushQueuedSendAfterSessionRestore(7, "native-claude");

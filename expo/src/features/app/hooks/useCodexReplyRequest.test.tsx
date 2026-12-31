@@ -308,6 +308,48 @@ describe("useCodexReplyRequest onAgentMessageCompleted", () => {
     ]));
   });
 
+  test("keeps a failed question answer selectable and posts it only once on acceptance without touching the draft", async () => {
+    const harness = createHarness();
+    harness.options.transcript = "saved draft";
+    const title = "/status or another command?";
+    const question = { id: "q", role: "assistant" as const, content: title, questions: [{ title, options: ["A"] }] };
+    harness.sessionStore["thread-1"] = [question];
+    const { result } = await renderHook(() => useCodexReplyRequest(harness.options as any));
+    const answer = `${title}: A`;
+    const send = () => result.current.sendReplyRequest(answer, {
+      source: "question", panelId: "panel-1", sessionSnapshot: { sessionId: "thread-1", threadId: "thread-1" },
+    });
+    const error = jest.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await act(async () => {
+        const first = send();
+        await Promise.resolve();
+        harness.rejectTurn(new Error("offline"));
+        await first;
+      });
+    } finally {
+      error.mockRestore();
+    }
+    const messages = () => harness.sessionStore["thread-1"];
+    expect(messages()[0]).toBe(question);
+    expect(messages().some((message) => message.role === "user")).toBe(false);
+    expect(messages().at(-1)).toMatchObject({ llmStatus: "error", llmStatusDetail: "offline" });
+    await act(async () => {
+      const retry = send();
+      const turn = harness.getTurnOptions();
+      expect(turn.inputText).toBe(answer);
+      turn.onTurnAccepted({ runId: "retry", queued: false });
+      expect(messages().at(-1)).toMatchObject({ role: "user", content: answer });
+      turn.onEvent("turn/started", {});
+      harness.resolveTurn({ threadId: "thread-1", turnId: "turn-2", reply: "ok" });
+      await retry;
+    });
+    expect(messages().filter((message) => message.role === "user")).toHaveLength(1);
+    expect(harness.options.runSlashCommand).not.toHaveBeenCalled();
+    expect(harness.options.onMessageAccepted).not.toHaveBeenCalled();
+    expect(harness.options.setTranscript).not.toHaveBeenCalled();
+  });
+
   test("reports actual transport ownership through a queued turn and releases it after completion", async () => {
     const harness = createHarness();
     const { result, sendPromise } = await startRequest(harness, { sessionId: "thread-1", threadId: "thread-1" });

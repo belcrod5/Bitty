@@ -1,5 +1,5 @@
 import type { ReplyQuestion } from "../../agent/questions";
-import type { MediaImage, MediaIdentity } from "../../agent/media";
+import type { MediaImage, MediaIdentity, MediaSend } from "../../agent/media";
 import type { CodexCommandExecutionInfo } from "../../codex/client/types";
 import type { LlmUiStatus } from "../hooks/useLlmRequestStatus";
 import type { LlmSessionSource } from "../hooks/useLlmSessionExplorer";
@@ -315,6 +315,17 @@ export type PersistedDirectoryUiState = {
 };
 
 export type ComposerInputDisposition = "clear" | "preserve";
+
+export type ReplyRequestOptions<TSttMeta = SttMessageMeta> = {
+  source?: "question";
+  inputDisposition?: ComposerInputDisposition;
+  sttMeta?: TSttMeta;
+  panelId?: string;
+  sessionSnapshot?: ReplyRequestSessionSnapshot;
+  onAccepted?: () => void;
+  media?: MediaSend;
+  onNativeAccepted?: () => void;
+};
 
 export type SessionSwitchQueuedSend = {
   transcript: string;

@@ -1,6 +1,5 @@
 import { parseReplyQuestions, type ReplyQuestion } from "../../agent/questions";
 import { parseMediaImages } from "../../agent/media";
-import type { MediaSend } from "../../agent/media";
 import { getVoiceControl } from "../../appControl/voiceControl";
 import { useCallback, useEffect, useRef, type MutableRefObject } from "react";
 import { Alert } from "react-native";
@@ -28,6 +27,8 @@ import type { LlmUiStatus } from "./useLlmRequestStatus";
 import type {
   ComposerInputDisposition,
   LlmMessageCompletion,
+  ReplyRequestOptions,
+  ReplyRequestSessionSnapshot,
   TtsPlaybackTarget,
 } from "../types/appTypes";
 import type {
@@ -192,29 +193,6 @@ type UseCodexReplyRequestOptions<
   // queue経路のobserver起動でwatermark無視(承認待ち中のpending approval replay)を
   // 判定するためのruntime status参照。
   getSessionRuntimeStatus?: (sessionIdRaw: unknown) => { waitingApproval?: boolean } | undefined;
-};
-
-type ReplyRequestSessionSnapshot = {
-  backendId?: string;
-  sessionId?: string;
-  threadId?: string;
-  directory?: string;
-  directoryDisplayName?: string;
-  sessionTitle?: string;
-  modelRef?: string;
-  reasoningEffort?: ReasoningEffort | string;
-  serviceTier?: string;
-  source?: string;
-};
-
-type ReplyRequestOptions<TSttMeta> = {
-  inputDisposition?: ComposerInputDisposition;
-  sttMeta?: TSttMeta;
-  panelId?: string;
-  sessionSnapshot?: ReplyRequestSessionSnapshot;
-  onAccepted?: () => void;
-  media?: MediaSend;
-  onNativeAccepted?: () => void;
 };
 
 export type SendReplyRequestRejectReason =
@@ -418,6 +396,7 @@ export function useCodexReplyRequest<
     const panelRequestState = getPanelRequestState(requestPanelId, true)!;
     const effectiveTranscript = (transcriptOverride ?? current.transcript).trim();
     const targetCodexWsUrl = current.codexWsUrl.trim();
+    const questionAnswer = requestOptions?.source === "question";
     const clearInput = typeof transcriptOverride === "undefined";
     const requestSnapshot = requestOptions?.sessionSnapshot;
     const requestBackendId = String(requestSnapshot?.backendId || current.llmBackend || "codex").trim() || "codex";
@@ -455,7 +434,7 @@ export function useCodexReplyRequest<
       ? ""
       : normalizedReasoningEffort;
     const requestTurnModelRef = hasModelCatalog && !requestModelOption ? "" : requestModelRef;
-    if (!requestOptions?.media && await current.runSlashCommand(effectiveTranscript, {
+    if (!questionAnswer && !requestOptions?.media && await current.runSlashCommand(effectiveTranscript, {
       clearInput,
       inputDisposition: requestOptions?.inputDisposition,
       onAccepted: requestOptions?.onAccepted,
@@ -603,7 +582,7 @@ export function useCodexReplyRequest<
     // composer synchronously before network I/O. A rejected send never reaches here.
     let composerAccepted = false;
     const acceptComposer = () => {
-      if (composerAccepted) return;
+      if (questionAnswer || composerAccepted) return;
       composerAccepted = true;
       current.onMessageAccepted(effectiveTranscript, requestUiSessionId || requestThreadId, requestBackendId);
       requestOptions?.onAccepted?.();
@@ -880,26 +859,23 @@ export function useCodexReplyRequest<
       replyLoading: current.replyLoadingRef.current,
       hasThreadId: !!requestThreadId,
     });
-    const nextConversation = [
-      ...getConversationMessagesForRequest(),
-      current.buildConversationMessage("user", effectiveTranscript, {
+    // A user message retires the question panel. Keep its selections until the
+    // Runner accepts the answer, so a failed start can be retried in place.
+    let userMessagePublished = false;
+    const publishUserMessage = () => {
+      if (userMessagePublished) return;
+      userMessagePublished = true;
+      const message = current.buildConversationMessage("user", effectiveTranscript, {
         ...(requestOptions?.sttMeta ? { sttMeta: requestOptions.sttMeta } : {}),
         ...(requestOptions?.media ? { images: requestOptions.media.images, mediaIdentity: requestOptions.media.identity,
           itemId: `media-operation:${requestOptions.media.clientOperationId}` } : {}),
-      }),
-    ];
-    setConversationMessagesForPanel(requestPanelId, nextConversation, {
-      isResponding: true,
-      sessionId: String(requestThreadId || requestUiSessionId || "").trim(),
-    });
-    updatePanelLiveAssistantMessage("", {
-      llmStatus: "connecting",
-      llmStatusDetail: "Codex app-server WebSocket connecting",
-    }, {
-      isResponding: true,
-      selectedThreadStatusType: "active",
-      sessionId: String(requestThreadId || requestUiSessionId || "").trim(),
-    });
+      });
+      setConversationMessagesForPanel(requestPanelId, [...getConversationMessagesForRequest(), message], {
+        isResponding: true,
+        sessionId: trackedThreadId,
+      });
+    };
+    if (!questionAnswer) publishUserMessage();
 
     let codexReplyBuffer = "";
     let currentAgentMessageItemId = "";
@@ -1123,7 +1099,9 @@ export function useCodexReplyRequest<
         },
         onTurnAccepted: ({ runId, queued }) => {
           acceptComposer();
-          if (!queued || !isActiveRequest() || isCancelledRequest()) return;
+          if (!isActiveRequest() || isCancelledRequest()) return;
+          publishUserMessage();
+          if (!queued) return;
           const state = getPanelRequestState(requestPanelId);
           if (state?.activeRequestSeq === requestSeq) {
             state.activeRequestSeq = 0;
@@ -1201,7 +1179,10 @@ export function useCodexReplyRequest<
             }
           }
           const payload = params && typeof params === "object" ? params as Record<string, unknown> : {};
-          if (method === "turn/started" && requestOptions?.media) requestOptions.onNativeAccepted?.();
+          if (method === "turn/started") {
+            publishUserMessage();
+            if (requestOptions?.media) requestOptions.onNativeAccepted?.();
+          }
           if (method === "item/started" && String((payload as any)?.item?.type || "") === "agentMessage") {
             rememberAgentMessageItemId(extractAgentMessageItemId(payload));
           }
@@ -1420,6 +1401,7 @@ export function useCodexReplyRequest<
         result = await turnSession.promise;
       }
       if (!isActiveRequest() || isCancelledRequest()) return;
+      publishUserMessage();
       if (requestOptions?.media) requestOptions.onNativeAccepted?.();
       const resolvedThreadId = String(result.threadId || "").trim();
       if (resolvedThreadId) {

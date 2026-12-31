@@ -1,7 +1,7 @@
-import type { MediaSend } from "../../agent/media";
 import { createContext, useContext, type ReactNode } from "react";
 import type {
   ConversationMessage,
+  ReplyRequestOptions,
   SessionExecutionFact,
 } from "../types/appTypes";
 import type {
@@ -15,6 +15,8 @@ import type {
   DirectorySessionTreeState,
   RegisteredDirectoryEntry,
 } from "../types/directorySessions";
+
+type TranscriptOptions = Pick<ReplyRequestOptions, "source" | "onAccepted" | "onNativeAccepted" | "media">;
 
 export type ConversationContextValue = {
   conversationMessages: ConversationMessage[];
@@ -107,12 +109,12 @@ export type ConversationContextValue = {
   setTranscript: (value: string) => void;
   setSystemPrompt: (value: string) => void;
   sendReplyRequest: () => void;
-  sendReplyTranscript: (transcript?: string, options?: { onAccepted?: () => void; onNativeAccepted?: () => void; media?: MediaSend }) => Promise<void>;
+  sendReplyTranscript: (transcript?: string, options?: TranscriptOptions) => Promise<void>;
   sendReplyRequestForPanelWithTranscript: (panelId: string, transcript: string) => Promise<void>;
   sendReplyTranscriptForPanel: (
     panelId: string,
     transcript?: string,
-    options?: { onAccepted?: () => void; onNativeAccepted?: () => void; media?: MediaSend }
+    options?: TranscriptOptions
   ) => Promise<void>;
   cancelReplyRequestForPanel: (panelId: string, threadId: string) => void;
   cancelCodexQueuedTurnForMessage: (params: {

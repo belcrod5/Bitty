@@ -1,7 +1,6 @@
-import type { MediaSend } from "../../agent/media";
 import { useCallback } from "react";
 import type {
-  ComposerInputDisposition,
+  ReplyRequestOptions,
   ReplyRequestSessionSnapshot,
   SessionSwitchQueuedSend,
 } from "../types/appTypes";
@@ -17,16 +16,6 @@ const SEND_REJECT_TOAST_TEXT: Partial<Record<SendReplyRequestRejectReason, strin
   missing_codex_ws_url: "Codex WS URLが未設定のため送信できませんでした。設定を確認してください。",
   model_unavailable: "利用可能なモデルを取得できていないため送信できませんでした。接続を確認してください。",
   model_backend_mismatch: "このチャットではAgent Providerを変更できません。新規チャットを作成してください。",
-};
-
-type ReplyRequestOptions<TSttMeta> = {
-  inputDisposition?: ComposerInputDisposition;
-  sttMeta?: TSttMeta;
-  panelId?: string;
-  sessionSnapshot?: ReplyRequestSessionSnapshot;
-  onAccepted?: () => void;
-  media?: MediaSend;
-  onNativeAccepted?: () => void;
 };
 
 type SessionDiagLogOptions = {

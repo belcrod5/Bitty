@@ -1317,10 +1317,9 @@ export function ChatScreen({
       choosingCaller.current = false;
     }
   };
-  const appendQuestionToDraft = (text: string) => {
-    const draft = replyDraftRef.current;
-    if (draft.scope === replyDraftScope) draft.changeText(draft.text ? `${draft.text}\n${text}` : text);
-  };
+  const sendQuestionAnswer = (text: string) => usesPanelComposerState
+    ? sendReplyTranscriptForPanel(panelId, text, { source: "question" })
+    : sendReplyTranscript(text, { source: "question" });
   const sendTurnInput = async (value: string, onAccepted?: () => void) => {
     if (!replyRequest || !canReply || !value.trim()) return;
     setSendingReply(replyRequest);
@@ -2730,9 +2729,9 @@ export function ChatScreen({
           ) : questionMessage?.questions ? (
             <View style={[styles.chatInset, { flexShrink: 1 }, !canShowQuestion && { display: "none" }]}>
               <ChatQuestionPanel key={`${chatIdentity}:${questionMessage.id}`}
-                mode={replyRequest ? "async" : "draft"} questions={questionMessage.questions}
+                mode={replyRequest ? "async" : "followup"} questions={questionMessage.questions}
                 disabled={replyRequest ? !canReply : !draftReady || mediaDraft.unknown}
-                onSubmit={replyRequest ? sendTurnInput : appendQuestionToDraft} />
+                onSubmit={replyRequest ? sendTurnInput : sendQuestionAnswer} />
             </View>
           ) : null}
           {streamingStt.active || editingSttTranscript ? (

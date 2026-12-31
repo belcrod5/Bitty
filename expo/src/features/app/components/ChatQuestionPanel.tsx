@@ -7,7 +7,7 @@ import { useVisualTheme } from "../theme/VisualThemeContext";
 
 type Props = { disabled: boolean } & (
   | { mode: "blocking"; questions: UserInputQuestion[]; onSubmit: (response: UserInputResponse) => Promise<void> }
-  | { mode: "async" | "draft"; questions: ReplyQuestion[]; onSubmit: (text: string) => void | Promise<void> }
+  | { mode: "async" | "followup"; questions: ReplyQuestion[]; onSubmit: (text: string) => Promise<void> }
 );
 
 export function ChatQuestionPanel(props: Props) {
@@ -23,8 +23,8 @@ export function ChatQuestionPanel(props: Props) {
   const answered = answers.filter((entry) => entry?.value.trim()).length;
   const blocked = sending || props.disabled;
   const disabled = blocked || answered !== count;
-  const status = props.mode === "blocking" ? "回答待ち・作業停止中" : props.mode === "async" ? "作業中・回答は任意" : "次のメッセージ";
-  const action = sending ? "送信中…" : props.mode === "draft" ? "入力欄に追加" : "回答を送信";
+  const status = props.mode === "blocking" ? "回答待ち・作業停止中" : props.mode === "async" ? "作業中・回答は任意" : "新しいメッセージとして送信";
+  const action = sending ? "送信中…" : "回答を送信";
   const muted = { color: colors.textSecondary, ...typography.compact };
   const update = (index: number, value: string, option?: number) => setAnswers((prev) => {
     const next = [...prev];
@@ -42,7 +42,6 @@ export function ChatQuestionPanel(props: Props) {
         ) });
       } else {
         await props.onSubmit(props.questions.map(({ title }, index) => `${title}: ${answers[index].value.trim()}`).join("\n"));
-        if (props.mode === "draft") setCollapsed(true);
       }
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "回答を送信できませんでした");

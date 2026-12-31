@@ -1765,7 +1765,7 @@ describe("ChatScreen voice input", () => {
     await screen.unmount();
   });
 
-  it("keeps async answers separate from the draft and uses it only after the turn ends", async () => {
+  it("sends the selected answers separately from the draft even when the turn ends before a retry", async () => {
     const respond = jest.fn().mockRejectedValueOnce(new Error("offline"));
     mockChatInput = { connected: true, error: undefined, retry: jest.fn(), respond, requests: [], replyRequest };
     mockPanelResponding = true;
@@ -1794,10 +1794,13 @@ describe("ChatScreen voice input", () => {
     mockPanelResponding = false;
     await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
     expect(composer.getByText("2/2 回答済み")).toBeTruthy();
-    await fireEvent.press(composer.getByText("入力欄に追加"));
-    expect(composer.getByTestId("chat-composer-input").props.value).toBe("other draft\nWhich?: B\nAnything else?: No");
-    expect(respond).toHaveBeenCalledTimes(1);
+    expect(composer.getByText("新しいメッセージとして送信")).toBeTruthy();
     expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
+    await fireEvent.press(composer.getByText("回答を送信"));
+    expect(composer.getByTestId("chat-composer-input").props.value).toBe("other draft");
+    expect(respond).toHaveBeenCalledTimes(1);
+    expect(mockSendReplyTranscriptForPanel).toHaveBeenCalledTimes(1);
+    expect(mockSendReplyTranscriptForPanel).toHaveBeenCalledWith("panel-a", "Which?: B\nAnything else?: No", { source: "question" });
     await screen.unmount();
   });
 
@@ -1928,7 +1931,7 @@ describe("ChatScreen voice input", () => {
     await restored.unmount();
   });
 
-  it("keeps async choices usable across chat switches, appends to the current draft and leaves sending explicit", async () => {
+  it("sends restored choices on explicit confirmation and leaves the composer available for a separate send", async () => {
     const question: ConversationMessage = { id: "question", itemId: "question", role: "assistant", content: "Which?\n- A\n- B",
       questions: [{ title: "Which?", options: ["A", "B"] }, { title: "Anything else?" }] };
     mockRenderMessageRows = true;
@@ -1958,11 +1961,31 @@ describe("ChatScreen voice input", () => {
     await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "I prefer");
     await fireEvent.press(screen.getByLabelText("Which?: A"));
     await fireEvent.changeText(screen.getByLabelText("Anything else?"), "No");
-    await fireEvent.press(screen.getByText("入力欄に追加"));
-    expect(screen.getByTestId("chat-composer-input").props.value).toBe("I prefer\nWhich?: A\nAnything else?: No");
+    expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByText("回答を送信"));
+    expect(mockSendReplyTranscriptForPanel).toHaveBeenCalledWith("panel-a", "Which?: A\nAnything else?: No", { source: "question" });
+    expect(screen.getByTestId("chat-composer-input").props.value).toBe("I prefer");
     await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "A different free-form answer");
     await fireEvent.press(screen.getByTestId("chat-composer-action"));
     expect(mockSendReplyTranscriptForPanel).toHaveBeenCalledWith("panel-a", "A different free-form answer", undefined);
+    await screen.unmount();
+  });
+
+  it("retries an unsent answer without preparing the composer's attachments", async () => {
+    mockPanelConversationMessages = [{ id: "question", role: "assistant", content: "Which?",
+      questions: [{ title: "Which?", options: ["A", "B"] }] }];
+    const prepare = jest.fn();
+    mockMediaDraft = { images: [{ uploadId: "i", mimeType: "image/png" }], managed: true, prepare } as unknown as typeof mockMediaDraft;
+    mockSendReplyTranscriptForPanel.mockRejectedValueOnce(new Error("offline"));
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    await fireEvent.press(screen.getByText("B"));
+    await fireEvent.press(screen.getByText("回答を送信"));
+    expect(screen.getByText("offline")).toBeTruthy();
+    expect(screen.getByRole("radio", { checked: true })).toHaveTextContent(/B/);
+    await fireEvent.press(screen.getByText("回答を送信"));
+    expect(mockSendReplyTranscriptForPanel).toHaveBeenCalledTimes(2);
+    expect(mockSendReplyTranscriptForPanel).toHaveBeenLastCalledWith("panel-a", "Which?: B", { source: "question" });
+    expect(prepare).not.toHaveBeenCalled();
     await screen.unmount();
   });
 
