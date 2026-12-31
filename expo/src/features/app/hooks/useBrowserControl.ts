@@ -21,6 +21,10 @@ const terminal = new Set<BrowserControlStatus>(["completed", "cancelled", "expir
 
 const reopenable = new Set<BrowserControlStatus>(["completed", "failed", "expired", "control_status_unknown"]);
 
+function supportsChatRemote(entry: BrowserControlRequest, manager: RunnerWebSocketManager) {
+  return !entry.developmentUnlock && entry.target.kind !== "computer" && manager.getSnapshot().url.startsWith("wss://");
+}
+
 function unlocking(entry: BrowserControlRequest) {
   return !!(entry.developmentUnlock || entry.pinKey || entry.pinSent);
 }
@@ -73,7 +77,7 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
   const update = useCallback((entry: BrowserControlRequest) => {
     if (terminal.has(entry.status)) {
       entry = { ...entry, pinKey: undefined, pinSent: entry.developmentUnlock && entry.pinSent,
-        canReopen: !entry.developmentUnlock && entry.target.kind !== "computer" && reopenable.has(entry.status) && manager.getSnapshot().url?.startsWith("wss://") };
+        canReopen: reopenable.has(entry.status) && supportsChatRemote(entry, manager) };
     }
     entries.current.set(entry.requestId, entry); setRequests([...entries.current.values()]);
     if (terminal.has(entry.status) || entry.status === "pending") {
@@ -156,7 +160,7 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
     const entry = entries.current.get(requestId);
     if (!entry) return;
     // Only an explicit chat tap can request a PIN. Automatic recovery always uses plain start.
-    const remote = action === "startRemote" && entry.target.kind !== "computer" && !entry.developmentUnlock && manager.getSnapshot().url?.startsWith("wss://");
+    const remote = action === "startRemote" && supportsChatRemote(entry, manager);
     const starting = action === "start" || action === "startRemote";
     const reopening = remote && entry.canReopen;
     if (terminal.has(entry.status) && !reopening) return;
@@ -303,9 +307,14 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
   useEffect(() => {
     let scope = manager.getSnapshot().connectionScopeGeneration, socketGeneration = -1;
     let backgroundTimer: ReturnType<typeof setTimeout> | undefined;
+    const releaseExpired = (entry: BrowserControlRequest) => {
+      // Backgrounding already paused the viewer. Finish its reservation so the chat card can reopen.
+      const action = supportsChatRemote(entry, manager) ? "finish" : "cancel";
+      try { manager.send({ channel: "control", op: "browser.control.command", payload: { requestId: entry.requestId, action } }); } catch {}
+    };
     const expireBackground = () => {
       for (const entry of entries.current.values()) if (!terminal.has(entry.status) && viewers.current.has(entry.requestId)) {
-        try { manager.send({ channel: "control", op: "browser.control.command", payload: { requestId: entry.requestId, action: "cancel" } }); } catch {}
+        releaseExpired(entry);
         update({ ...entry, status: "expired", viewState: undefined });
       }
     };
@@ -318,7 +327,7 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
       if (current?.developmentUnlock || entry.developmentUnlock &&
           (!live || current || AppState.currentState !== "active" || !manager.getSnapshot().connected)) return;
       if (current && terminal.has(current.status) && !terminal.has(entry.status)) {
-        if (current.status === "expired") { try { manager.send({ channel: "control", op: "browser.control.command", payload: { requestId: entry.requestId, action: "cancel" } }); } catch {} }
+        if (current.status === "expired") releaseExpired(current);
         return;
       }
       // A sync snapshot can predate the user's tap. Only a control-specific reply ends a reopened run.

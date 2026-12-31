@@ -93,7 +93,11 @@ test.each([false, true])("background expires after five minutes even when JS tim
   expect(view.result.current.requests[0].status).toBe("expired");
   expect(request.mock.calls.filter(([m]) => m.payload.action === "start")).toHaveLength(1);
   await act(async () => emit("sync.result", { requests: [card()] }));
-  expect(view.result.current.requests[0].status).toBe("expired");
+  expect(view.result.current.requests[0]).toMatchObject({ status: "expired", canReopen: true });
+  expect(send.mock.calls.filter(([message]) => message.payload.action === "finish")).toHaveLength(2);
+  expect(send.mock.calls.some(([message]) => message.payload.action === "cancel")).toBe(false);
+  await act(async () => view.result.current.command("one", "startRemote"));
+  expect(request.mock.calls.at(-1)![0].payload).toMatchObject({ action: "startRemote", target: card().target });
   await view.unmount(); jest.useRealTimers();
 });
 
