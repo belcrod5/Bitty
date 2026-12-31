@@ -6,6 +6,7 @@ final class SimulatedDesktop {
     var now = ContinuousClock.now
     var locked: Bool? = true
     var inputs: UInt32 = 0
+    var motion: UInt32 = 0
     var wakes = 0
     var locks = 0
     var interruptions = 0
@@ -20,7 +21,7 @@ final class SimulatedDesktop {
             if autoUnlock { locked = false }
             return 0
         }, release: { _ in 0 })
-        return DesktopDevelopment(activity: activity, readLock: { self.locked }, inputCounters: { [self.inputs] },
+        return DesktopDevelopment(activity: activity, readLock: { self.locked }, inputCounters: { [self.inputs, self.motion] },
             requestLock: {
                 self.locks += 1
                 if self.lockWorks { self.locked = true }
@@ -107,14 +108,14 @@ final class SimulatedDesktop {
             let start = mac.now
             let session = mac.make()
             var handoffs = 0
-            precondition(!session.allowsViewer)
-            try! await session.begin(viewerReady: {
+            precondition(!session.allowsPIN)
+            try! await session.begin(ownerReady: {
                 guard cause != "noInput" else { return false }
-                precondition(!session.allowsViewer)
+                precondition(!session.allowsPIN)
                 handoffs += 1
                 return true
             }, interrupted: { mac.interruptions += 1 })
-            precondition(session.allowsViewer)
+            precondition(session.allowsPIN)
             switch cause {
             case "timeout": mac.now += .seconds(90)
             case "local": mac.inputs += 1
@@ -124,7 +125,7 @@ final class SimulatedDesktop {
                 mac.onPause = { mac.locked = false; mac.onPause = nil }
             default: mac.locked = false
             }
-            precondition(!session.allowsViewer)
+            precondition(!session.allowsPIN)
             if cause.hasPrefix("working") {
                 for _ in 0..<1000 where handoffs == 0 { await Task.yield() }
                 precondition(handoffs == 1 && mac.interruptions == 0)

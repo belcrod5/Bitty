@@ -12,6 +12,8 @@ final class LocalConnection: @unchecked Sendable {
     let writes = DispatchQueue(label: "com.bitty.desktop-control.output")
     private let lock = NSLock()
     private var closed = false
+    private var stopping = false
+    var canSubmit: Bool { lock.withLock { !closed && !stopping } }
     var authenticated = false
     var sessionID: String?
     var development: DesktopDevelopment?
@@ -75,6 +77,7 @@ final class LocalConnection: @unchecked Sendable {
                     let line = pending.prefix(upTo: newline)
                     pending.removeSubrange(...newline)
                     guard let value = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return }
+                    if value["method"] as? String == "stop" { lock.withLock { stopping = true } }
                     receive(value)
                 }
             }
@@ -124,7 +127,6 @@ private final class ControlSession {
     var sentFocus = false
     var focusKind = "text"
     var injecting = false
-    var receivedSecureInput = false
 
     init(id: String, connection: LocalConnection) {
         self.id = id
@@ -407,7 +409,7 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
                 guard owner == nil else { throw ControlFailure.busy }
                 owner = connection
                 connection.authenticated = true
-                result = ["protocolVersion": 3, "development": true, "developmentViewer": true]
+                result = ["protocolVersion": 3, "development": true, "developmentPIN": true]
             } else if method == "stop" {
                 guard Set(message.keys) == ["id", "method", "sessionId"],
                       let sessionID = message["sessionId"] as? String, UUID(uuidString: sessionID) != nil,
@@ -425,31 +427,34 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
                 guard connection.authenticated, owner === connection,
                       let sessionID = message["sessionId"] as? String, UUID(uuidString: sessionID) != nil else { throw ControlFailure.invalidCommand }
                 switch method {
-                case "beginDevelopment", "startDevelopmentViewer":
+                case "beginDevelopment", "startDevelopmentPIN":
                     guard Set(message.keys) == ["id", "method", "sessionId"], connection.sessionID == nil else { throw ControlFailure.invalidCommand }
                     startingDevelopment = true
                     connection.sessionID = sessionID
                     let current = try makeDevelopment()
                     connection.development = current
-                    let viewer = method == "startDevelopmentViewer"
+                    let needsPIN = method == "startDevelopmentPIN"
                     let handoff: () -> Bool = {
-                        guard self.owner === connection, let session = self.session,
-                              session.connection === connection, session.active, session.receivedSecureInput,
-                              !session.mouseDown, !session.injecting else { return false }
-                        self.stopViewer(connection)
+                        guard self.owner === connection, connection.canSubmit, current.submitted else { return false }
                         connection.send(["type": "developmentReady", "sessionId": sessionID])
                         return true
                     }
-                    try await current.begin(viewerReady: viewer ? handoff : nil) {
+                    try await current.begin(ownerReady: needsPIN ? handoff : nil) {
                         connection.send(["type": "error", "sessionId": sessionID, "code": "development_interrupted"])
                         self.cancelDevelopment(connection)
                     }
-                    if viewer {
-                        guard current.allowsViewer else { throw ControlFailure.unavailable }
-                        try await start(sessionID, connection)
+                    if needsPIN {
+                        guard let focusReader else { throw ControlFailure.permissionRequired }
+                        result["pinKey"] = try await current.preparePIN(focusReader)
                     } else {
                         result["unlocked"] = true
                     }
+                case "submitDevelopmentPIN":
+                    guard Set(message.keys) == ["id", "method", "sessionId", "sealed"],
+                          connection.sessionID == sessionID, let current = connection.development, let focusReader,
+                          let sealed = message["sealed"] as? String else { throw ControlFailure.invalidCommand }
+                    try current.submitPIN(sealed, focus: focusReader) { connection.canSubmit }
+                    result["submitted"] = true
                 case "start":
                     guard Set(message.keys) == ["id", "method", "sessionId"], connection.sessionID == nil else { throw ControlFailure.invalidCommand }
                     connection.sessionID = sessionID
@@ -480,7 +485,7 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
             let stage: DesktopDiagnostic.Stage
             switch method {
             case "authenticate": stage = .authenticate
-            case "start", "startDevelopmentViewer": stage = .start
+            case "start", "startDevelopmentPIN": stage = .start
             case "ack": stage = .ack
             case "input": stage = .input
             case "stop": stage = .stop
@@ -606,7 +611,6 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
 
     private func frame(_ sample: CMSampleBuffer, _ stream: SCStream) {
         guard let current = session, current.active, current.stream === stream, current.pendingFrame == nil,
-              current.connection.development?.allowsViewer != false,
               current.geometry == DisplayGeometry(), sample.isValid,
               let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let status = attachments.first?[.status] as? Int, status == SCFrameStatus.complete.rawValue,
@@ -625,28 +629,14 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
         }
         current.frameID += 1
         let focus = updateFocus(current)
-        guard current.connection.development?.allowsViewer != false else { return }
         current.pendingFrame = (current.frameID, DisplayedFrame(geometry: current.geometry, focus: focus, focusRevision: current.focusRevision))
         current.deadline = ProcessInfo.processInfo.systemUptime + 10
         current.event("frame", ["frameId": current.frameID, "data": encoded.jpeg.base64EncodedString(), "width": encoded.width, "height": encoded.height])
     }
 
-    private var isLoginWindow: (AXUIElement) -> Bool = { element in
-        var pid: pid_t = 0
-        return AXUIElementGetPid(element, &pid) == .success &&
-            NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.loginwindow"
-    }
-
-    private func secureLoginFocus(_ element: AXUIElement) -> Bool {
-        isLoginWindow(element) && focusReader?.kind(of: element) == "password"
-    }
-
     private func updateFocus(_ current: ControlSession) -> AXUIElement? {
         let observed = focusReader?.element()
-        let observedKind = observed.flatMap { element -> String? in
-            if current.connection.development != nil { return secureLoginFocus(element) ? "password" : nil }
-            return focusReader?.kind(of: element)
-        }
+        let observedKind = observed.flatMap { focusReader?.kind(of: $0) }
         let focus = observedKind == nil ? nil : observed
         let kind = observedKind ?? "text"
         let sameFocus = current.focus != nil && focus != nil && CFEqual(current.focus, focus)
@@ -665,12 +655,9 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
         current.injecting = true
         defer { current.injecting = false }
         guard let displayed = current.displayed[frameID], displayed.geometry == DisplayGeometry() else { throw ControlFailure.staleFrame }
-        let development = current.connection.development
-        guard development?.allowsViewer != false else { throw ControlFailure.staleFrame }
         if input.type == "text" || input.type == "key" {
             guard let previous = displayed.focus, let focused = focusReader?.element(), CFEqual(previous, focused),
                   displayed.focusRevision == current.focusRevision,
-                  development == nil || (secureLoginFocus(focused) && development?.allowsViewer == true),
                   input.focusRevision == nil || input.focusRevision == displayed.focusRevision else { throw ControlFailure.staleFocus }
             if input.type == "text" {
                 let strokes = try DesktopInput.textStrokes(input.text)
@@ -678,8 +665,7 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
                 for stroke in strokes {
                     guard session === current, current.active, current.geometry == DisplayGeometry(),
                           displayed.focusRevision == current.focusRevision,
-                          let focused = focusReader?.element(), CFEqual(previous, focused),
-                          development == nil || (secureLoginFocus(focused) && development?.allowsViewer == true) else {
+                          let focused = focusReader?.element(), CFEqual(previous, focused) else {
                         // A partial text event must never be reported as safely not applied.
                         throw applied ? ControlFailure.unavailable : ControlFailure.staleFocus
                     }
@@ -695,7 +681,6 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
                     if !applied { current.activity.declare() }
                     down.post(tap: .cghidEventTap)
                     up.post(tap: .cghidEventTap)
-                    if development != nil, case .unicode = stroke { current.receivedSecureInput = true }
                     applied = true
                     await Task.yield()
                 }
@@ -825,7 +810,7 @@ extension DesktopApp {
         await command("authenticate", developer)
         let auth = try reply()["result"] as! [String: Any]
         precondition(auth["protocolVersion"] as? Int == 3 && auth["development"] as? Bool == true &&
-                     auth["developmentViewer"] as? Bool == true)
+                     auth["developmentPIN"] as? Bool == true)
         await command("beginDevelopment", developer, session: session)
         let began = try reply()["result"] as! [String: Bool]
         precondition(began["unlocked"] == true && app.session == nil && app.owner === developer)
@@ -839,60 +824,86 @@ extension DesktopApp {
         await command("stop", developer, session: session)
         let ended = try reply()["result"] as! [String: Bool]
         precondition(ended["stopped"] == true && ended["relocked"] == true && app.owner == nil && mac.locks == 1)
-        for ownerInput in [true, false] {
-            let viewer = connection()
+        for mode in ["ok", "wrongField", "unsupported", "password", "untrusted", "invalid", "local", "missing", "confirm", "move", "expiry", "noUnlock"] {
+            let phone = connection()
             client = peers.last!
             let lockedMac = SimulatedDesktop()
             lockedMac.autoUnlock = false
             app.makeDevelopment = lockedMac.make
-            await command("authenticate", viewer)
-            _ = try reply()
-            await command("startDevelopmentViewer", viewer, session: session)
-            let start = try reply()
-            precondition(start["result"] != nil && app.session?.connection === viewer && lockedMac.locked == true)
-            await command("startDevelopmentViewer", viewer, session: session)
-            let duplicate = try reply()
-            precondition(duplicate["error"] != nil && lockedMac.wakes == 1)
-            // A field can change subrole between AX calls. Derive editability and kind from one read.
             let element = AXUIElementCreateApplication(getpid())
-            var reads = 0
-            app.isLoginWindow = { _ in true }
-            app.focusReader = try DesktopFocus(read: { _, attribute, output in
-                if attribute as String == kAXSubroleAttribute {
-                    reads += 1
-                    output.pointee = (reads == 1 ? "AXStandardWindow" : kAXSecureTextFieldSubrole) as CFString
-                } else {
-                    output.pointee = element
+            var label = mode == "password" ? "Password" : "PIN"
+            var submitted = false, cleared = false
+            let focus = try DesktopFocus(read: { _, attribute, output in
+                switch attribute as String {
+                case kAXFocusedUIElementAttribute: output.pointee = element
+                case kAXSubroleAttribute: output.pointee = kAXSecureTextFieldSubrole as CFString
+                case kAXPlaceholderValueAttribute: output.pointee = label as CFString
+                default: return .noValue
                 }
                 return .success
-            }, write: { _, _, _ in .attributeUnsupported }, setTimeout: { _, _ in .success })
-            for editable in [false, true] {
-                _ = app.updateFocus(app.session!)
-                viewer.writes.sync {}
-                let focus = try reply()["focus"] as! [String: Any]
-                precondition(reads == (editable ? 2 : 1) && focus["editable"] as? Bool == editable)
-                precondition(!editable || focus["kind"] as? String == "password")
+            }, write: { field, attribute, value in
+                precondition(CFEqual(field, element) && attribute as String == kAXValueAttribute)
+                if value as? String == "" { cleared = true; return .success }
+                precondition(value as? String == "012345" && ["ok", "local", "confirm", "move", "expiry", "noUnlock"].contains(mode))
+                if mode == "local" { lockedMac.inputs += 1 }
+                if mode == "move" { lockedMac.motion += 1 }
+                if mode == "expiry" { lockedMac.now += .seconds(91) }
+                return .success
+            }, setTimeout: { _, _ in .success })
+            focus.isLoginWindow = { _ in mode != "untrusted" }
+            focus.supportsPIN = { _ in mode != "unsupported" }
+            focus.confirm = { field, action in
+                if mode == "confirm" { return .cannotComplete }
+                precondition(CFEqual(field, element) && action as String == kAXConfirmAction && ["ok", "noUnlock"].contains(mode) && !submitted)
+                submitted = true
+                return .success
             }
-            app.session?.receivedSecureInput = ownerInput
-            lockedMac.locked = false
-            for _ in 0..<1000 where app.session != nil { await Task.yield() }
-            precondition(app.session == nil && app.owner === viewer)
-            viewer.writes.sync {}
-            var buffer = [UInt8](repeating: 0, count: 1024)
-            let count = recv(client, &buffer, buffer.count, MSG_DONTWAIT)
-            precondition(count > 0)
-            let events = try buffer.prefix(count).split(separator: 10).map {
-                try JSONSerialization.jsonObject(with: Data($0)) as! [String: Any]
+            app.focusReader = focus
+            await command("authenticate", phone)
+            _ = try reply()
+            await command("startDevelopmentPIN", phone, session: session)
+            let start = try reply()
+            precondition(app.session == nil && lockedMac.locked == true && lockedMac.wakes == 1)
+            if ["password", "unsupported", "untrusted"].contains(mode) {
+                precondition(start["error"] != nil)
+            } else {
+                let encoded = (start["result"] as! [String: String])["pinKey"]!
+                let attrs = [kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeyClass: kSecAttrKeyClassPublic] as CFDictionary
+                let key = SecKeyCreateWithData(Data(base64Encoded: encoded)! as CFData, attrs, nil)!
+                let digits = Data((mode == "invalid" ? "12345" : "012345").utf8)
+                let data = SecKeyCreateEncryptedData(key, .eciesEncryptionStandardX963SHA256AESGCM, digits as CFData, nil)! as Data
+                if mode == "wrongField" { label = "Password" }
+                if mode != "missing" {
+                    let submit: [String: Any] = ["id": 321, "sessionId": session, "method": "submitDevelopmentPIN", "sealed": data.base64EncodedString()]
+                    await app.command(submit, phone)
+                    phone.writes.sync {}
+                    let response = try reply()
+                    precondition((response["result"] != nil) == submitted && submitted == ["ok", "noUnlock"].contains(mode))
+                    precondition(cleared == ["confirm", "move", "expiry"].contains(mode))
+                    if mode == "confirm" || mode == "local" {
+                        precondition((response["error"] as? [String: String])?["code"] == ControlFailure.unavailable.rawValue)
+                    }
+                    await app.command(submit, phone)
+                    phone.writes.sync {}
+                    let duplicate = try reply()
+                    precondition(duplicate["error"] != nil)
+                }
+                if ["ok", "missing", "noUnlock"].contains(mode) {
+                    if mode == "noUnlock" { lockedMac.now += .seconds(9) }
+                    lockedMac.locked = false
+                    for _ in 0..<1000 {
+                        await Task.yield()
+                        phone.writes.sync {}
+                        var byte: UInt8 = 0
+                        if recv(client, &byte, 1, MSG_PEEK | MSG_DONTWAIT) > 0 { break }
+                    }
+                    let event = try reply()
+                    precondition(event["type"] as? String == (mode == "ok" ? "developmentReady" : "error"))
+                }
             }
-            let types = events.map { $0["type"] as! String }
-            precondition(types == (ownerInput ? ["focus", "developmentReady"] : ["error", "focus"]))
-            precondition(events.allSatisfy { $0["sessionId"] as? String == session })
-            await command("input", viewer, session: session)
-            let lateInput = try reply()
-            precondition(lateInput["error"] != nil)
-            await command("stop", viewer, session: session)
+            await command("stop", phone, session: session)
             let stopped = try reply()["result"] as! [String: Bool]
-            precondition(stopped["relocked"] == true && lockedMac.locks == 1 && app.owner == nil)
+            precondition(stopped["relocked"] == true && app.owner == nil)
         }
         for mode in ["noPermission", "unlocked", "timeout"] {
             let unavailable = connection()

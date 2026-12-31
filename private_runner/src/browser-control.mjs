@@ -59,7 +59,7 @@ export function createBrowserControlService({ appControl, sendEnvelope, onSessio
     return closing;
   }
   function pause(entry, uncertain) {
-    // An approved unlock is bound to one live viewer. Never offer to resume it.
+    // An approved unlock is bound to one live connection. Never offer to resume it.
     if (entry.development) return finish(entry, "cancelled");
     const run = entry.run;
     if (uncertain && run?.sequence) entry.inputStatusUnknown = true;
@@ -117,13 +117,13 @@ export function createBrowserControlService({ appControl, sendEnvelope, onSessio
     const development = { ...Promise.withResolvers(), origin, onInvalidated };
     const entry = { id: randomUUID(), viewerWs: origin.ws, subjectId: origin.subjectId, deviceSessionId: origin.deviceSessionId,
       conversation: origin.conversation, development, status: "pending", createdAt: new Date(now()).toISOString(),
-      origin: "Mac全体", target: { kind: "desktop", label: "Macのロック画面に「PIN」と表示されたときだけ、数字キーで入力してください。" } };
+      origin: "Mac全体", target: { kind: "desktop", label: "BittyスマートカードのPINをiPhoneで入力してください。" } };
     entries.set(entry.id, entry);
     onSessionControl?.(entry.conversation.sessionRef);
     const cancel = () => finish(entry, "cancelled");
     signal.addEventListener("abort", cancel, { once: true });
     try {
-      if (sendEnvelope(origin.ws, { channel: "control", op: "browser.control.request", payload: { ...card(entry), developmentUnlock: true } }) === false) cancel();
+      if (sendEnvelope(origin.ws, { channel: "control", op: "browser.control.request", payload: { ...card(entry), developmentUnlock: "pin" } }) === false) cancel();
     } catch { cancel(); }
     try { return await development.promise; }
     finally { signal.removeEventListener("abort", cancel); }
@@ -243,7 +243,7 @@ export function createBrowserControlService({ appControl, sendEnvelope, onSessio
       run.browser = await prepareDesktop(entry.target, { signal: run.controller.signal,
         onDevelopmentReady: entry.development && (() => {
           if (entry.run !== run || !ready(entry, ws)) return;
-          finish(entry, entry.status === "active" && run.sequence > 0 ? "completed" : "failed");
+          finish(entry, entry.status === "active" && run.pinSent ? "completed" : "failed");
         }),
         onInvalidated: (reason) => {
           if (entry.development && entry.status === "completed") return entry.development.onInvalidated();
@@ -259,11 +259,15 @@ export function createBrowserControlService({ appControl, sendEnvelope, onSessio
       });
       if (entry.run !== run) { await run.browser.close(); return result(entry); }
       if (!ready(entry, ws)) return result(entry);
-      await run.browser.start();
-      if (entry.run === run) entry.status = "active";
+      const pinKey = await run.browser.start();
+      if (entry.run === run && ready(entry, ws)) {
+        entry.status = "active";
+        if (entry.development) return { ...result(entry), pinKey };
+      }
     } catch (error) { if (error?.stopUnconfirmed && run.browser) trackClose(Promise.reject(error));
       if (entry.run === run) {
-        entry.failureCode = desktopFailures.has(error?.code) ? error.code : "desktop_control_unavailable";
+        entry.failureCode = entry.development && error?.code === "stale_focus" ? "desktop_pin_unavailable" :
+          desktopFailures.has(error?.code) ? error.code : "desktop_control_unavailable";
         finish(entry, "failed", entry.failureCode);
       }
     } finally { preparing.delete(preparation); transitioned(); }
@@ -282,6 +286,17 @@ export function createBrowserControlService({ appControl, sendEnvelope, onSessio
     if (!run || run.ws !== ws || run.id !== payload.controlId) return Promise.resolve({ status: "request_unavailable" });
     if (action === "pause" && keys === "action,controlId,requestId") { pause(entry, run.queued > 0); return Promise.resolve(result(entry)); }
     if (!ready(entry, ws)) return Promise.resolve(result(entry));
+    if (entry.development) {
+      if (action === "finish") { finish(entry, "cancelled"); return Promise.resolve(result(entry)); }
+      if (action !== "submitPIN" || keys !== "action,controlId,requestId,sealed" || run.pinSent || entry.status !== "active"
+        || typeof payload.sealed !== "string" || !/^[A-Za-z0-9+/]{116,160}={0,2}$/.test(payload.sealed)) {
+        return Promise.resolve({ status: "invalid_command" });
+      }
+      run.pinSent = true;
+      return run.browser.submitPIN(payload.sealed).catch(() => {
+        if (entry.run === run) finish(entry, "control_status_unknown");
+      }).then(() => result(entry));
+    }
     if (action === "ack") {
       if (keys !== "action,controlId,frameId,requestId" || !Number.isSafeInteger(payload.frameId) || payload.frameId < 1) return Promise.resolve({ status: "invalid_command" });
       run.renderAckCommands++;
@@ -293,7 +308,6 @@ export function createBrowserControlService({ appControl, sendEnvelope, onSessio
       if (keys !== "action,controlId,frameId,input,requestId,sequence" || !Number.isSafeInteger(payload.frameId) || payload.frameId < 1 || !validBrowserControlInput(payload.input)
         || !Number.isSafeInteger(payload.sequence) || payload.sequence !== run.sequence + 1) return Promise.resolve({ status: "invalid_command" });
     } else if (action !== "finish" || keys !== "action,controlId,requestId") return Promise.resolve({ status: "invalid_command" });
-    if (entry.development && action === "finish") { finish(entry, "cancelled"); return Promise.resolve(result(entry)); }
     if (run.queued >= 32) { pause(entry, true); return Promise.resolve(result(entry)); }
     if (action === "input") run.sequence = payload.sequence;
     run.queued++;

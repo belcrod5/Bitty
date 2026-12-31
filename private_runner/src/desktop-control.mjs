@@ -77,7 +77,7 @@ export async function prepareDesktopControl(target, { signal, onFrame, onViewInv
   const { socket, token } = await connect(signal);
   let stopped = false, active = false, developmentStarted = false, sequence = 0, buffer = "", lastFrame = 0;
   const sessionId = randomUUID(), pending = new Map(), displayed = new Set();
-  let closing, stopId, stopTimer, finishClose, handedOff = false;
+  let closing, stopId, stopTimer, finishClose, handedOff = false, pinSent = false, submitted = false;
   function close(unexpected = false) {
     if (closing) return closing;
     stopped = true; active = false; displayed.clear();
@@ -130,20 +130,24 @@ export async function prepareDesktopControl(target, { signal, onFrame, onViewInv
         const request = pending.get(message.id); pending.delete(message.id); clearTimeout(request.timer);
         if ((message.sessionId !== undefined || developmentStarted) && message.sessionId !== sessionId) { request.reject(failure()); close(true); return; }
         if (message.error) {
-          if (["beginDevelopment", "startDevelopmentViewer"].includes(request.method) && message.error.attempted === false && !message.result) developmentStarted = false;
+          if (["beginDevelopment", "startDevelopmentPIN"].includes(request.method) && message.error.attempted === false && !message.result) developmentStarted = false;
           request.reject(failure(nativeErrors.has(message.error.code) ? message.error.code : undefined));
-        } else request.resolve(message.result || {});
+        } else {
+          if (request.method === "submitDevelopmentPIN") submitted = message.result?.submitted === true;
+          request.resolve(message.result || {});
+        }
         continue;
       }
       if (!active || message.sessionId !== sessionId) continue;
       if (development || handedOff) { close(true); return; }
       if (message.type === "developmentReady" && onDevelopmentReady) {
-        if (!developmentStarted || message.error || Object.keys(message).length !== 2) { close(true); return; }
+        if (!developmentStarted || !submitted || message.error || Object.keys(message).length !== 2) { close(true); return; }
         handedOff = true;
         displayed.clear();
         onDevelopmentReady();
         continue;
       }
+      if (onDevelopmentReady) { close(true); return; }
       if (message.type === "invalidated") { displayed.clear(); onViewInvalidated?.(); continue; }
       if (message.type === "focus") {
         const f = message.focus;
@@ -163,7 +167,7 @@ export async function prepareDesktopControl(target, { signal, onFrame, onViewInv
     if (signal?.aborted) { close(); throw failure(); }
     const authenticated = await call("authenticate", { token });
     if (authenticated.protocolVersion !== 3) throw failure("desktop_app_update_required");
-    if (onDevelopmentReady && authenticated.developmentViewer !== true) throw failure("desktop_app_update_required");
+    if (onDevelopmentReady && authenticated.developmentPIN !== true) throw failure("desktop_app_update_required");
     if (development) {
       if (authenticated.development !== true) throw failure("desktop_app_update_required");
       active = true;
@@ -178,19 +182,30 @@ export async function prepareDesktopControl(target, { signal, onFrame, onViewInv
         if (active || stopped) throw failure();
         active = true;
         developmentStarted = Boolean(onDevelopmentReady);
-        try { await call(developmentStarted ? "startDevelopmentViewer" : "start"); }
-        catch (error) {
+        try {
+          if (!developmentStarted) { await call("start"); return; }
+          const { pinKey } = await call("startDevelopmentPIN");
+          if (typeof pinKey !== "string" || !/^[A-Za-z0-9+/]{87}=$/.test(pinKey)) throw failure();
+          return pinKey;
+        } catch (error) {
           try { await close(); } catch { error.stopUnconfirmed = true; }
           throw error;
         }
       },
+      async submitPIN(sealed) {
+        if (!developmentStarted || !active || handedOff || pinSent || typeof sealed !== "string" ||
+            !/^[A-Za-z0-9+/]{116,160}={0,2}$/.test(sealed)) throw failure();
+        pinSent = true;
+        await call("submitDevelopmentPIN", { sealed });
+        if (!submitted) throw failure();
+      },
       async ack(frameId) {
-        if (!active || handedOff || !Number.isSafeInteger(frameId) || frameId < 1 || frameId > lastFrame) return;
+        if (onDevelopmentReady || !active || handedOff || !Number.isSafeInteger(frameId) || frameId < 1 || frameId > lastFrame) return;
         await call("ack", { frameId });
         displayed.add(frameId); if (displayed.size > 16) displayed.delete(displayed.values().next().value);
       },
       async input(input, frameId) {
-        if (!active || handedOff || !validBrowserControlInput(input)) throw failure();
+        if (onDevelopmentReady || !active || handedOff || !validBrowserControlInput(input)) throw failure();
         if (!displayed.has(frameId)) throw failure("stale_frame");
         await call("input", { frameId, input });
       },

@@ -10,6 +10,7 @@ import { RUNNER_AUTHENTICATION } from "../src/runner-login-http.mjs";
 import { operationStore, sessionStore, status, startRequest } from "./agent-service-fixtures.mjs";
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
+const sealed = "A".repeat(120);
 const accept = { answers: { desktop: { answers: ["今回だけ許可"] } } };
 
 async function chat(t, { local = false, regularChat = true, prepare, close } = {}) {
@@ -41,7 +42,7 @@ async function chat(t, { local = false, regularChat = true, prepare, close } = {
     async prepareDesktop(_target, options) {
       native.push(options);
       await prepare?.(options);
-      return { async start() {}, async ack() {}, async input(value) { inputs.push(value); },
+      return { async start() { return "B".repeat(87) + "="; }, async submitPIN(value) { inputs.push(value); },
         async close() { closed.push(true); await close?.(); } };
     } });
   const service = createAgentService({ backends: [backend], sessionStore: sessionStore(), operationStore: operationStore(),
@@ -81,14 +82,18 @@ async function chat(t, { local = false, regularChat = true, prepare, close } = {
     await tick();
     return sent.find((e) => e.requestId === requestId)?.payload.status;
   }
-  async function viewer() {
+  async function submit() {
     assert.equal(await command("start"), "active");
-    native[0].onFrame({ frameId: 1, data: "PRIVATE_FRAME", width: 4, height: 4 });
-    await command("ack", { frameId: 1 });
-    assert.equal(await command("input", { sequence: 1, frameId: 1, input: { type: "text", text: "PRIVATE_INPUT" } }), "active");
+    assert.equal(await command("ack", { frameId: 1 }), "invalid_command");
+    assert.equal(await command("input", { sequence: 1, frameId: 1, input: { type: "text", text: "PRIVATE_INPUT" } }), "invalid_command");
+    assert.equal(await command("submitPIN", { sealed: "123456" }), "invalid_command");
+    assert.equal(await command("submitPIN", { sealed }, {}), "request_unavailable");
+    assert.equal(await command("submitPIN", { sealed }), "active");
+    assert.equal(await command("submitPIN", { sealed }), "invalid_command");
+    assert.deepEqual(inputs, [sealed]);
   }
   return { post, begin, end, question, attach, answer, ws, sent, native, closed, interrupts, update, run,
-    viewer, command, card, inputs, diagnostics, sync: (socket) => browser.handleMessage(socket, { channel: "control", op: "browser.control.sync" }, auth),
+    submit, command, card, inputs, diagnostics, sync: (socket) => browser.handleMessage(socket, { channel: "control", op: "browser.control.sync" }, auth),
     disconnect: () => control.disconnect(ws), finish: () => finished.resolve() };
 }
 
@@ -122,9 +127,9 @@ test("only the original authenticated chat consumer can permit one wake and one 
   assert.equal(f.native.length, 0);
   assert.equal((await f.begin()).status, "request_unavailable");
   await f.answer(q.requestId, accept);
-  assert.equal(f.card().developmentUnlock, true);
-  assert.match(f.card().label, /「PIN」と表示されたときだけ/);
-  assert.match(field.question, /数字キー.*90秒/);
+  assert.equal(f.card().developmentUnlock, "pin");
+  assert.match(f.card().label, /PINをiPhoneで入力/);
+  assert.match(field.question, /90秒.*承認して送信/);
   assert.deepEqual(f.sent.filter((e) => e.op === "browser.control.request").map((e) => e.ws), [f.ws]);
   assert.equal(f.native.length, 0);
   const other = {};
@@ -133,9 +138,10 @@ test("only the original authenticated chat consumer can permit one wake and one 
   assert.equal(await f.command("start", {}, other), "request_unavailable");
   let began = false;
   issued.then(() => { began = true; });
-  await f.viewer();
+  await f.submit();
   assert.equal(began, false);
-  assert.deepEqual(f.inputs, [{ type: "text", text: "PRIVATE_INPUT" }]);
+  assert.deepEqual(f.inputs, [sealed]);
+  assert.equal(JSON.stringify([f.diagnostics, f.sent]).includes(sealed), false);
   assert.doesNotMatch(JSON.stringify([f.diagnostics, f.sent.filter((e) => e.op !== "browser.control.frame")]), /PRIVATE_/);
   f.native[0].onDevelopmentReady();
   assert.equal((await issued).status, "active");
@@ -195,7 +201,7 @@ for (const cause of ["local input", "disconnect", "timeout", "silent connection"
     const issued = f.begin();
     await tick();
     await f.answer(f.question().requestId, accept);
-    await f.viewer();
+    await f.submit();
     f.native[0].onDevelopmentReady();
     assert.equal((await issued).status, "active");
     if (cause === "local input") f.native[0].onInvalidated("connection_closed");
@@ -221,7 +227,7 @@ for (const cause of ["cancel", "pause", "finish", "start", "disconnect", "local 
     await tick();
     await f.answer(f.question().requestId, accept);
     if (cause === "no owner input") await f.command("start");
-    else await f.viewer();
+    else await f.submit();
     if (cause === "disconnect") f.disconnect();
     else if (cause === "timeout") t.mock.timers.tick(90_000);
     else if (cause === "local input") f.native[0].onInvalidated("connection_closed");

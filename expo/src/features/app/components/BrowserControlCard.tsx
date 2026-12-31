@@ -16,6 +16,7 @@ const statusText = { starting: "Macに接続中…", completed: "Macの操作を
   failed: "画面を取得できませんでした。もう一度Macの操作を依頼してください。",
   control_status_unknown: "画面を確認できないため操作を停止しました。操作結果はMacで確認してください。" };
 const desktopFailureText = {
+  desktop_pin_unavailable: "MacのPIN欄を確認できないため、PINを送信せずに中止しました。",
   desktop_app_not_installed: "MacにBitty Desktop Controlをインストールしてください。",
   desktop_display_unavailable: "Macの画面を利用できません。ロックを解除し、画面を点灯してから、もう一度操作を依頼してください。",
   desktop_app_update_required: "MacのBitty Desktop Controlを更新してください。",
@@ -45,12 +46,62 @@ function clampViewZoom(g: ReturnType<typeof browserViewGeometry>, scale: number,
 const NativeKeyboard = Platform.OS === "ios" && requireOptionalNativeModule("BittyBrowserKeyboard")
   ? requireNativeViewManager<ViewProps & { focusRevision: string | null; keyboardOpen: boolean; kind: string; foregroundColor: string; onInput: (event: { nativeEvent: KeyboardInput }) => void }>("BittyBrowserKeyboard") : null;
 
-export function BrowserControlCard({ request, initiallyOpened = false }: { request: BrowserControlRequest; initiallyOpened?: boolean }) {
+const NativePIN = NativeKeyboard
+  ? requireNativeViewManager<ViewProps & { pinKey: string; onSealed: (event: { nativeEvent: { sealed: string } }) => void }>("BittyBrowserKeyboard", "CardPINView") : null;
+
+type CardProps = { request: BrowserControlRequest; initiallyOpened?: boolean };
+
+export function BrowserControlCard(props: CardProps) {
+  return props.request.developmentUnlock ? <UnlockCard {...props} /> : <ManualCard {...props} />;
+}
+
+function UnlockCard({ request, initiallyOpened }: CardProps) {
+  const controller = useContext(BrowserControlContext);
+  const { theme } = useVisualTheme();
+  const { width, height } = useWindowDimensions();
+  const { requestId, status, pinKey, pinSent, failureCode } = request;
+  useEffect(() => {
+    if (!initiallyOpened || !controller) return;
+    const stop = controller.watch(requestId, () => {});
+    if (!stop) return;
+    void controller.command(requestId, "start");
+    return stop;
+  }, [initiallyOpened, controller?.watch, controller?.command, requestId]);
+  const text = { color: theme.colors.textPrimary };
+  if (!controller) return null;
+  if (!initiallyOpened || !["pending", "starting", "active"].includes(status)) {
+    return <View style={[styles.card, { borderColor: theme.colors.borderStrong }]}>
+      <Text style={text}>{status === "completed" ? "Macのロックを解除しました。" :
+        pinSent ? "解除を確認できませんでした。Macに未確定の入力が残っている可能性があります。PINは再送しません。" :
+        failureCode === "desktop_permission_required" ? "MacのBitty Desktop Controlにアクセシビリティの許可が必要です。" :
+        failureCode ? desktopFailureText[failureCode] : "PINを送信せずに中止しました。"}</Text>
+    </View>;
+  }
+  const cancel = () => { void controller.command(requestId, "cancel"); };
+  return <AppModal visible presentationStyle="fullScreen" animationType="none" onRequestClose={cancel} testID="desktop-unlock">
+    <SafeAreaView style={[styles.fullscreenRoot, { backgroundColor: theme.colors.surface }]} accessibilityViewIsModal>
+      <View style={[styles.fullscreenBody, { alignItems: "center", justifyContent: "center" }, width > height && { flexDirection: "row" }]}>
+        <View style={{ alignItems: "center", gap: 14, flexShrink: 1 }}>
+          <Text style={[text, { fontSize: 21, fontWeight: "700" }]}>Macのロック解除</Text>
+          <Text style={text}>{!NativePIN ? "対応するiPhone版のBittyが必要です。" :
+            pinSent ? "Macの解除を確認中…" : pinKey ? "スマートカードのPIN（6〜16桁）" : "MacのPIN欄を確認中…"}</Text>
+          <TouchableOpacity accessibilityRole="button" style={styles.button} onPress={cancel}>
+            <Text style={{ color: theme.colors.controlAccent }}>中止</Text>
+          </TouchableOpacity>
+        </View>
+        {NativePIN && pinKey && status === "active" &&
+          <NativePIN testID="desktop-pin" style={{ flex: 1, height: "100%", maxHeight: 430, width: "100%", maxWidth: 400 }}
+            pinKey={pinKey} onSealed={({ nativeEvent }) => { void controller.command(requestId, "submitPIN", nativeEvent.sealed); }} />}
+      </View>
+    </SafeAreaView>
+  </AppModal>;
+}
+
+function ManualCard({ request, initiallyOpened = false }: CardProps) {
   const controller = useContext(BrowserControlContext);
   const { theme } = useVisualTheme();
   const [opened, setOpened] = useState(initiallyOpened);
   const [fullscreen, setFullscreen] = useState(false);
-  const { width, height } = useWindowDimensions();
   const [frame, setFrame] = useState<BrowserControlFrame | null>(null);
   const [displayedId, setDisplayedId] = useState(0);
   const [focus, setFocus] = useState<BrowserControlFocus | null>(null);
@@ -301,7 +352,7 @@ export function BrowserControlCard({ request, initiallyOpened = false }: { reque
         keepCursorVisible(next, view); updateZoom(view);
         setViewport({ width, height: height || 0 });
       }
-    }} style={[styles.screen, fullscreen || request.developmentUnlock ? styles.fullscreenViewport : { aspectRatio }, { borderColor: theme.colors.borderStrong }]}>
+    }} style={[styles.screen, fullscreen ? styles.fullscreenViewport : { aspectRatio }, { borderColor: theme.colors.borderStrong }]}>
       {frame ? <Image key={`${renderEpoch}:${frame.width}x${frame.height}`} accessibilityLabel="Macのメイン画面" source={{ uri: `data:image/jpeg;base64,${frame.data}` }}
         style={{ position: "absolute", left: imageLeft, top: imageTop, width: fittedWidth * zoom.scale, height: fittedHeight * zoom.scale }}
         resizeMode="stretch" onLoad={() => {
@@ -331,46 +382,6 @@ export function BrowserControlCard({ request, initiallyOpened = false }: { reque
       </View>}
     </View></GestureDetector>;
 
-  if (request.developmentUnlock && viewing) {
-    const cancel = () => { void controller.command(request.requestId, "cancel"); };
-    // macOS reports both PIN and password fields as secure. Keep the live screen visible to the owner.
-    const enabled = ready && focus?.editable && focus.kind === "password";
-    const press = (key: string) => {
-      if (!enabled || latestFocus.current !== focus || imageEpoch.current !== renderEpoch) return;
-      const focusRevision = focus.focusRevision;
-      if (key === "削除" || key === "決定") send({ type: "key", key: key === "削除" ? "Backspace" : "Enter", focusRevision });
-      else send({ type: "text", text: key, focusRevision });
-    };
-    const landscape = width > height;
-    return <AppModal visible presentationStyle="fullScreen" animationType="none" onRequestClose={cancel} testID="desktop-unlock">
-      <GestureHandlerRootView style={styles.fullscreenRoot}>
-        <SafeAreaView style={[styles.fullscreenRoot, { backgroundColor: theme.colors.surface }]} accessibilityViewIsModal>
-          <View style={[styles.fullscreenBody, landscape && { flexDirection: "row" }]}>
-            <View style={styles.unlockScreen}>
-              <View style={styles.unlockHeader}>
-                <Text style={[text, styles.title]}>Macのロック解除</Text>
-                {button("中止", cancel)}
-              </View>
-              {screen}
-              <Text style={text}>{ready && !enabled
-                ? "Macの「PIN」欄を選んでください。パスワード欄には入力しないでください。"
-                : "「PIN」と表示された場合だけ入力してください。パスワード欄とは自動で区別できません。"}</Text>
-            </View>
-            <View style={[styles.keypad, landscape && { width: "45%" }]}>
-              {[["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"], ["削除", "0", "決定"]].map((row) =>
-                <View style={styles.keyRow} key={row[0]}>
-                  {row.map((key) => <TouchableOpacity key={key} accessibilityRole="button" accessibilityLabel={key}
-                    disabled={!enabled} accessibilityState={{ disabled: !enabled }} onPress={() => press(key)}
-                    style={[styles.pinKey, { backgroundColor: theme.colors.surfaceRaised, opacity: enabled ? 1 : 0.4 }]}>
-                    <Text style={{ fontSize: key.length === 1 ? 26 : 18, color: key.length === 1 ? theme.colors.textPrimary : theme.colors.controlAccent }}>{key}</Text>
-                  </TouchableOpacity>)}
-                </View>)}
-            </View>
-          </View>
-        </SafeAreaView>
-      </GestureHandlerRootView>
-    </AppModal>;
-  }
   const body = <>
     {screen}
     <View testID="browser-control-actions" style={styles.actions}>
@@ -397,7 +408,7 @@ export function BrowserControlCard({ request, initiallyOpened = false }: { reque
     <Text style={[styles.title, text]}>Macを操作 · {formatMessageTimestampLabel(request.createdAt)}</Text>
     <Text style={text}>Mac全体（メイン画面）</Text><Text style={text}>{request.label}</Text>
     {request.inputStatusUnknown && !viewing && !request.viewState && <Text style={text}>直前の操作が反映されたか確認してください。</Text>}
-    {request.status === "pending" && !opened && !request.developmentUnlock && <>
+    {request.status === "pending" && !opened && <>
       <Text style={text}>画面と入力はAIへの回答・会話履歴に送信しません。</Text>
       <Text style={text}>メイン画面を表示し、Mac全体を操作します。パネルを開いている間だけ接続します。</Text>
       <View style={styles.actions}>{button("キャンセル", () => { void controller.command(request.requestId, "cancel"); })}
@@ -423,10 +434,5 @@ const styles = StyleSheet.create({ card: { padding: 16, gap: 12, borderRadius: 1
   screen: { width: "100%", borderWidth: 1, justifyContent: "center", alignItems: "center", overflow: "hidden" },
   fullscreenRoot: { flex: 1 }, fullscreenBody: { flex: 1, padding: 12, gap: 12 }, fullscreenViewport: { flex: 1, minHeight: 0 },
   loading: { position: "absolute", right: 8, top: 8, flexDirection: "row", alignItems: "center", gap: 6, borderRadius: 8, padding: 6, backgroundColor: "rgba(128,128,128,0.85)" },
-  unlockScreen: { flex: 1, gap: 8 },
-  unlockHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  keypad: { gap: 8, justifyContent: "center" },
-  keyRow: { flexDirection: "row", gap: 8 },
-  pinKey: { flex: 1, minHeight: 52, borderRadius: 12, justifyContent: "center", alignItems: "center" },
   button: { paddingVertical: 8, paddingHorizontal: 6 },
   actions: { flexDirection: "row", justifyContent: "flex-end", gap: 12, flexWrap: "wrap" } });

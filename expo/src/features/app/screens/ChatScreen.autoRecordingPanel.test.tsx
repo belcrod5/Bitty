@@ -753,7 +753,7 @@ describe("ChatScreen voice input", () => {
 
   it("opens the approved keypad once outside the virtualized chat rows", async () => {
     const unlock: BrowserControlRequest = { requestId: "unlock", scope: "desktop", status: "pending", label: "Control",
-      developmentUnlock: true, origin: "Mac全体", createdAt: "2026-11-26T00:01:00Z",
+      developmentUnlock: "pin", origin: "Mac全体", createdAt: "2026-11-26T00:01:00Z",
       target: { kind: "session", sessionRef: { backendId: "codex", nativeSessionId: "session-1" }, cwd: "/workspace" } };
     const controller = { requests: [unlock], typingRequestId: null, diagnose: jest.fn(), requestDesktop: jest.fn(), command: jest.fn(), input: jest.fn(), ack: jest.fn(), failDisplay: jest.fn(), watch: jest.fn(() => () => {}) };
     const chat = () => <BrowserControlContext.Provider value={{ ...controller }}><ChatScreen mode="mini_board_popup" panelId="panel-a" /></BrowserControlContext.Provider>;

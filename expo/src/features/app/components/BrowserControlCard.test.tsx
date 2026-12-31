@@ -897,43 +897,30 @@ test.each(["move", "multitouch", "drag", "cancel", "release", "outside", "invali
   await f.view.unmount();
 });
 
-test("approved unlock displays only private number keys and sends individual taps to a live secure focus", async () => {
+test("approved unlock mounts a private PIN view only after Mac preflight, never the remote desktop", async () => {
   const f = fixture();
-  const renderCard = (status: BrowserControlRequest["status"]) => <BrowserControlContext.Provider value={f.controller}>
-    <BrowserControlCard initiallyOpened request={{ ...card, status, developmentUnlock: true }} />
-  </BrowserControlContext.Provider>;
+  const renderCard = (status: BrowserControlRequest["status"], fields: Partial<BrowserControlRequest> = {}) =>
+    <BrowserControlContext.Provider value={f.controller}>
+      <BrowserControlCard initiallyOpened request={{ ...card, status, developmentUnlock: "pin", ...fields }} />
+    </BrowserControlContext.Provider>;
   const view = await render(renderCard("pending"));
   expect(f.controller.command).toHaveBeenCalledWith("one", "start");
   expect(view.queryByText("Macを開く")).toBeNull();
+  expect(view.queryByTestId("desktop-pin")).toBeNull();
+  await view.rerender(renderCard("active", { pinKey: "key" }));
   expect(view.queryByTestId("browser-control-keyboard")).toBeNull();
-  expect(view.queryByTestId("browser-control-actions")).toBeNull();
-  const digit = () => view.getByRole("button", { name: "0" });
-  await view.rerender(renderCard("active"));
-  const secure = { editable: true, multiline: false, kind: "password", focusRevision: "locked" } as const;
-  await act(async () => { f.emitFocus(secure); f.emit(frame); });
-  expect(digit().props.accessibilityState.disabled).toBe(true);
-  await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
-  await act(async () => f.emitFocus({ ...secure, kind: "text" }));
-  expect(digit().props.accessibilityState.disabled).toBe(true);
-  expect(view.getByText(/「PIN」欄を選んでください/)).toBeTruthy();
-  await act(async () => f.emitFocus(secure));
-  await fireEvent.press(digit());
-  await fireEvent.press(view.getByText("削除"));
-  await fireEvent.press(view.getByText("決定"));
-  await act(async () => f.emitFocus(null));
-  await fireEvent.press(digit());
-  expect(digit().props.accessibilityState.disabled).toBe(true);
-  await act(async () => f.emitFocus({ ...secure, focusRevision: "changed" }));
-  await act(async () => f.invalidate());
-  expect(digit().props.accessibilityState.disabled).toBe(true);
-  expect(f.controller.input.mock.calls).toEqual([
-    ["one", { type: "text", text: "0", focusRevision: "locked" }, 1],
-    ["one", { type: "key", key: "Backspace", focusRevision: "locked" }, 1],
-    ["one", { type: "key", key: "Enter", focusRevision: "locked" }, 1],
-  ]);
+  expect(view.queryByLabelText("Macのメイン画面")).toBeNull();
+  const form = view.getByTestId("desktop-pin");
+  expect(form.props.pinKey).toBe("key");
+  await fireEvent(form, "sealed", { nativeEvent: { sealed: "ciphertext" } });
+  expect(f.controller.input).not.toHaveBeenCalled();
+  await view.rerender(renderCard("active", { pinSent: true }));
+  expect(view.queryByTestId("desktop-pin")).toBeNull();
   await fireEvent.press(view.getByText("中止"));
-  expect(f.controller.command.mock.calls).toEqual([["one", "start"], ["one", "cancel"]]);
-  await view.rerender(renderCard("cancelled"));
-  expect(view.queryByTestId("desktop-unlock")).toBeNull();
+  expect(f.controller.command.mock.calls).toEqual([["one", "start"], ["one", "submitPIN", "ciphertext"], ["one", "cancel"]]);
+  await view.rerender(renderCard("failed", { pinSent: true }));
+  expect(view.getByText(/再送しません/)).toBeTruthy();
+  await view.rerender(renderCard("failed", { failureCode: "desktop_pin_unavailable" }));
+  expect(view.getByText(/PINを送信せずに/)).toBeTruthy();
   await view.unmount();
 });

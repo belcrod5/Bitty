@@ -1,4 +1,5 @@
 import ApplicationServices
+import AppKit
 
 // AX is optional keyboard metadata. It must not hold capture, input ACKs or stop behind another app.
 final class DesktopFocus {
@@ -37,6 +38,59 @@ final class DesktopFocus {
         guard read(systemWide, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
               let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
         return (focused as! AXUIElement)
+    }
+
+    // No AXValue reads, application activation, keyboard events or guesses based on a generic secure field.
+    var isLoginWindow: (AXUIElement) -> Bool = { element in
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(element, &pid) == .success,
+              let app = NSRunningApplication(processIdentifier: pid) else { return false }
+        return app.bundleIdentifier == "com.apple.loginwindow" &&
+            app.bundleURL?.path == "/System/Library/CoreServices/loginwindow.app"
+    }
+    var supportsPIN: (AXUIElement) -> Bool = { field in
+        var writable = DarwinBoolean(false)
+        var actions: CFArray?
+        return AXUIElementIsAttributeSettable(field, kAXValueAttribute as CFString, &writable) == .success &&
+            writable.boolValue && AXUIElementCopyActionNames(field, &actions) == .success &&
+            (actions as? [String])?.contains(kAXConfirmAction) == true
+    }
+    var confirm: (AXUIElement, CFString) -> AXError = AXUIElementPerformAction
+
+    func pinField() -> AXUIElement? {
+        var focused: CFTypeRef?
+        guard read(systemWide, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+              let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
+        let field = focused as! AXUIElement
+        guard isLoginWindow(field), kind(of: field) == "password" else { return nil }
+        var identified = false
+        for attribute in [kAXPlaceholderValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute] {
+            var label: CFTypeRef?
+            switch read(field, attribute as CFString, &label) {
+            case .noValue, .attributeUnsupported: continue
+            case .success:
+                guard let text = (label as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+                if text.isEmpty { continue }
+                guard ["PIN", "Enter PIN", "PINを入力", "PIN を入力", "スマートカードのPIN", "Smart Card PIN"].contains(text)
+                    else { return nil }
+                identified = true
+            default: return nil
+            }
+        }
+        return identified && supportsPIN(field) ? field : nil
+    }
+
+    func submitPIN(_ pin: String, to field: AXUIElement, allowed: () -> Bool, canClear: () -> Bool) throws {
+        func sameField() -> Bool {
+            pinField().map { CFEqual(field, $0) } == true
+        }
+        guard sameField(), allowed() else { throw ControlFailure.staleFocus }
+        guard write(field, kAXValueAttribute as CFString, pin as CFString) == .success,
+              sameField(), allowed(), confirm(field, kAXConfirmAction as CFString) == .success else {
+            // Never overwrite a local edit. After a write attempt the result is always uncertain.
+            if sameField(), canClear() { _ = write(field, kAXValueAttribute as CFString, "" as CFString) }
+            throw ControlFailure.unavailable
+        }
     }
 
     func kind(of element: AXUIElement) -> String? {

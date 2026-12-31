@@ -1,8 +1,9 @@
 import AppKit
+import Security
 import Carbon.HIToolbox
 
 // macOS performs all authentication. Only a locked session may have a
-// temporary private viewer. The viewer must close before work can begin.
+// single-use PIN request. A successful submission alone never authorizes work.
 @MainActor
 final class DesktopDevelopment {
     private let activity: DesktopActivity
@@ -31,9 +32,10 @@ final class DesktopDevelopment {
 
     static func live() throws -> DesktopDevelopment {
         guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else { throw ControlFailure.permissionRequired }
+        // Keep passive pointer motion last. It cancels work, but cannot edit the PIN field.
         let events: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown,
-                                     .otherMouseDown, .mouseMoved, .leftMouseDragged, .rightMouseDragged,
-                                     .otherMouseDragged, .scrollWheel]
+                                     .otherMouseDown, .otherMouseUp, .leftMouseDragged, .rightMouseDragged,
+                                     .otherMouseDragged, .scrollWheel, .mouseMoved]
         return DesktopDevelopment(activity: DesktopActivity(), readLock: {
             guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
                   session[kCGSessionUserIDKey as String] as? uid_t == getuid(),
@@ -56,22 +58,58 @@ final class DesktopDevelopment {
         })
     }
 
-    var allowsViewer: Bool {
+    var allowsPIN: Bool {
         guard let wakeDeadline else { return false }
         return !active && stopping == nil && now() < wakeDeadline && readLock() == true && inputCounters() == baseline
     }
 
-    func begin(viewerReady: (() -> Bool)? = nil, interrupted: @escaping () -> Void) async throws {
+    private var pendingPIN: (key: SecKey, field: AXUIElement)?
+    private(set) var submitted = false
+
+    func preparePIN(_ focus: DesktopFocus) async throws -> String {
+        // Give the system a moment to present the PIN prompt after waking the display.
+        let until = now() + .seconds(3)
+        while allowsPIN, now() < until {
+            if let field = focus.pinField() {
+                let attrs = [kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeySizeInBits: 256] as CFDictionary
+                guard let key = SecKeyCreateRandomKey(attrs, nil), let publicKey = SecKeyCopyPublicKey(key),
+                      let data = SecKeyCopyExternalRepresentation(publicKey, nil) as Data?, allowsPIN
+                else { throw ControlFailure.unavailable }
+                pendingPIN = (key, field)
+                return data.base64EncodedString()
+            }
+            await pause()
+        }
+        throw ControlFailure.staleFocus
+    }
+
+    func submitPIN(_ sealed: String, focus: DesktopFocus, connected: () -> Bool) throws {
+        guard let pending = pendingPIN else { throw ControlFailure.invalidCommand }
+        pendingPIN = nil
+        guard allowsPIN, sealed.utf8.count <= 256, let data = Data(base64Encoded: sealed),
+              let digits = SecKeyCreateDecryptedData(pending.key, .eciesEncryptionStandardX963SHA256AESGCM,
+                                                      data as CFData, nil) as Data?,
+              (6...16).contains(digits.count), digits.allSatisfy({ (48...57).contains($0) }) else {
+            throw ControlFailure.invalidCommand
+        }
+        try focus.submitPIN(String(decoding: digits, as: UTF8.self), to: pending.field,
+                            allowed: { self.allowsPIN && connected() }, canClear: {
+            self.readLock() == true && self.inputCounters().dropLast() == self.baseline.dropLast()
+        })
+        submitted = true
+        if let wakeDeadline { self.wakeDeadline = min(wakeDeadline, now() + .seconds(8)) }
+    }
+
+    func begin(ownerReady: (() -> Bool)? = nil, interrupted: @escaping () -> Void) async throws {
         guard wakeDeadline == nil, stopping == nil else { throw ControlFailure.invalidCommand }
         baseline = inputCounters()
         guard readLock() == true else { throw ControlFailure.unavailable }
-        let deadline = now() + .seconds(viewerReady == nil ? 8 : 90)
+        let deadline = now() + .seconds(ownerReady == nil ? 8 : 90)
         wakeDeadline = deadline
         guard activity.declare() else { throw ControlFailure.unavailable }
-        if let viewerReady {
-            // Return immediately so the owner can open the existing viewer.
+        if let ownerReady {
             Task {
-                if await waitForUnlock(until: deadline), viewerReady() {
+                if await waitForUnlock(), ownerReady() {
                     await monitor(until: now() + .seconds(60), interrupted: interrupted)
                 } else if stopping == nil {
                     interrupted()
@@ -79,14 +117,14 @@ final class DesktopDevelopment {
                 }
             }
         } else {
-            guard await waitForUnlock(until: deadline) else { throw ControlFailure.unavailable }
+            guard await waitForUnlock() else { throw ControlFailure.unavailable }
             let expires = now() + .seconds(60)
             Task { await monitor(until: expires, interrupted: interrupted) }
         }
     }
 
-    private func waitForUnlock(until deadline: ContinuousClock.Instant) async -> Bool {
-        while stopping == nil, now() < deadline, let locked = readLock(), inputCounters() == baseline {
+    private func waitForUnlock() async -> Bool {
+        while stopping == nil, let deadline = wakeDeadline, now() < deadline, let locked = readLock(), inputCounters() == baseline {
             if !locked {
                 active = true
                 return true
@@ -112,6 +150,7 @@ final class DesktopDevelopment {
     @discardableResult
     func stop() -> Task<Bool, Never> {
         if let stopping { return stopping }
+        pendingPIN = nil
         activity.close()
         let task = Task { await relock() }
         stopping = task
@@ -123,7 +162,7 @@ final class DesktopDevelopment {
         // A cancelled wake may still finish. HID activity cancels the work
         // but cannot tell us whether macOS is about to complete Auto Unlock.
         if !active {
-            // Allow a late unlock after cancellation without holding an idle viewer for 90s.
+            // Allow a late unlock after cancellation without holding the reservation for 90s.
             let settleUntil = min(wakeDeadline + .seconds(1), now() + .seconds(9))
             while now() < settleUntil, readLock() != false {
                 await pause()
