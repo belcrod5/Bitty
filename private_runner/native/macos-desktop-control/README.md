@@ -11,7 +11,7 @@
 
 最初のコマンドは説明だけを表示します。`--apply`だけがビルド・署名・`~/Applications/Bitty Desktop Control.app`へのインストールを行います。Developer ID Applicationの有効な署名IDが一つだけある場合に限り自動選択します。それ以外は `--identity 'Apple Development: ...'` などで明示します。署名ID一覧は `security find-identity -v -p codesigning` で確認できます。ad hoc署名への代替はありません。秘密鍵や証明書をリポジトリに保存する必要はありません。
 
-インストールが成功しなければ、後続のRunner再起動やiOSビルドへ進まないでください。`--apply`は候補のビルド・署名・検証後に、固定配置の専用アプリだけを終了して更新します。通常終了しない場合は強制終了を試し、終了を確認できなければ更新せず元のアプリを残します。更新中はリモート操作が切断されるため、更新後に新しいカードを依頼してください。今回の版は1.3（build 12）です。配置済みアプリのbuildは次で確認できます。
+インストールが成功しなければ、後続のRunner再起動やiOSビルドへ進まないでください。`--apply`は候補のビルド・署名・検証後に、固定配置の専用アプリだけを終了して更新します。通常終了しない場合は強制終了を試し、終了を確認できなければ更新せず元のアプリを残します。更新中はリモート操作が切断されるため、更新後に新しいカードを依頼してください。今回の版は1.3（build 13）です。配置済みアプリのbuildは次で確認できます。
 
 ```sh
 /usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$HOME/Applications/Bitty Desktop Control.app/Contents/Info.plist"
@@ -32,7 +32,7 @@
 Runnerが会話で今回の許可を確認します。Mac側は同じユーザーのローカル接続を信頼します。どちらの方式も本人のMacのセッションがロック中のときだけ、1接続につき1回開始できます。ほかの手動操作中は開始できません。解除中は通常のデスクトップ全体が現地に表示されます。
 
 - `developmentPIN: true` を返すMacは `startDevelopmentPIN` で、ロック中のloginwindowが明示する保護されたPIN欄と、その欄への書き込み・確定の対応を確認します。確認できなければ入力を求めず中止します。リモート画面や汎用のキー送信は使いません。
-- 本人が許可後90秒以内にiPhoneの専用画面で6〜16桁を入力して「承認して送信」を押します。iPhoneはSecurity.frameworkのECIESで今回のMacの一時公開鍵宛てに暗号化し、元の認証済みWSS接続で暗号文だけを1回送ります。公開鍵の配信には接続先のRunnerとTLS終端を信頼します。Macが同一欄を再確認し、確定後8秒以内かつ元の期限内にOSの解除を確認すると、同じ接続に一度だけ `developmentReady` を返します。結果が不明でも再送しません。書き込み後の中断で現地入力や欄の変更があった場合は未確定入力が残る可能性があります。
+- 本人が許可後90秒以内にiPhoneの専用画面で6〜16桁を入力して「承認して送信」を押します。iPhoneはSecurity.frameworkのECIESで今回のMacの一時公開鍵宛てに暗号化し、元の認証済みWSS接続で暗号文だけを1回送ります。公開鍵の配信には接続先のRunnerとTLS終端を信頼します。Macは同じloginwindowの同じPIN欄を再確認してAXで書き込み、再確認後にそのプロセスだけへ修飾キーなしのReturnを1回送ります。PINの数字はキーイベントで送りません。送信後8秒以内かつ元の期限内にOSの解除を確認すると、同じ接続に一度だけ `developmentReady` を返します。結果が不明でも再送しません。解除待ちの中止・期限切れ時はロックが継続し、現地入力がなく、同じ欄を確認できた場合だけ消去を試みます。書き込み後の中断で現地入力や欄の変更があった場合は未確定入力が残る可能性があります。
 - `development: true` を返すMacの従来の `beginDevelopment` は、画面転送や入力受付を行わずに画面復帰を要求します。8秒以内にmacOSが解除した場合だけ `unlocked: true` を返します。[Apple Watchでの自動ロック解除](https://support.apple.com/ja-jp/102442)など、Mac自身が解除できる条件が必要です。
 
 どちらの方式もMacの認証設定は変更しません。現地のキー、マウス操作などはHIDイベントの件数で検出し、解除待ちなら中止、作業中ならRunnerに中断を通知します。既に送った操作の取り消しや現地入力の遮断はできません。停止、接続喪失、作業開始から60秒経過でも[画面ロックのショートカット](https://support.apple.com/ja-jp/102650)を要求します。`stop` の `relocked: true` はOSのロックを確認した場合に限ります。復帰要求前の拒否は `error.attempted: false` で通知します。解除待ちに中止した場合は遅れて届く解除を最長9秒間監視します。解除の主体は区別できないため、その間に本人が手動で解除した場合も再ロックを試みます。中断後にRunnerが応答しなければ、ロック確認処理の終了から2秒後に接続を閉じて手動操作の予約を解放します。Mac側アプリ自体の強制終了やショートカットの無効化時には再ロックを保証できません。両方式とも実機での解除と再ロックは未確認です。
@@ -68,6 +68,6 @@ NDJSON要求は `{id, method, ...}`。最初は `authenticate` とtoken、その
 macOS 13以降向けにネイティブアプリをコンパイルし、入力値・画面座標・右クリックイベントの構築・Retina解像度の計算・合成画像でのJPEG容量制限をテストします。インストール・アプリ起動・権限要求・画面取得・入力送信は行いません。画面取得やChromeのポップアップ操作は、初回セットアップ後にユーザーが実機で確認してください。
 
 
-診断にはmacOS標準のOSLogを使います。subsystemは `com.bitty.private-runner.desktop-control`、categoryは `lifecycle` です。初期化完了の `ready`、認証・取得開始・ストリーム異常などの固定stage、許可済み分類domain、数値codeだけを記録します。BittyControlのcodeは1:不正コマンド、2:古い画面、3:古い入力先、4:利用不可、5:使用中、6:権限不足、7:画面利用不可です。AX設定・ScreenCaptureKit等はOSの数値エラーを保持します。エラー説明、userInfo、任意domain、ファイルパス、資格情報、画面、入力、AXの値は記録しません。
+診断にはmacOS標準のOSLogを使います。subsystemは `com.bitty.private-runner.desktop-control`、categoryは `lifecycle` です。初期化完了の `ready`、認証・取得開始・ストリーム異常などの固定stage、許可済み分類domain、数値codeだけを記録します。`pin_return_posted` はReturnの送信、`pin_unlock_timeout` は解除を確認できずに期限が切れたことを示します。BittyControlのcodeは1:不正コマンド、2:古い画面、3:古い入力先、4:利用不可、5:使用中、6:権限不足、7:画面利用不可です。AX設定・ScreenCaptureKit等はOSの数値エラーを保持します。エラー説明、userInfo、任意domain、ファイルパス、資格情報、画面、入力、AXの値は記録しません。
 
 ブラウザの入力欄がAXツリーをまだ公開していない場合に備え、フォーカス中のアプリが変わったときだけ`AXEnhancedUserInterface`を要求し、システム全体の`AXFocusedUIElement`を読みます。Chromiumの有効化は非同期なので、その間は映像を継続してキーボードを無効に保ち、後続フレームでフォーカスを取得します。AXの待機上限、表示済みフレームとフォーカス世代の照合は維持します。非対応アプリへの要求は無視し、他の支援機能を無効にする操作はしません。実装根拠は[ChromiumのmacOSアプリ実装](https://github.com/chromium/chromium/blob/main/chrome/browser/chrome_browser_application_mac.mm)です。

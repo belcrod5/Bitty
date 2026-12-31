@@ -24,6 +24,8 @@ struct DesktopDiagnostic {
         case displayActivity = "display_activity"
         case displayActivityRelease = "display_activity_release"
         case displayWake = "display_wake"
+        case pinReturnPosted = "pin_return_posted"
+        case pinUnlockTimeout = "pin_unlock_timeout"
         case ipcRead = "ipc_read"
         case ipcWrite = "ipc_write"
     }

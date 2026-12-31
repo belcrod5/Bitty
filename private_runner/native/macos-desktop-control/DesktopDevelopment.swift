@@ -63,7 +63,8 @@ final class DesktopDevelopment {
         return !active && stopping == nil && now() < wakeDeadline && readLock() == true && inputCounters() == baseline
     }
 
-    private var pendingPIN: (key: SecKey, field: AXUIElement)?
+    private var pendingPIN: (key: SecKey, field: DesktopFocus.PINField)?
+    private var pendingClear: (focus: DesktopFocus, field: DesktopFocus.PINField)?
     private(set) var submitted = false
 
     func preparePIN(_ focus: DesktopFocus) async throws -> String {
@@ -97,7 +98,9 @@ final class DesktopDevelopment {
             self.readLock() == true && self.inputCounters().dropLast() == self.baseline.dropLast()
         })
         submitted = true
+        pendingClear = (focus, pending.field)
         if let wakeDeadline { self.wakeDeadline = min(wakeDeadline, now() + .seconds(8)) }
+        DesktopDiagnostic.record(.pinReturnPosted)
     }
 
     func begin(ownerReady: (() -> Bool)? = nil, interrupted: @escaping () -> Void) async throws {
@@ -124,7 +127,16 @@ final class DesktopDevelopment {
     }
 
     private func waitForUnlock() async -> Bool {
-        while stopping == nil, let deadline = wakeDeadline, now() < deadline, let locked = readLock(), inputCounters() == baseline {
+        while stopping == nil, let deadline = wakeDeadline {
+            guard let locked = readLock(), inputCounters() == baseline else {
+                pendingClear = nil
+                return false
+            }
+            if !locked { pendingClear = nil }
+            guard now() < deadline else {
+                if submitted { DesktopDiagnostic.record(.pinUnlockTimeout, error: ControlFailure.unavailable) }
+                return false
+            }
             if !locked {
                 active = true
                 return true
@@ -151,6 +163,12 @@ final class DesktopDevelopment {
     func stop() -> Task<Bool, Never> {
         if let stopping { return stopping }
         pendingPIN = nil
+        if let pending = pendingClear {
+            pendingClear = nil
+            pending.focus.clearPIN(pending.field) {
+                self.readLock() == true && self.inputCounters() == self.baseline
+            }
+        }
         activity.close()
         let task = Task { await relock() }
         stopping = task

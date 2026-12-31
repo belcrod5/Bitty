@@ -824,7 +824,10 @@ extension DesktopApp {
         await command("stop", developer, session: session)
         let ended = try reply()["result"] as! [String: Bool]
         precondition(ended["stopped"] == true && ended["relocked"] == true && app.owner == nil && mac.locks == 1)
-        for mode in ["ok", "wrongField", "unsupported", "password", "untrusted", "invalid", "local", "missing", "confirm", "move", "expiry", "noUnlock"] {
+        let confirmed = ["ok", "noUnlock", "lateUnlock", "cancel", "postLocal", "postMove", "postFocus", "postPID", "postUnknown"]
+        for mode in confirmed + ["wrongField", "unsupported", "password", "untrusted", "invalidPID", "invalid", "local",
+                                 "missing", "writeFailed", "move", "expiry", "focusChanged", "pidChanged", "lockLost"] {
+            let shouldConfirm = confirmed.contains(mode)
             let phone = connection()
             client = peers.last!
             let lockedMac = SimulatedDesktop()
@@ -832,10 +835,13 @@ extension DesktopApp {
             app.makeDevelopment = lockedMac.make
             let element = AXUIElementCreateApplication(getpid())
             var label = mode == "password" ? "Password" : "PIN"
-            var submitted = false, cleared = false
+            var focused = element
+            var pid: pid_t = mode == "invalidPID" ? 0 : 101
+            var cleared = false
+            var posted = [CGEventType]()
             let focus = try DesktopFocus(read: { _, attribute, output in
                 switch attribute as String {
-                case kAXFocusedUIElementAttribute: output.pointee = element
+                case kAXFocusedUIElementAttribute: output.pointee = focused
                 case kAXSubroleAttribute: output.pointee = kAXSecureTextFieldSubrole as CFString
                 case kAXPlaceholderValueAttribute: output.pointee = label as CFString
                 default: return .noValue
@@ -843,20 +849,23 @@ extension DesktopApp {
                 return .success
             }, write: { field, attribute, value in
                 precondition(CFEqual(field, element) && attribute as String == kAXValueAttribute)
-                if value as? String == "" { cleared = true; return .success }
-                precondition(value as? String == "012345" && ["ok", "local", "confirm", "move", "expiry", "noUnlock"].contains(mode))
+                if value as? String == "" { precondition(!cleared); cleared = true; return .success }
+                precondition(value as? String == "012345" && (shouldConfirm || ["local", "writeFailed", "move",
+                    "expiry", "focusChanged", "pidChanged", "lockLost"].contains(mode)))
+                if mode == "writeFailed" { return .cannotComplete }
+                if mode == "focusChanged" { focused = AXUIElementCreateSystemWide() }
+                if mode == "pidChanged" { pid += 1 }
+                if mode == "lockLost" { lockedMac.locked = false }
                 if mode == "local" { lockedMac.inputs += 1 }
                 if mode == "move" { lockedMac.motion += 1 }
                 if mode == "expiry" { lockedMac.now += .seconds(91) }
                 return .success
             }, setTimeout: { _, _ in .success })
-            focus.isLoginWindow = { _ in mode != "untrusted" }
+            focus.loginWindowPID = { _ in mode == "untrusted" ? nil : pid }
             focus.supportsPIN = { _ in mode != "unsupported" }
-            focus.confirm = { field, action in
-                if mode == "confirm" { return .cannotComplete }
-                precondition(CFEqual(field, element) && action as String == kAXConfirmAction && ["ok", "noUnlock"].contains(mode) && !submitted)
-                submitted = true
-                return .success
+            focus.postReturn = { event, target in
+                precondition(target == 101 && event.flags.isEmpty && event.getIntegerValueField(.keyboardEventKeycode) == 36)
+                posted.append(event.type)
             }
             app.focusReader = focus
             await command("authenticate", phone)
@@ -864,7 +873,7 @@ extension DesktopApp {
             await command("startDevelopmentPIN", phone, session: session)
             let start = try reply()
             precondition(app.session == nil && lockedMac.locked == true && lockedMac.wakes == 1)
-            if ["password", "unsupported", "untrusted"].contains(mode) {
+            if ["password", "unsupported", "untrusted", "invalidPID"].contains(mode) {
                 precondition(start["error"] != nil)
             } else {
                 let encoded = (start["result"] as! [String: String])["pinKey"]!
@@ -878,9 +887,9 @@ extension DesktopApp {
                     await app.command(submit, phone)
                     phone.writes.sync {}
                     let response = try reply()
-                    precondition((response["result"] != nil) == submitted && submitted == ["ok", "noUnlock"].contains(mode))
-                    precondition(cleared == ["confirm", "move", "expiry"].contains(mode))
-                    if mode == "confirm" || mode == "local" {
+                    precondition((response["result"] != nil) == shouldConfirm)
+                    precondition(cleared == ["writeFailed", "move", "expiry"].contains(mode))
+                    if mode == "writeFailed" || mode == "local" {
                         precondition((response["error"] as? [String: String])?["code"] == ControlFailure.unavailable.rawValue)
                     }
                     await app.command(submit, phone)
@@ -888,9 +897,14 @@ extension DesktopApp {
                     let duplicate = try reply()
                     precondition(duplicate["error"] != nil)
                 }
-                if ["ok", "missing", "noUnlock"].contains(mode) {
-                    if mode == "noUnlock" { lockedMac.now += .seconds(9) }
-                    lockedMac.locked = false
+                if mode == "postFocus" { focused = AXUIElementCreateSystemWide() }
+                if mode == "postPID" { pid += 1 }
+                if mode == "postLocal" { lockedMac.inputs += 1 }
+                if mode == "postMove" { lockedMac.motion += 1 }
+                if mode == "postUnknown" { lockedMac.locked = nil }
+                if ["ok", "missing", "noUnlock", "lateUnlock"].contains(mode) {
+                    if ["noUnlock", "lateUnlock"].contains(mode) { lockedMac.now += .seconds(9) }
+                    if mode != "noUnlock" { lockedMac.locked = false }
                     for _ in 0..<1000 {
                         await Task.yield()
                         phone.writes.sync {}
@@ -903,7 +917,9 @@ extension DesktopApp {
             }
             await command("stop", phone, session: session)
             let stopped = try reply()["result"] as! [String: Bool]
-            precondition(stopped["relocked"] == true && app.owner == nil)
+            precondition(stopped["relocked"] == (mode != "postUnknown") && app.owner == nil)
+            precondition(posted == (shouldConfirm ? [.keyDown, .keyUp] : []))
+            precondition(cleared == ["writeFailed", "move", "expiry", "noUnlock", "cancel"].contains(mode))
         }
         for mode in ["noPermission", "unlocked", "timeout"] {
             let unavailable = connection()
