@@ -11,8 +11,8 @@ export function createDesktopDevelopment({ origin, threadId, reason, caller, emi
     startedAtMs: Date.now(),
     input: { method: "item/tool/requestUserInput", params: { threadId, questions: [{
       id: "desktop", header: "Macの一時解除", isOther: false, isSecret: false,
-      question: `Macの一時解除を許可しますか？\n許可後90秒以内に「Macを開く」からご本人が解除してください。解除後は最大60秒、現地で画面全体が見えます。終了・中断時に再ロックします。\n作業　${reason}`,
-      options: [{ label: "見送る", description: "ロックを維持します" }, { label: allow, description: "本人用のリモート操作パネルを表示します" }],
+      question: `Macの一時解除を許可しますか？\n許可後はiPhoneの数字キーで90秒以内にPINを入力してください。旧版は「Macを開く」から操作します。解除後は最大60秒、現地で画面全体が見えます。終了・中断時に再ロックします。\n作業　${reason}`,
+      options: [{ label: "見送る", description: "ロックを維持します" }, { label: allow, description: "本人用のPIN入力画面を開きます" }],
     }] } },
   };
   const decision = Promise.withResolvers();

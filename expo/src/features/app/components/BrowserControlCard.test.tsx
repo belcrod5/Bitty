@@ -896,3 +896,44 @@ test.each(["move", "multitouch", "drag", "cancel", "release", "outside", "invali
   expect(f.controller.input.mock.calls.filter(([, input]) => input.type === "contextmenu")).toEqual([]);
   await f.view.unmount();
 });
+
+test("approved unlock displays only private number keys and sends individual taps to a live secure focus", async () => {
+  const f = fixture();
+  const renderCard = (status: BrowserControlRequest["status"]) => <BrowserControlContext.Provider value={f.controller}>
+    <BrowserControlCard initiallyOpened request={{ ...card, status, developmentUnlock: true }} />
+  </BrowserControlContext.Provider>;
+  const view = await render(renderCard("pending"));
+  expect(f.controller.command).toHaveBeenCalledWith("one", "start");
+  expect(view.queryByText("Macを開く")).toBeNull();
+  expect(view.queryByTestId("browser-control-keyboard")).toBeNull();
+  expect(view.queryByTestId("browser-control-actions")).toBeNull();
+  const digit = () => view.getByRole("button", { name: "0" });
+  await view.rerender(renderCard("active"));
+  const secure = { editable: true, multiline: false, kind: "password", focusRevision: "locked" } as const;
+  await act(async () => { f.emitFocus(secure); f.emit(frame); });
+  expect(digit().props.accessibilityState.disabled).toBe(true);
+  await fireEvent(view.getByLabelText("Macのメイン画面"), "load");
+  await act(async () => f.emitFocus({ ...secure, kind: "text" }));
+  expect(digit().props.accessibilityState.disabled).toBe(true);
+  expect(view.getByText(/「PIN」欄を選んでください/)).toBeTruthy();
+  await act(async () => f.emitFocus(secure));
+  await fireEvent.press(digit());
+  await fireEvent.press(view.getByText("削除"));
+  await fireEvent.press(view.getByText("決定"));
+  await act(async () => f.emitFocus(null));
+  await fireEvent.press(digit());
+  expect(digit().props.accessibilityState.disabled).toBe(true);
+  await act(async () => f.emitFocus({ ...secure, focusRevision: "changed" }));
+  await act(async () => f.invalidate());
+  expect(digit().props.accessibilityState.disabled).toBe(true);
+  expect(f.controller.input.mock.calls).toEqual([
+    ["one", { type: "text", text: "0", focusRevision: "locked" }, 1],
+    ["one", { type: "key", key: "Backspace", focusRevision: "locked" }, 1],
+    ["one", { type: "key", key: "Enter", focusRevision: "locked" }, 1],
+  ]);
+  await fireEvent.press(view.getByText("中止"));
+  expect(f.controller.command.mock.calls).toEqual([["one", "start"], ["one", "cancel"]]);
+  await view.rerender(renderCard("cancelled"));
+  expect(view.queryByTestId("desktop-unlock")).toBeNull();
+  await view.unmount();
+});

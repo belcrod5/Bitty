@@ -1,6 +1,6 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
-import { ActivityIndicator, Image, Platform, SafeAreaView, StyleSheet, Text, TouchableOpacity, View, type ViewProps } from "react-native";
+import { ActivityIndicator, Image, Platform, SafeAreaView, StyleSheet, Text, TouchableOpacity, useWindowDimensions, View, type ViewProps } from "react-native";
 import { requireNativeViewManager, requireOptionalNativeModule } from "expo-modules-core";
 import { Gesture, GestureDetector, GestureHandlerRootView, type TouchData } from "react-native-gesture-handler";
 import Svg, { Path } from "react-native-svg";
@@ -50,6 +50,7 @@ export function BrowserControlCard({ request, initiallyOpened = false }: { reque
   const { theme } = useVisualTheme();
   const [opened, setOpened] = useState(initiallyOpened);
   const [fullscreen, setFullscreen] = useState(false);
+  const { width, height } = useWindowDimensions();
   const [frame, setFrame] = useState<BrowserControlFrame | null>(null);
   const [displayedId, setDisplayedId] = useState(0);
   const [focus, setFocus] = useState<BrowserControlFocus | null>(null);
@@ -287,8 +288,7 @@ export function BrowserControlCard({ request, initiallyOpened = false }: { reque
     {icon ? <MaterialCommunityIcons name={icon} size={24} color={theme.colors.controlAccent} /> : <Text style={{ color: theme.colors.controlAccent }}>{label}</Text>}</TouchableOpacity>;
   const renderEpoch = imageEpoch.current;
   const imageLeft = fittedX + zoom.x, imageTop = fittedY + zoom.y;
-  const body = <>
-    <GestureDetector gesture={touchGesture}><View testID="browser-control-screen" onLayout={(event) => {
+  const screen = <GestureDetector gesture={touchGesture}><View testID="browser-control-screen" onLayout={(event) => {
       const { width, height } = event.nativeEvent.layout;
       if (width !== viewport.width || (height || 0) !== viewport.height) {
         cancelGesture();
@@ -301,7 +301,7 @@ export function BrowserControlCard({ request, initiallyOpened = false }: { reque
         keepCursorVisible(next, view); updateZoom(view);
         setViewport({ width, height: height || 0 });
       }
-    }} style={[styles.screen, fullscreen ? styles.fullscreenViewport : { aspectRatio }, { borderColor: theme.colors.borderStrong }]}>
+    }} style={[styles.screen, fullscreen || request.developmentUnlock ? styles.fullscreenViewport : { aspectRatio }, { borderColor: theme.colors.borderStrong }]}>
       {frame ? <Image key={`${renderEpoch}:${frame.width}x${frame.height}`} accessibilityLabel="Macのメイン画面" source={{ uri: `data:image/jpeg;base64,${frame.data}` }}
         style={{ position: "absolute", left: imageLeft, top: imageTop, width: fittedWidth * zoom.scale, height: fittedHeight * zoom.scale }}
         resizeMode="stretch" onLoad={() => {
@@ -329,7 +329,50 @@ export function BrowserControlCard({ request, initiallyOpened = false }: { reque
         {request.inputNotApplied && <Text style={text}>画面が変わったため文字・キーを送信しませんでした。画面を確認して再入力してください。</Text>}
         {request.inputStatusUnknown && <Text style={text}>直前の操作が反映されたか確認してください。</Text>}
       </View>}
-    </View></GestureDetector>
+    </View></GestureDetector>;
+
+  if (request.developmentUnlock && viewing) {
+    const cancel = () => { void controller.command(request.requestId, "cancel"); };
+    // macOS reports both PIN and password fields as secure. Keep the live screen visible to the owner.
+    const enabled = ready && focus?.editable && focus.kind === "password";
+    const press = (key: string) => {
+      if (!enabled || latestFocus.current !== focus || imageEpoch.current !== renderEpoch) return;
+      const focusRevision = focus.focusRevision;
+      if (key === "削除" || key === "決定") send({ type: "key", key: key === "削除" ? "Backspace" : "Enter", focusRevision });
+      else send({ type: "text", text: key, focusRevision });
+    };
+    const landscape = width > height;
+    return <AppModal visible presentationStyle="fullScreen" animationType="none" onRequestClose={cancel} testID="desktop-unlock">
+      <GestureHandlerRootView style={styles.fullscreenRoot}>
+        <SafeAreaView style={[styles.fullscreenRoot, { backgroundColor: theme.colors.surface }]} accessibilityViewIsModal>
+          <View style={[styles.fullscreenBody, landscape && { flexDirection: "row" }]}>
+            <View style={styles.unlockScreen}>
+              <View style={styles.unlockHeader}>
+                <Text style={[text, styles.title]}>Macのロック解除</Text>
+                {button("中止", cancel)}
+              </View>
+              {screen}
+              <Text style={text}>{ready && !enabled
+                ? "Macの「PIN」欄を選んでください。パスワード欄には入力しないでください。"
+                : "「PIN」と表示された場合だけ入力してください。パスワード欄とは自動で区別できません。"}</Text>
+            </View>
+            <View style={[styles.keypad, landscape && { width: "45%" }]}>
+              {[["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"], ["削除", "0", "決定"]].map((row) =>
+                <View style={styles.keyRow} key={row[0]}>
+                  {row.map((key) => <TouchableOpacity key={key} accessibilityRole="button" accessibilityLabel={key}
+                    disabled={!enabled} accessibilityState={{ disabled: !enabled }} onPress={() => press(key)}
+                    style={[styles.pinKey, { backgroundColor: theme.colors.surfaceRaised, opacity: enabled ? 1 : 0.4 }]}>
+                    <Text style={{ fontSize: key.length === 1 ? 26 : 18, color: key.length === 1 ? theme.colors.textPrimary : theme.colors.controlAccent }}>{key}</Text>
+                  </TouchableOpacity>)}
+                </View>)}
+            </View>
+          </View>
+        </SafeAreaView>
+      </GestureHandlerRootView>
+    </AppModal>;
+  }
+  const body = <>
+    {screen}
     <View testID="browser-control-actions" style={styles.actions}>
       {button(desktopKeyboardOpen ? "文字入力を閉じる" : "文字入力", () => {
         if (desktopKeyboardOpen) closeDesktopKeyboard(); else { keyboardGeneration.current++; setDesktopKeyboardOpen(true); }
@@ -354,7 +397,7 @@ export function BrowserControlCard({ request, initiallyOpened = false }: { reque
     <Text style={[styles.title, text]}>Macを操作 · {formatMessageTimestampLabel(request.createdAt)}</Text>
     <Text style={text}>Mac全体（メイン画面）</Text><Text style={text}>{request.label}</Text>
     {request.inputStatusUnknown && !viewing && !request.viewState && <Text style={text}>直前の操作が反映されたか確認してください。</Text>}
-    {request.status === "pending" && !opened && <>
+    {request.status === "pending" && !opened && !request.developmentUnlock && <>
       <Text style={text}>画面と入力はAIへの回答・会話履歴に送信しません。</Text>
       <Text style={text}>メイン画面を表示し、Mac全体を操作します。パネルを開いている間だけ接続します。</Text>
       <View style={styles.actions}>{button("キャンセル", () => { void controller.command(request.requestId, "cancel"); })}
@@ -380,5 +423,10 @@ const styles = StyleSheet.create({ card: { padding: 16, gap: 12, borderRadius: 1
   screen: { width: "100%", borderWidth: 1, justifyContent: "center", alignItems: "center", overflow: "hidden" },
   fullscreenRoot: { flex: 1 }, fullscreenBody: { flex: 1, padding: 12, gap: 12 }, fullscreenViewport: { flex: 1, minHeight: 0 },
   loading: { position: "absolute", right: 8, top: 8, flexDirection: "row", alignItems: "center", gap: 6, borderRadius: 8, padding: 6, backgroundColor: "rgba(128,128,128,0.85)" },
+  unlockScreen: { flex: 1, gap: 8 },
+  unlockHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  keypad: { gap: 8, justifyContent: "center" },
+  keyRow: { flexDirection: "row", gap: 8 },
+  pinKey: { flex: 1, minHeight: 52, borderRadius: 12, justifyContent: "center", alignItems: "center" },
   button: { paddingVertical: 8, paddingHorizontal: 6 },
   actions: { flexDirection: "row", justifyContent: "flex-end", gap: 12, flexWrap: "wrap" } });

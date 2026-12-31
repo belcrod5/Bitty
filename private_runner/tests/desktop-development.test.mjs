@@ -122,7 +122,9 @@ test("only the original authenticated chat consumer can permit one wake and one 
   assert.equal(f.native.length, 0);
   assert.equal((await f.begin()).status, "request_unavailable");
   await f.answer(q.requestId, accept);
-  assert.match(f.card().label, /Macを開く.*PIN欄が出たときだけ/);
+  assert.equal(f.card().developmentUnlock, true);
+  assert.match(f.card().label, /「PIN」と表示されたときだけ/);
+  assert.match(field.question, /数字キー.*90秒/);
   assert.deepEqual(f.sent.filter((e) => e.op === "browser.control.request").map((e) => e.ws), [f.ws]);
   assert.equal(f.native.length, 0);
   const other = {};

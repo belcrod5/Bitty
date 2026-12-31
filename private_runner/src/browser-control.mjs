@@ -117,13 +117,13 @@ export function createBrowserControlService({ appControl, sendEnvelope, onSessio
     const development = { ...Promise.withResolvers(), origin, onInvalidated };
     const entry = { id: randomUUID(), viewerWs: origin.ws, subjectId: origin.subjectId, deviceSessionId: origin.deviceSessionId,
       conversation: origin.conversation, development, status: "pending", createdAt: new Date(now()).toISOString(),
-      origin: "Mac全体", target: { kind: "desktop", label: "「Macを開く」を押し、Macのロック画面にPIN欄が出たときだけPINを入力してください。チャットには書かないでください。解除後は承認した作業に自動で切り替わります。" } };
+      origin: "Mac全体", target: { kind: "desktop", label: "Macのロック画面に「PIN」と表示されたときだけ、数字キーで入力してください。" } };
     entries.set(entry.id, entry);
     onSessionControl?.(entry.conversation.sessionRef);
     const cancel = () => finish(entry, "cancelled");
     signal.addEventListener("abort", cancel, { once: true });
     try {
-      if (sendEnvelope(origin.ws, { channel: "control", op: "browser.control.request", payload: card(entry) }) === false) cancel();
+      if (sendEnvelope(origin.ws, { channel: "control", op: "browser.control.request", payload: { ...card(entry), developmentUnlock: true } }) === false) cancel();
     } catch { cancel(); }
     try { return await development.promise; }
     finally { signal.removeEventListener("abort", cancel); }
