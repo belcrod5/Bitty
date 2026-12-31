@@ -898,3 +898,162 @@ test.each(["reconnect", "background", "unmount", "cancel", "invalidate", "duplic
     expect(view.result.current.requests[0].status).toBe(cause === "duplicate" ? "active" : "cancelled");
     await view.unmount();
   });
+
+test("manual PIN keeps the same viewer through an early frame and never auto-resumes after unlock", async () => {
+  jest.useFakeTimers();
+  const view = await renderHook(() => useBrowserControl(manager));
+  await act(async () => emit("request", card()));
+  const frames = jest.fn();
+  view.result.current.watch("one", frames);
+  const pinKey = "B".repeat(87) + "=", sealed = "A".repeat(120);
+  request.mockImplementationOnce(async () => ({ channel: "control", op: "browser.control.command.result", payload: { status: "active", pinKey } }));
+  await act(async () => view.result.current.command("one", "startRemote"));
+  const controlId = request.mock.calls[0][0].payload.controlId;
+  expect(request).toHaveBeenCalledWith(expect.objectContaining({ payload: { action: "startRemote", requestId: "one", controlId } }), { timeoutMs: 25_000 });
+  const frame = { requestId: "one", controlId, frameId: 1, data: "PRIVATE", width: 640, height: 480 };
+  await act(async () => {
+    jest.advanceTimersByTime(20_000);
+    emit("frame", frame);
+    view.result.current.input("one", { type: "text", text: "PRIVATE" }, 1);
+  });
+  expect(frames).not.toHaveBeenCalled();
+  expect(view.result.current.requests[0].pinKey).toBe(pinKey);
+  await act(async () => {
+    const submit = view.result.current.command("one", "submitPIN", sealed);
+    emit("frame", frame);
+    view.result.current.input("one", { type: "text", text: "PRIVATE" }, 1);
+    await view.result.current.command("one", "submitPIN", sealed);
+    await submit;
+  });
+  expect(frames).toHaveBeenCalledWith(expect.objectContaining({ frameId: 1 }));
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenLastCalledWith(expect.objectContaining({ payload: { action: "submitPIN", requestId: "one", controlId, sealed } }), { timeoutMs: 25_000 });
+  expect(JSON.stringify(view.result.current.requests)).not.toMatch(/PRIVATE|pinKey|pinSent|AAAA/);
+  await act(async () => view.result.current.input("one", { type: "key", key: "Enter" }, 1));
+  expect(request.mock.calls[2][0].payload.action).toBe("input");
+  await act(async () => {
+    connected = false; listeners.forEach((listener) => listener());
+    generation++; connected = true; listeners.forEach((listener) => listener());
+    jest.advanceTimersByTime(60_000);
+  });
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(view.result.current.requests[0].status).toBe("pending");
+  expect(view.result.current.requests[0].viewState).toBeUndefined();
+  await view.unmount(); jest.useRealTimers();
+});
+
+test.each(["cancel", "disconnect", "background", "timeout"])("manual PIN is discarded on %s and requires another tap", async (cause) => {
+  jest.useFakeTimers();
+  const view = await renderHook(() => useBrowserControl(manager));
+  await act(async () => emit("request", card()));
+  view.result.current.watch("one", jest.fn());
+  request.mockImplementationOnce(async () => ({ channel: "control", op: "browser.control.command.result", payload: { status: "active", pinKey: "B".repeat(87) + "=" } }));
+  await act(async () => view.result.current.command("one", "startRemote"));
+  const controlId = request.mock.calls[0][0].payload.controlId;
+  await act(async () => {
+    if (cause === "cancel") await view.result.current.command("one", "cancel");
+    if (cause === "disconnect") { connected = false; listeners.forEach((listener) => listener()); }
+    if (cause === "background") jest.mocked(AppState.addEventListener).mock.calls.at(-1)![1]("background");
+    if (cause === "timeout") request.mockRejectedValueOnce(new Error("timeout"));
+    await view.result.current.command("one", "submitPIN", "A".repeat(120));
+    connected = true; generation++; listeners.forEach((listener) => listener());
+    jest.mocked(AppState.addEventListener).mock.calls.at(-1)![1]("active");
+    jest.advanceTimersByTime(60_000);
+  });
+  expect(request.mock.calls.map(([message]) => message.payload.action)).toEqual(cause === "timeout" ? ["startRemote", "submitPIN"] : ["startRemote"]);
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ payload: { action: "pause", requestId: "one", controlId } }));
+  expect(view.result.current.requests[0]).toEqual({ ...card(), inputStatusUnknown: false });
+  await view.unmount(); jest.useRealTimers();
+});
+
+test("a fresh control ID scopes each explicit reopen and stale completed sync cannot close it", async () => {
+  const view = await renderHook(() => useBrowserControl(manager));
+  await act(async () => emit("request", card()));
+  const frames = jest.fn();
+  view.result.current.watch("one", frames);
+  await act(async () => view.result.current.command("one", "startRemote"));
+  const first = request.mock.calls[0][0].payload.controlId;
+  await act(async () => view.result.current.command("one", "finish"));
+  expect(view.result.current.requests[0].canReopen).toBe(true);
+  await act(async () => view.result.current.command("one", "start"));
+  expect(request).toHaveBeenCalledTimes(2);
+  await act(async () => {
+    const opening = view.result.current.command("one", "startRemote");
+    emit("sync.result", { requests: [{ ...card(), status: "completed" }] });
+    await opening;
+    emit("sync.result", { requests: [{ ...card(), status: "completed" }] });
+    emit("resolved", { requestId: "one", controlId: first, status: "completed" });
+    emit("frame", { requestId: "one", controlId: first, data: "OLD_FRAME", frameId: 1, width: 20, height: 20 });
+  });
+  const second = request.mock.calls[2][0].payload.controlId;
+  expect(second).not.toBe(first);
+  expect(request.mock.calls[2][0].payload).toEqual({ action: "startRemote", requestId: "one", target: card().target, controlId: second });
+  expect(view.result.current.requests[0].status).toBe("active");
+  expect(frames).toHaveBeenLastCalledWith(null);
+  await act(async () => view.result.current.failDisplay("one", "render_failed"));
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ payload: { action: "cancel", requestId: "one", controlId: second } }));
+  await view.unmount();
+});
+
+test("losing a startRemote reply cannot auto-resume a possible PIN prompt", async () => {
+  jest.useFakeTimers();
+  const view = await renderHook(() => useBrowserControl(manager));
+  await act(async () => emit("request", card()));
+  view.result.current.watch("one", jest.fn());
+  request.mockRejectedValueOnce(new Error("lost"));
+  await act(async () => view.result.current.command("one", "startRemote"));
+  await act(async () => jest.advanceTimersByTime(60_000));
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(view.result.current.requests[0].status).toBe("pending");
+  expect(view.result.current.requests[0].viewState).toBeUndefined();
+  await view.unmount(); jest.useRealTimers();
+});
+
+test("a delayed relock warning survives pause and sync, but cannot cancel a new run", async () => {
+  const view = await renderHook(() => useBrowserControl(manager));
+  await act(async () => emit("request", card()));
+  view.result.current.watch("one", jest.fn());
+  await act(async () => view.result.current.command("one", "startRemote"));
+  const warning = { ...card(), status: "failed", failureCode: "desktop_relock_unconfirmed", controlId: request.mock.calls[0][0].payload.controlId };
+  await act(async () => view.result.current.command("one", "pause"));
+  await act(async () => emit("resolved", warning));
+  expect(view.result.current.requests[0]).toMatchObject({ failureCode: "desktop_relock_unconfirmed", canReopen: true });
+  await act(async () => emit("sync.result", { requests: [warning] }));
+  expect(view.result.current.requests[0].failureCode).toBe("desktop_relock_unconfirmed");
+  await act(async () => view.result.current.command("one", "startRemote"));
+  await act(async () => emit("resolved", warning));
+  expect(view.result.current.requests[0].status).toBe("active");
+  expect(view.result.current.requests[0].failureCode).toBeUndefined();
+  await view.unmount();
+});
+
+test("plain WS keeps legacy start and refuses PIN challenges and terminal reopen", async () => {
+  const snapshot = manager.getSnapshot();
+  jest.spyOn(manager, "getSnapshot").mockReturnValue({ ...snapshot, url: "ws://example.com/runner-ws" });
+  const view = await renderHook(() => useBrowserControl(manager));
+  await act(async () => emit("request", card()));
+  view.result.current.watch("one", jest.fn());
+  request.mockImplementationOnce(async () => ({ channel: "control", op: "browser.control.command.result", payload: { status: "active", pinKey: "B".repeat(87) + "=" } }));
+  await act(async () => view.result.current.command("one", "startRemote"));
+  expect(view.result.current.requests[0].pinKey).toBeUndefined();
+  await act(async () => emit("sync.result", { requests: [{ ...card(), status: "completed" }] }));
+  expect(view.result.current.requests[0].canReopen).toBe(false);
+  await act(async () => view.result.current.command("one", "startRemote"));
+  expect(request.mock.calls.map(([message]) => message.payload.action)).toEqual(["start"]);
+  await view.unmount();
+});
+
+test("only a confirmed no-PIN chat session can auto-recover, using plain start", async () => {
+  jest.useFakeTimers();
+  const view = await renderHook(() => useBrowserControl(manager));
+  await act(async () => emit("request", card()));
+  view.result.current.watch("one", jest.fn());
+  await act(async () => view.result.current.command("one", "startRemote"));
+  await act(async () => {
+    connected = false; listeners.forEach((listener) => listener());
+    connected = true; generation++; listeners.forEach((listener) => listener());
+    jest.advanceTimersByTime(500);
+  });
+  expect(request.mock.calls.map(([message]) => message.payload.action)).toEqual(["startRemote", "start"]);
+  await view.unmount(); jest.useRealTimers();
+});
