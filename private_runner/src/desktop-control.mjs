@@ -72,15 +72,25 @@ async function connectDesktopControl(signal) {
 }
 
 // Only the authenticated private viewer sees these frames. No capture or input endpoint is exposed to agents.
-export async function prepareDesktopControl(target, { signal, onFrame, onViewInvalidated, onFocus, onInvalidated, onDevelopmentReady, connect = connectDesktopControl, development = false, timeoutMs = development || onDevelopmentReady ? 12000 : 5000 } = {}) {
+export async function prepareDesktopControl(target, { signal, onFrame, onViewInvalidated, onFocus, onInvalidated, onDevelopmentReady, connect = connectDesktopControl, development = false, remotePIN = false, timeoutMs = development || onDevelopmentReady || remotePIN ? 12000 : 5000 } = {}) {
   validateDesktopControlTarget(target);
+  if (remotePIN && (development || onDevelopmentReady)) throw failure();
   const { socket, token } = await connect(signal);
-  let stopped = false, active = false, developmentStarted = false, sequence = 0, buffer = "", lastFrame = 0;
+  let stopped = false, active = false, relockRequired = false, sequence = 0, buffer = "", lastFrame = 0;
   const sessionId = randomUUID(), pending = new Map(), displayed = new Set();
-  let closing, stopId, stopTimer, finishClose, handedOff = false, pinSent = false, submitted = false;
+  let closing, stopId, stopTimer, finishClose, handedOff = false, submitted = false;
+  // ScreenCaptureKit can produce the first frame before startCapture returns.
+  // Release it only after the helper confirms the viewer started.
+  let viewing = !remotePIN, firstFrame, firstFocus, awaitingPIN = false;
+  function openViewer() {
+    viewing = true;
+    if (firstFocus) onFocus?.(firstFocus);
+    if (firstFrame && !stopped) onFrame?.(firstFrame);
+    firstFocus = firstFrame = undefined;
+  }
   function close(unexpected = false) {
     if (closing) return closing;
-    stopped = true; active = false; displayed.clear();
+    stopped = true; active = false; displayed.clear(); firstFocus = firstFrame = undefined;
     signal?.removeEventListener("abort", abort);
     closing = new Promise((resolve, reject) => {
       finishClose = (confirmed) => {
@@ -107,7 +117,7 @@ export async function prepareDesktopControl(target, { signal, onFrame, onViewInv
   const call = (method, fields = {}) => new Promise((resolve, reject) => {
     if (stopped || signal?.aborted || socket.destroyed) { reject(failure()); return; }
     const id = ++sequence;
-    const timer = setTimeout(() => { pending.delete(id); reject(failure()); close(true); }, timeoutMs);
+    const timer = setTimeout(() => { pending.delete(id); reject(failure()); close(true); }, method === "submitRemotePIN" ? timeoutMs + 8000 : timeoutMs);
     pending.set(id, { method, resolve, reject, timer });
     socket.write(JSON.stringify({ id, method, ...(method === "authenticate" ? {} : { sessionId }), ...fields }) + "\n", (error) => { if (error) close(true); });
   });
@@ -123,14 +133,14 @@ export async function prepareDesktopControl(target, { signal, onFrame, onViewInv
       try { message = JSON.parse(line); } catch { close(true); return; }
       if (stopped) {
         if (message?.id === stopId) finishClose?.(message.sessionId === sessionId && !message.error && message.result?.stopped === true
-            && (!developmentStarted || message.result?.relocked === true));
+            && (!relockRequired || message.result?.relocked === true));
         continue;
       }
       if (Number.isSafeInteger(message?.id) && pending.has(message.id)) {
         const request = pending.get(message.id); pending.delete(message.id); clearTimeout(request.timer);
-        if ((message.sessionId !== undefined || developmentStarted) && message.sessionId !== sessionId) { request.reject(failure()); close(true); return; }
+        if ((message.sessionId !== undefined || relockRequired || remotePIN && request.method !== "authenticate") && message.sessionId !== sessionId) { request.reject(failure()); close(true); return; }
         if (message.error) {
-          if (["beginDevelopment", "startDevelopmentPIN"].includes(request.method) && message.error.attempted === false && !message.result) developmentStarted = false;
+          if (["beginDevelopment", "startDevelopmentPIN", "submitRemotePIN"].includes(request.method) && message.error.attempted === false && !message.result) relockRequired = false;
           request.reject(failure(nativeErrors.has(message.error.code) ? message.error.code : undefined));
         } else {
           if (request.method === "submitDevelopmentPIN") submitted = message.result?.submitted === true;
@@ -141,38 +151,41 @@ export async function prepareDesktopControl(target, { signal, onFrame, onViewInv
       if (!active || message.sessionId !== sessionId) continue;
       if (development || handedOff) { close(true); return; }
       if (message.type === "developmentReady" && onDevelopmentReady) {
-        if (!developmentStarted || !submitted || message.error || Object.keys(message).length !== 2) { close(true); return; }
+        if (!relockRequired || !submitted || message.error || Object.keys(message).length !== 2) { close(true); return; }
         handedOff = true;
         displayed.clear();
         onDevelopmentReady();
         continue;
       }
-      if (onDevelopmentReady) { close(true); return; }
+      if (onDevelopmentReady || awaitingPIN) { close(true); return; }
       if (message.type === "invalidated") { displayed.clear(); onViewInvalidated?.(); continue; }
       if (message.type === "focus") {
         const f = message.focus;
         if (typeof f?.editable !== "boolean" || typeof f.focusRevision !== "string" || !/^[A-Za-z0-9:-]{1,120}$/.test(f.focusRevision)) { close(true); return; }
-        onFocus?.({ editable: f.editable, multiline: false, kind: f.kind === "password" ? "password" : "text", focusRevision: f.focusRevision }); continue;
+        const focus = { editable: f.editable, multiline: false, kind: f.kind === "password" ? "password" : "text", focusRevision: f.focusRevision };
+        if (viewing) onFocus?.(focus); else firstFocus = focus;
+        continue;
       }
       if (message.type === "error") { close(true); return; }
       if (message.type !== "frame" || !Number.isSafeInteger(message.frameId) || message.frameId <= lastFrame
         || typeof message.data !== "string" || !/^[A-Za-z0-9+/]+=*$/.test(message.data) || message.data.length > 3 * 1024 * 1024
         || !Number.isSafeInteger(message.width) || !Number.isSafeInteger(message.height) || message.width < 1 || message.height < 1 || message.width > 16384 || message.height > 16384) { close(true); return; }
       lastFrame = message.frameId;
-      onFrame?.({ frameId: message.frameId, data: message.data, width: message.width, height: message.height });
+      const frame = { frameId: message.frameId, data: message.data, width: message.width, height: message.height };
+      if (viewing) onFrame?.(frame); else firstFrame = frame;
     }
   });
   signal?.addEventListener("abort", abort, { once: true });
   try {
     if (signal?.aborted) { close(); throw failure(); }
     const authenticated = await call("authenticate", { token });
-    if (authenticated.protocolVersion !== 3) throw failure("desktop_app_update_required");
+    if (authenticated.protocolVersion !== 3 || remotePIN && authenticated.remotePIN !== true) throw failure("desktop_app_update_required");
     if ((development || onDevelopmentReady) && authenticated.developmentCurtain !== true) throw failure("desktop_app_update_required");
     if (onDevelopmentReady && authenticated.developmentPIN !== true) throw failure("desktop_app_update_required");
     if (development) {
       if (authenticated.development !== true) throw failure("desktop_app_update_required");
       active = true;
-      developmentStarted = true;
+      relockRequired = true;
       const result = await call("beginDevelopment");
       if (stopped || result.unlocked !== true) throw failure();
       return { close };
@@ -182,11 +195,16 @@ export async function prepareDesktopControl(target, { signal, onFrame, onViewInv
       async start() {
         if (active || stopped) throw failure();
         active = true;
-        developmentStarted = Boolean(onDevelopmentReady);
+        relockRequired = Boolean(onDevelopmentReady);
         try {
-          if (!developmentStarted) { await call("start"); return; }
-          const { pinKey } = await call("startDevelopmentPIN");
-          if (typeof pinKey !== "string" || !/^[A-Za-z0-9+/]{87}=$/.test(pinKey)) throw failure();
+          if (!onDevelopmentReady && !remotePIN) { await call("start"); return; }
+          const { pinKey, started } = await call(remotePIN ? "startRemote" : "startDevelopmentPIN");
+          if (remotePIN && started === true && pinKey === undefined) {
+            openViewer();
+            return;
+          }
+          if (started !== undefined || firstFrame || firstFocus || typeof pinKey !== "string" || !/^[A-Za-z0-9+/]{87}=$/.test(pinKey)) throw failure();
+          awaitingPIN = true;
           return pinKey;
         } catch (error) {
           try { await close(); } catch { error.stopUnconfirmed = true; }
@@ -194,26 +212,33 @@ export async function prepareDesktopControl(target, { signal, onFrame, onViewInv
         }
       },
       async submitPIN(sealed) {
-        if (!developmentStarted || !active || handedOff || pinSent || typeof sealed !== "string" ||
+        if (!awaitingPIN || !active || typeof sealed !== "string" ||
             !/^[A-Za-z0-9+/]{116,160}={0,2}$/.test(sealed)) throw failure();
-        pinSent = true;
+        awaitingPIN = false;
+        if (remotePIN) {
+          relockRequired = true;
+          const result = await call("submitRemotePIN", { sealed });
+          if (stopped || result.started !== true) throw failure();
+          openViewer();
+          return;
+        }
         await call("submitDevelopmentPIN", { sealed });
         if (!submitted) throw failure();
       },
       async ack(frameId) {
-        if (onDevelopmentReady || !active || handedOff || !Number.isSafeInteger(frameId) || frameId < 1 || frameId > lastFrame) return;
+        if (onDevelopmentReady || !viewing || !active || handedOff || !Number.isSafeInteger(frameId) || frameId < 1 || frameId > lastFrame) return;
         await call("ack", { frameId });
         displayed.add(frameId); if (displayed.size > 16) displayed.delete(displayed.values().next().value);
       },
       async input(input, frameId) {
-        if (onDevelopmentReady || !active || handedOff || !validBrowserControlInput(input)) throw failure();
+        if (onDevelopmentReady || !viewing || !active || handedOff || !validBrowserControlInput(input)) throw failure();
         if (!displayed.has(frameId)) throw failure("stale_frame");
         await call("input", { frameId, input });
       },
     };
   } catch (error) {
     try { await close(); } catch {
-      if (!development || developmentStarted) error.stopUnconfirmed = true;
+      if (!development || relockRequired) error.stopUnconfirmed = true;
     }
     throw error;
   }

@@ -1,11 +1,13 @@
 ---
 name: bitty-browser-control
-description: Open, replace or close a private Bitty panel for the user to control the Mac. Use for user handoff, not agent browsing.
+description: Prepare the Mac for a private user action such as sign-in, then offer remote control in Bitty chat.
 ---
 
 # Private Mac control
 
-Use this skill when the user asks to control the Mac or requests a private control panel. The panel controls the main Mac display, including browser chrome and native popups. Agent browsing uses its own browser tools and is independent of this panel. Do not request Chrome profiles, install browser extensions, discover tabs or connect through CDP.
+Use this skill when the user asks to control the Mac or when you need them to act, for example to sign in. Before asking, prepare the relevant page in the visible Mac browser. Bring the window to the front and maximize it on the main display. If the lock prevents preparation, say what remains. Leave credentials, verification and private choices to the user. Do not use the development-only `desktop begin` to unlock for a handoff.
+
+The panel controls the main Mac display, including browser chrome and native popups. Agent browsing uses its own browser tools and is independent of this panel. Do not request Chrome profiles, install browser extensions, discover tabs or connect through CDP.
 
 The Mac needs the signed Bitty Desktop Control app at its fixed location, with Screen Recording and Accessibility granted to that app. Setup is a separate user-authorized action; do not install/update the app or grant permissions as part of opening a panel. See `<repository>/private_runner/native/macos-desktop-control/README.md`.
 
@@ -18,7 +20,7 @@ node <skill-directory>/scripts/bitty-browser-control.mjs request \
   --desktop --context ctx_CURRENT_TURN --label 'Macを操作してください'
 ```
 
-Tell the user to tap 「Macを開く」, then **end the AI turn immediately**. Do not wait, poll or automatically resume. Capture and input begin only when the user opens the panel. One control session can run at a time. The user can also connect directly from the app's Computer screen without an AI context. Only its explicit first Open may replace the same authenticated device's older controls; agent requests cannot take over another conversation, Computer connection or device.
+Ask for the action briefly (e.g. 「ログインをお願いします」) and **end the AI turn immediately**. The chat's 「リモート操作」 button opens the viewer directly or, if locked, shows a private smart-card PIN form on iPhone first. The same button starts a fresh connection after completion. Never request a PIN in chat, enter it, or observe the form. Do not wait, poll or automatically resume. Capture and input begin only when the user opens the panel. One control session can run at a time. The user can also connect directly from the app's Computer screen without an AI context. Only its explicit first Open may replace the same authenticated device's older controls; agent requests cannot take over another conversation, Computer connection or device.
 
 For explicit redisplay, use the current context:
 
@@ -34,7 +36,7 @@ node <skill-directory>/scripts/bitty-browser-control.mjs cancel \
   --context ctx_CURRENT_TURN --request UUID
 ```
 
-Closing, leaving the viewer, backgrounding or disconnecting stops capture/input and discards unsent input. Recovery never replays actions. A paused chat panel can be explicitly reopened for up to 24 hours; logout or Runner restart ends recovery. Computer panels are cancelled when leaving their screen. IME drafts stay on the iPhone, native focus changes discard them, and stale frames/focus reject input. Long press opens the context menu; fullscreen, two-finger scrolling, pinch zoom and the iPhone keyboard are supported. The user must unlock the Mac locally; protected system authentication and other displays are unsupported.
+Closing, leaving the viewer, backgrounding or disconnecting stops capture/input and discards unsent input. Recovery never replays actions. A paused chat panel can be explicitly reopened for up to 24 hours; logout or Runner restart ends recovery. Computer panels are cancelled when leaving their screen. IME drafts stay on the iPhone, native focus changes discard them, and stale frames/focus reject input. Long press opens the context menu; fullscreen, two-finger scrolling, pinch zoom and the iPhone keyboard are supported. If Bitty cannot verify a supported PIN prompt, stop and ask the owner to unlock locally. The remote viewer shows the main display only. The local screen remains visible during manual control.
 
 ## Private operation and fixed status
 

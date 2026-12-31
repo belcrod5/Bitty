@@ -666,3 +666,129 @@ test("removed browser discovery endpoints cannot return connection metadata", as
     assert.deepEqual(replies.at(-1), { status: 404, payload: { status: "not_found" } });
   }
 });
+
+test("chat remote control uses a private single-use PIN on the original socket, then accepts manual input", async (t) => {
+  const pinKey = "B".repeat(87) + "=", sealed = "A".repeat(120), submissions = [], inputs = [];
+  const f = fixture(t, { prepareDesktop: async (_, options) => {
+    assert.equal(options.remotePIN, true);
+    assert.equal(options.onDevelopmentReady, undefined);
+    return { async start() { return pinKey; }, async submitPIN(value) { submissions.push(value); }, async input(value) { inputs.push(value); }, close() {} };
+  } });
+  await f.service.request("owner", f.body);
+  f.control.finish();
+  assert.deepEqual(await f.command("startRemote"), { requestId: f.body.requestId, status: "active", pinKey });
+  assert.equal(sync(f, f.ws)[0].pinKey, undefined);
+  assert.equal(f.service.getResult("owner", f.body.requestId).pinKey, undefined);
+  const key = { frameId: 1, sequence: 1, input: { type: "key", key: "Enter" } };
+  assert.equal((await f.command("input", key)).status, "invalid_command");
+  assert.equal((await f.command("submitPIN", { sealed: "123456" })).status, "invalid_command");
+  assert.equal((await f.command("submitPIN", { sealed }, {})).status, "request_unavailable");
+  assert.equal((await f.command("submitPIN", { sealed })).status, "active");
+  assert.equal((await f.command("submitPIN", { sealed })).status, "invalid_command");
+  assert.equal((await f.command("input", key)).status, "active");
+  assert.deepEqual(inputs, [key.input]);
+  assert.deepEqual(submissions, [sealed]);
+  assert.ok(!JSON.stringify(f.sent).includes(sealed));
+  assert.equal((await f.command("finish")).status, "completed");
+});
+
+test("leaving during a manual PIN discards it and permits a new explicit Open only", async (t) => {
+  let closed = 0;
+  const f = fixture(t, { prepareDesktop: async () => ({
+    async start() { return "B".repeat(87) + "="; }, async submitPIN() { assert.fail(); }, close() { closed++; },
+  }) });
+  await f.service.request("owner", f.body);
+  await f.command("startRemote");
+  assert.equal((await f.command("pause")).status, "pending");
+  const controlId = randomUUID();
+  assert.ok((await f.command("startRemote", { controlId })).pinKey);
+  assert.equal((await f.command("submitPIN", { sealed: "A".repeat(120) })).status, "request_unavailable");
+  f.service.disconnect(f.ws);
+  assert.equal((await f.command("submitPIN", { controlId, sealed: "A".repeat(120) })).status, "request_unavailable");
+  assert.equal(f.service.getResult("owner", f.body.requestId).status, "pending");
+  assert.equal(closed, 2);
+});
+
+test("a completed card reopens only in its own foreground chat on a new control after the old turn and status TTL", async (t) => {
+  let clock = Date.now();
+  const f = fixture(t, { now: () => clock });
+  await f.service.request("owner", f.body);
+  f.control.finish();
+  await f.command("startRemote");
+  assert.equal((await f.command("finish")).status, "completed");
+  assert.equal(f.sent.findLast((m) => m.op === "browser.control.resolved").payload.controlId, f.controlId);
+  clock += 25 * 60 * 60_000;
+  const next = { controlId: randomUUID(), target: f.session };
+  assert.equal((await f.command("startRemote", { target: f.session })).status, "request_unavailable");
+  assert.equal((await f.command("startRemote", { ...next, target: { ...f.session, cwd: "/foreign" } })).status, "request_unavailable");
+  assert.equal((await f.command("startRemote", next, f.ws, { ...f.auth, sessionId: "other" })).status, "request_unavailable");
+  f.snapshot({ foreground: false });
+  assert.equal((await f.command("startRemote", next)).status, "request_unavailable");
+  f.snapshot();
+  assert.equal((await f.command("startRemote", next)).status, "active");
+  assert.equal((await f.command("cancel")).status, "request_unavailable");
+  assert.equal((await f.command("finish")).status, "request_unavailable");
+  assert.equal((await f.command("finish", { controlId: next.controlId })).status, "completed");
+  assert.equal((await f.command("startRemote", { ...next, controlId: randomUUID() })).status, "active");
+  assert.equal(f.prepared(), 3);
+});
+
+test("reopening never takes over another reservation or revives a cancelled request", async (t) => {
+  const f = fixture(t);
+  await f.service.request("owner", f.body);
+  await f.command("startRemote");
+  await f.command("finish");
+  const other = randomUUID(), next = { target: f.session, controlId: randomUUID() };
+  await f.service.request("owner", { ...f.body, requestId: other });
+  assert.equal((await f.command("startRemote", next)).failureCode, "desktop_control_busy");
+  assert.equal(f.service.getResult("owner", other).status, "pending");
+  await f.command("cancel", { requestId: other });
+  assert.equal((await f.command("startRemote", { ...next, requestId: other })).status, "request_unavailable");
+  assert.equal((await f.command("startRemote", next)).status, "active");
+});
+
+test("completed chat cards are bounded and leave room for a new reservation", async (t) => {
+  const f = fixture(t);
+  for (let n = 0; n < 130; n++) {
+    const requestId = randomUUID();
+    await f.service.request("owner", { ...f.body, requestId });
+    await f.command("startRemote", { requestId });
+    await f.command("finish", { requestId });
+  }
+  await f.service.request("owner", f.body);
+  assert.equal(sync(f, f.ws).length, 128);
+  assert.equal(f.service.getResult("owner", f.body.requestId).status, "pending");
+});
+
+test("manual PIN completion and pause wait for relock and warn the owner on failure", async (t) => {
+  for (const action of ["finish", "pause", "disconnect"]) {
+    const stopping = Promise.withResolvers();
+    const f = fixture(t, { prepareDesktop: async () => ({
+      async start() { return "B".repeat(87) + "="; }, async submitPIN() {}, close() { return stopping.promise; },
+    }) });
+    await f.service.request("owner", f.body);
+    await f.command("startRemote");
+    await f.command("submitPIN", { sealed: "A".repeat(120) });
+    const reply = action === "disconnect" ? f.service.disconnect(f.ws) : f.command(action);
+    await tick();
+    assert.equal(f.service.getResult("owner", f.body.requestId).status, "active");
+    assert.equal(f.sent.find((m) => m.op === "browser.control.resolved"), undefined);
+    stopping.reject(new Error("unconfirmed"));
+    await reply;
+    await tick();
+    const warning = { requestId: f.body.requestId, status: "failed", failureCode: "desktop_relock_unconfirmed" };
+    assert.deepEqual(f.service.getResult("owner", f.body.requestId), warning);
+    assert.deepEqual(f.sent.findLast((m) => m.op === "browser.control.resolved").payload, { ...warning, controlId: f.controlId });
+  }
+});
+
+test("a failed chat renderer cancels only its own control and leaves the card available", async (t) => {
+  const f = fixture(t);
+  await f.service.request("owner", f.body);
+  await f.command("startRemote");
+  assert.equal((await f.command("cancel", { controlId: f.controlId })).status, "failed");
+  const next = { target: f.session, controlId: randomUUID() };
+  assert.equal((await f.command("startRemote", next)).status, "active");
+  assert.equal((await f.command("cancel", { controlId: f.controlId })).status, "request_unavailable");
+  assert.equal((await f.command("cancel", { controlId: next.controlId })).status, "failed");
+});
