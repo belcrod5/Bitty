@@ -1,0 +1,243 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
+import test from "node:test";
+import { createAgentService } from "../src/agent/agent-service.mjs";
+import { createAgentWsConnection } from "../src/agent/agent-transport.mjs";
+import { createAppControlHttpHandler, createAppControlService } from "../src/app-control-service.mjs";
+import { createBrowserControlService } from "../src/browser-control.mjs";
+import { RUNNER_AUTHENTICATION } from "../src/runner-login-http.mjs";
+import { operationStore, sessionStore, status, startRequest } from "./agent-service-fixtures.mjs";
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+const sealed = "A".repeat(120);
+const accept = { answers: { desktop: { answers: ["今回だけ許可"] } } };
+
+async function chat(t, { local = false, regularChat = true, prepare, close } = {}) {
+  const target = { kind: "session", sessionRef: { backendId: "codex", nativeSessionId: "session-A" }, cwd: "/workspace" };
+  const sent = [], native = [], closed = [], interrupts = [];
+  const sendEnvelope = (ws, envelope) => sent.push({ ws, ...envelope });
+  const control = createAppControlService({ sendEnvelope, isSessionActive: (id) => id === "device" });
+  const ws = Object.assign(new EventEmitter(), { readyState: 1, ping(nonce) { this.emit("pong", nonce); } });
+  const auth = { local, ownerSubjectId: "owner", sessionId: "device" };
+  control.handleMessage(ws, { channel: "control", op: "app.control.register", payload: { version: 1, clientInstanceId: "app" } }, auth);
+  const { connectionGeneration } = sent.at(-1).payload;
+  const snapshot = { connectionGeneration, foreground: true, surfaces: [], chats: [{ chatId: "chat", generation: 1, target }] };
+  const update = (fields) => control.handleMessage(ws, { channel: "control", op: "app.control.update", payload: { ...snapshot, ...fields } });
+  update({});
+  const origin = { connectionGeneration, clientInstanceId: "app", surfaceId: "s", ownerGeneration: 1, chatId: "chat", chatGeneration: 1, target };
+  const started = Promise.withResolvers(), finished = Promise.withResolvers();
+  const backend = { backendId: "codex", getStatus: async () => status(), resolveSessionCwd: async () => target.cwd,
+    async startTurn(request) {
+      request.emit("turn.started", {});
+      started.resolve(request.trustedInstructions.match(/ctx_[a-f0-9-]+/)[0]);
+      await finished.promise;
+      return { outcome: "completed" };
+    },
+    async respondToAction() { assert.fail("must not reach provider"); },
+    async interrupt() { interrupts.push(true); finished.resolve(); },
+  };
+  const inputs = [], diagnostics = [];
+  const browser = createBrowserControlService({ appControl: control, sendEnvelope, log: (event) => diagnostics.push(event),
+    async prepareDesktop(_target, options) {
+      native.push(options);
+      await prepare?.(options);
+      return { async start() { return "B".repeat(87) + "="; }, async submitPIN(value) { inputs.push(value); },
+        async close() { closed.push(true); await close?.(); } };
+    } });
+  const service = createAgentService({ backends: [backend], sessionStore: sessionStore(), operationStore: operationStore(),
+    workspaceAdmission: { assertAllowed: async (_subject, cwd) => cwd }, resolveCanonicalCwd: async (cwd) => cwd,
+    prepareDevelopment: browser.prepareDevelopment });
+  const run = await service.startTurn(startRequest({ backendId: "codex", sessionRef: target.sessionRef }),
+    { subjectId: "owner", regularChat, acceptAppControl: (options) => control.acceptTurn(ws, origin, options) });
+  const context = await started.promise;
+  t.after(async () => { finished.resolve(); await run.completion; browser.close(); control.close(); });
+  function attach(socket) {
+    const connection = createAgentWsConnection({ ws: socket, service, sendEnvelope, subjectId: "owner", appControl: control });
+    t.after(() => connection.detach());
+    connection.handleMessage({ channel: "agent", op: "events.resume", operationId: "chat_ui",
+      payload: { sessionRef: target.sessionRef, actionConsumer: "user_input" } });
+    return async (requestId, result) => {
+      connection.handleMessage({ channel: "agent", op: "action.respond", operationId: "chat_ui", streamId: run.runId,
+        payload: { requestId, decision: "result", result } });
+      await tick();
+    };
+  }
+  const answer = attach(ws);
+  const handler = createAppControlHttpHandler({ service: control, desktopForActiveTurn: service.desktopForActiveTurn,
+    subjectId: "owner", json: (res, code, body) => Object.assign(res, { code, ...body }), readJsonBody: async (req) => req.body });
+  async function post(body, identity = { local: true }, res = new EventEmitter()) {
+    await handler({ method: "POST", body: { context, ...body }, [RUNNER_AUTHENTICATION]: identity }, res, null, "/app-control/desktop");
+    return res;
+  }
+  const begin = (res) => post({ operation: "begin", reason: "表示確認" }, undefined, res);
+  const end = () => post({ operation: "end" });
+  const question = () => sent.find((e) => e.payload?.type === "action.requested")?.payload.payload;
+  const card = () => sent.find((e) => e.op === "browser.control.request")?.payload;
+  const controlId = randomUUID();
+  async function command(action, extra = {}, socket = ws) {
+    const requestId = randomUUID();
+    browser.handleMessage(socket, { channel: "control", op: "browser.control.command", requestId,
+      payload: { requestId: card().requestId, action, ...(action === "cancel" ? {} : { controlId }), ...extra } }, auth);
+    await tick();
+    return sent.find((e) => e.requestId === requestId)?.payload.status;
+  }
+  async function submit() {
+    assert.equal(await command("start"), "active");
+    assert.equal(await command("ack", { frameId: 1 }), "invalid_command");
+    assert.equal(await command("input", { sequence: 1, frameId: 1, input: { type: "text", text: "PRIVATE_INPUT" } }), "invalid_command");
+    assert.equal(await command("submitPIN", { sealed: "123456" }), "invalid_command");
+    assert.equal(await command("submitPIN", { sealed }, {}), "request_unavailable");
+    assert.equal(await command("submitPIN", { sealed }), "active");
+    assert.equal(await command("submitPIN", { sealed }), "invalid_command");
+    assert.deepEqual(inputs, [sealed]);
+  }
+  return { post, begin, end, question, attach, answer, ws, sent, native, closed, interrupts, update, run,
+    submit, command, card, inputs, diagnostics, sync: (socket) => browser.handleMessage(socket, { channel: "control", op: "browser.control.sync" }, auth),
+    disconnect: () => control.disconnect(ws), finish: () => finished.resolve() };
+}
+
+test("local CLI requires an active regular chat with a nonlocal authenticated origin and a bounded plain reason", async (t) => {
+  const f = await chat(t);
+  const body = { operation: "begin", reason: "表示確認" };
+  assert.equal((await f.post(body, null)).code, 401);
+  assert.equal((await f.post(body, { local: false })).code, 403);
+  assert.equal((await f.post({ ...body, context: "wrong" })).code, 409);
+  for (const extra of [{ approval: true }, { reason: "" }, { reason: "test\n許可" }, { reason: "x".repeat(121) }, { operation: "end" }]) {
+    assert.equal((await f.post({ ...body, ...extra })).code, 400);
+  }
+  assert.equal(f.question(), undefined);
+  assert.equal((await (await chat(t, { local: true })).begin()).code, 409);
+  assert.equal((await (await chat(t, { regularChat: false })).begin()).code, 409);
+});
+
+test("only the original authenticated chat consumer can permit one wake and one stop", async (t) => {
+  const f = await chat(t);
+  const issued = f.begin();
+  await tick();
+  const q = f.question();
+  const field = q.input.params.questions[0];
+  assert.equal(q.kind, "user_input");
+  assert.match(field.question, /60秒.*現地.*\n.*表示確認/);
+  assert.equal(field.options[0].label, "見送る");
+  const foreign = f.attach({});
+  assert.deepEqual(f.sent.at(-1).payload.activeActions, []);
+  await foreign(q.requestId, accept);
+  assert.equal(f.sent.at(-1).payload.code, "action_expired");
+  assert.equal(f.native.length, 0);
+  assert.equal((await f.begin()).status, "request_unavailable");
+  await f.answer(q.requestId, accept);
+  assert.equal(f.card().developmentUnlock, "pin");
+  assert.match(f.card().label, /PINをiPhoneで入力/);
+  assert.match(field.question, /90秒.*承認して送信/);
+  assert.deepEqual(f.sent.filter((e) => e.op === "browser.control.request").map((e) => e.ws), [f.ws]);
+  assert.equal(f.native.length, 0);
+  const other = {};
+  f.sync(other);
+  assert.deepEqual(f.sent.at(-1).payload.requests, []);
+  assert.equal(await f.command("start", {}, other), "request_unavailable");
+  let began = false;
+  issued.then(() => { began = true; });
+  await f.submit();
+  assert.equal(began, false);
+  assert.deepEqual(f.inputs, [sealed]);
+  assert.equal(JSON.stringify([f.diagnostics, f.sent]).includes(sealed), false);
+  assert.doesNotMatch(JSON.stringify([f.diagnostics, f.sent.filter((e) => e.op !== "browser.control.frame")]), /PRIVATE_/);
+  f.native[0].onDevelopmentReady();
+  assert.equal((await issued).status, "active");
+  assert.equal(f.sent.at(-1).op, "browser.control.resolved");
+  assert.equal(f.sent.at(-1).payload.status, "completed");
+  assert.equal(f.closed.length, 0);
+  assert.equal(await f.command("start"), "request_unavailable");
+  assert.equal(await f.command("input", { sequence: 2, frameId: 1, input: { type: "key", key: "Enter" } }), "request_unavailable");
+  assert.equal(f.inputs.length, 1);
+  await f.answer(q.requestId, accept);
+  assert.equal(f.sent.at(-1).payload.code, "action_expired");
+  assert.equal((await f.end()).status, "relocked");
+  assert.equal((await f.end()).status, "relocked");
+  assert.equal((await f.begin()).status, "request_unavailable");
+  f.finish();
+  assert.equal((await f.run.completion).outcome, "completed");
+  assert.equal(f.native.length, 1);
+  assert.equal(f.closed.length, 1);
+  assert.equal(f.interrupts.length, 0);
+});
+
+for (const result of [{ answers: {} }, { answers: { desktop: { answers: ["見送る"] } } },
+  { answers: { desktop: { answers: ["今回だけ許可", "見送る"] } } }, { text: "今回だけ許可" }]) {
+  test("only an exact single answer counts, ignoring " + JSON.stringify(result), async (t) => {
+    const f = await chat(t);
+    const issued = f.begin();
+    await tick();
+    await f.answer(f.question().requestId, result);
+    assert.equal((await issued).status, "cancelled");
+    assert.equal(f.native.length, 0);
+  });
+}
+
+for (const cause of ["disconnect", "chat change", "caller lost", "end", "turn complete", "timeout"]) {
+  test("waiting for consent invalidates on " + cause, async (t) => {
+    if (cause === "timeout") t.mock.timers.enable({ apis: ["setTimeout"] });
+    const f = await chat(t);
+    const caller = new EventEmitter();
+    const issued = f.begin(caller);
+    await tick();
+    if (cause === "disconnect") f.disconnect();
+    if (cause === "chat change") f.update({ chats: [] });
+    if (cause === "caller lost") caller.emit("close");
+    if (cause === "end") await f.end();
+    if (cause === "turn complete") f.finish();
+    if (cause === "timeout") t.mock.timers.tick(90_000);
+    assert.equal((await issued).status, "cancelled");
+    await f.answer(f.question().requestId, accept);
+    assert.equal(f.native.length, 0);
+  });
+}
+
+for (const cause of ["local input", "disconnect", "timeout", "silent connection", "turn complete", "missing relock"]) {
+  test("active development stops once on " + cause, async (t) => {
+    if (["timeout", "silent connection"].includes(cause)) t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+    const f = await chat(t, { close() { if (cause === "missing relock") throw new Error("lost ACK"); } });
+    const issued = f.begin();
+    await tick();
+    await f.answer(f.question().requestId, accept);
+    await f.submit();
+    f.native[0].onDevelopmentReady();
+    assert.equal((await issued).status, "active");
+    if (cause === "local input") f.native[0].onInvalidated("connection_closed");
+    if (cause === "disconnect") f.disconnect();
+    if (cause === "timeout") t.mock.timers.tick(60_000);
+    if (cause === "silent connection") { f.ws.ping = () => {}; t.mock.timers.tick(4000); }
+    const completed = ["turn complete", "missing relock"].includes(cause);
+    if (completed) f.finish();
+    const result = await f.run.completion;
+    assert.equal(result.outcome, cause === "missing relock" ? "failed" : completed ? "completed" : "interrupted");
+    if (cause === "missing relock") assert.match(result.error.message, /再ロック/);
+    assert.equal(f.closed.length, 1);
+    assert.equal(f.interrupts.length, completed ? 0 : 1);
+    assert.equal(f.native.length, 1);
+  });
+}
+
+for (const cause of ["cancel", "pause", "finish", "start", "disconnect", "local input", "timeout", "no owner input", "missing relock"]) {
+  test("waiting for the owner fails closed on " + cause, async (t) => {
+    if (cause === "timeout") t.mock.timers.enable({ apis: ["setTimeout"] });
+    const f = await chat(t, { close() { if (cause === "missing relock") throw new Error("lost ACK"); } });
+    const issued = f.begin();
+    await tick();
+    await f.answer(f.question().requestId, accept);
+    if (cause === "no owner input") await f.command("start");
+    else await f.submit();
+    if (cause === "disconnect") f.disconnect();
+    else if (cause === "timeout") t.mock.timers.tick(90_000);
+    else if (cause === "local input") f.native[0].onInvalidated("connection_closed");
+    else if (cause !== "no owner input") await f.command(cause === "missing relock" ? "cancel" : cause);
+    f.native[0].onDevelopmentReady();
+    assert.equal((await issued).status, cause === "missing relock" ? "relock_unconfirmed" : "unavailable");
+    await f.answer(f.question().requestId, accept);
+    assert.equal(await f.command("start"), "request_unavailable");
+    assert.equal(f.closed.length, 1);
+    assert.equal(f.native.length, 1);
+    assert.equal(f.native[0].signal.aborted, true);
+  });
+}

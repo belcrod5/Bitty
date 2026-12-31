@@ -1,6 +1,6 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
-import { ActivityIndicator, Image, Platform, SafeAreaView, StyleSheet, Text, TouchableOpacity, View, type ViewProps } from "react-native";
+import { ActivityIndicator, Image, Platform, SafeAreaView, StyleSheet, Text, TouchableOpacity, useWindowDimensions, View, type ViewProps } from "react-native";
 import { requireNativeViewManager, requireOptionalNativeModule } from "expo-modules-core";
 import { Gesture, GestureDetector, GestureHandlerRootView, type TouchData } from "react-native-gesture-handler";
 import Svg, { Path } from "react-native-svg";
@@ -16,6 +16,7 @@ const statusText = { starting: "Macに接続中…", completed: "Macの操作を
   failed: "画面を取得できませんでした。もう一度Macの操作を依頼してください。",
   control_status_unknown: "画面を確認できないため操作を停止しました。操作結果はMacで確認してください。" };
 const desktopFailureText = {
+  desktop_pin_unavailable: "MacのPIN欄を確認できないため、PINを送信せずに中止しました。",
   desktop_app_not_installed: "MacにBitty Desktop Controlをインストールしてください。",
   desktop_display_unavailable: "Macの画面を利用できません。ロックを解除し、画面を点灯してから、もう一度操作を依頼してください。",
   desktop_app_update_required: "MacのBitty Desktop Controlを更新してください。",
@@ -45,7 +46,58 @@ function clampViewZoom(g: ReturnType<typeof browserViewGeometry>, scale: number,
 const NativeKeyboard = Platform.OS === "ios" && requireOptionalNativeModule("BittyBrowserKeyboard")
   ? requireNativeViewManager<ViewProps & { focusRevision: string | null; keyboardOpen: boolean; kind: string; foregroundColor: string; onInput: (event: { nativeEvent: KeyboardInput }) => void }>("BittyBrowserKeyboard") : null;
 
-export function BrowserControlCard({ request, initiallyOpened = false }: { request: BrowserControlRequest; initiallyOpened?: boolean }) {
+const NativePIN = NativeKeyboard
+  ? requireNativeViewManager<ViewProps & { pinKey: string; onSealed: (event: { nativeEvent: { sealed: string } }) => void }>("BittyBrowserKeyboard", "CardPINView") : null;
+
+type CardProps = { request: BrowserControlRequest; initiallyOpened?: boolean };
+
+export function BrowserControlCard(props: CardProps) {
+  return props.request.developmentUnlock ? <UnlockCard {...props} /> : <ManualCard {...props} />;
+}
+
+function UnlockCard({ request, initiallyOpened }: CardProps) {
+  const controller = useContext(BrowserControlContext);
+  const { theme } = useVisualTheme();
+  const { width, height } = useWindowDimensions();
+  const { requestId, status, pinKey, pinSent, failureCode } = request;
+  useEffect(() => {
+    if (!initiallyOpened || !controller) return;
+    const stop = controller.watch(requestId, () => {});
+    if (!stop) return;
+    void controller.command(requestId, "start");
+    return stop;
+  }, [initiallyOpened, controller?.watch, controller?.command, requestId]);
+  const text = { color: theme.colors.textPrimary };
+  if (!controller) return null;
+  if (!initiallyOpened || !["pending", "starting", "active"].includes(status)) {
+    return <View style={[styles.card, { borderColor: theme.colors.borderStrong }]}>
+      <Text style={text}>{status === "completed" ? "Macのロックを解除しました。" :
+        pinSent ? "解除を確認できませんでした。Macに未確定の入力が残っている可能性があります。PINは再送しません。" :
+        failureCode === "desktop_permission_required" ? "MacのBitty Desktop Controlにアクセシビリティの許可が必要です。" :
+        failureCode ? desktopFailureText[failureCode] : "PINを送信せずに中止しました。"}</Text>
+    </View>;
+  }
+  const cancel = () => { void controller.command(requestId, "cancel"); };
+  return <AppModal visible presentationStyle="fullScreen" animationType="none" onRequestClose={cancel} testID="desktop-unlock">
+    <SafeAreaView style={[styles.fullscreenRoot, { backgroundColor: theme.colors.surface }]} accessibilityViewIsModal>
+      <View style={[styles.fullscreenBody, { alignItems: "center", justifyContent: "center" }, width > height && { flexDirection: "row" }]}>
+        <View style={{ alignItems: "center", gap: 14, flexShrink: 1 }}>
+          <Text style={[text, { fontSize: 21, fontWeight: "700" }]}>Macのロック解除</Text>
+          <Text style={text}>{!NativePIN ? "対応するiPhone版のBittyが必要です。" :
+            pinSent ? "Macの解除を確認中…" : pinKey ? "スマートカードのPIN（6〜16桁）" : "MacのPIN欄を確認中…"}</Text>
+          <TouchableOpacity accessibilityRole="button" style={styles.button} onPress={cancel}>
+            <Text style={{ color: theme.colors.controlAccent }}>中止</Text>
+          </TouchableOpacity>
+        </View>
+        {NativePIN && pinKey && status === "active" &&
+          <NativePIN testID="desktop-pin" style={{ flex: 1, height: "100%", maxHeight: 430, width: "100%", maxWidth: 400 }}
+            pinKey={pinKey} onSealed={({ nativeEvent }) => { void controller.command(requestId, "submitPIN", nativeEvent.sealed); }} />}
+      </View>
+    </SafeAreaView>
+  </AppModal>;
+}
+
+function ManualCard({ request, initiallyOpened = false }: CardProps) {
   const controller = useContext(BrowserControlContext);
   const { theme } = useVisualTheme();
   const [opened, setOpened] = useState(initiallyOpened);
@@ -287,8 +339,7 @@ export function BrowserControlCard({ request, initiallyOpened = false }: { reque
     {icon ? <MaterialCommunityIcons name={icon} size={24} color={theme.colors.controlAccent} /> : <Text style={{ color: theme.colors.controlAccent }}>{label}</Text>}</TouchableOpacity>;
   const renderEpoch = imageEpoch.current;
   const imageLeft = fittedX + zoom.x, imageTop = fittedY + zoom.y;
-  const body = <>
-    <GestureDetector gesture={touchGesture}><View testID="browser-control-screen" onLayout={(event) => {
+  const screen = <GestureDetector gesture={touchGesture}><View testID="browser-control-screen" onLayout={(event) => {
       const { width, height } = event.nativeEvent.layout;
       if (width !== viewport.width || (height || 0) !== viewport.height) {
         cancelGesture();
@@ -329,7 +380,10 @@ export function BrowserControlCard({ request, initiallyOpened = false }: { reque
         {request.inputNotApplied && <Text style={text}>画面が変わったため文字・キーを送信しませんでした。画面を確認して再入力してください。</Text>}
         {request.inputStatusUnknown && <Text style={text}>直前の操作が反映されたか確認してください。</Text>}
       </View>}
-    </View></GestureDetector>
+    </View></GestureDetector>;
+
+  const body = <>
+    {screen}
     <View testID="browser-control-actions" style={styles.actions}>
       {button(desktopKeyboardOpen ? "文字入力を閉じる" : "文字入力", () => {
         if (desktopKeyboardOpen) closeDesktopKeyboard(); else { keyboardGeneration.current++; setDesktopKeyboardOpen(true); }

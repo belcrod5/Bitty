@@ -202,7 +202,7 @@ export function createAgentWsConnection({ service, ws, sendEnvelope, subjectId, 
 
   function attach(subscriptionId, runId, afterSequence = 0, actionConsumer = "all") {
     const previous = subscriptions.get(subscriptionId);
-    const actionConsumerId = previous?.actionConsumerId || {};
+    const actionConsumerId = previous?.actionConsumerId || { ws };
     const subscription = service.subscribe(runId, {
       afterSequence,
       actionConsumerId,

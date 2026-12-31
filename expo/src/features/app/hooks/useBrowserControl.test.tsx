@@ -11,7 +11,7 @@ const listeners = new Set<() => void>();
 const send = jest.fn();
 const request = jest.fn(async (message) => ({ channel: "control", op: "browser.control.command.result", payload: { status: message.payload.action === "pause" ? "pending" : message.payload.action === "finish" ? "completed" : message.payload.action === "cancel" ? "cancelled" : "active" } }));
 let connected = true, generation = 1, optionsGeneration = 1, scopeGeneration = 1;
-const manager = { request, send, connect: jest.fn(async () => {}), getSnapshot: () => ({ connected, appState: AppState.currentState, clientInstanceId: "device", generation, connectionOptionsGeneration: optionsGeneration, connectionScopeGeneration: scopeGeneration }),
+const manager = { request, send, connect: jest.fn(async () => {}), getSnapshot: () => ({ url: "wss://example.com/runner-ws", connected, appState: AppState.currentState, clientInstanceId: "device", generation, connectionOptionsGeneration: optionsGeneration, connectionScopeGeneration: scopeGeneration }),
   subscribe: ({ op }: { op: string }, handler: (message: RunnerWsMessage) => void) => { handlers.set(op, handler); return () => handlers.delete(op); },
   subscribeSnapshot: (handler: () => void) => { listeners.add(handler); return () => listeners.delete(handler); },
 } as unknown as RunnerWebSocketManager;
@@ -855,3 +855,46 @@ test("the shared voice registration survives a paste permission prompt without d
   expect(view.result.current.requests[0].status).toBe("active");
   stopVoice(); await view.unmount(); request.mockImplementation(defaultRequest); jest.useRealTimers();
 });
+
+test.each(["reconnect", "background", "unmount", "cancel", "invalidate", "duplicate", "unknown", "noKey", "plaintext"])(
+  "approved unlock is live only, never sends plain text or resumes after %s", async (cause) => {
+    const view = await renderHook(() => useBrowserControl(manager));
+    const unlock = { ...card(), developmentUnlock: "pin" };
+    await act(async () => {
+      emit("sync.result", { requests: [unlock] });
+      emit("request", { ...unlock, target: { kind: "computer" } });
+      emit("request", { ...unlock, developmentUnlock: true });
+    });
+    expect(view.result.current.requests).toEqual([]);
+    await act(async () => emit("request", unlock));
+    expect(view.result.current.requests).toEqual([unlock]);
+    const frame = jest.fn();
+    const stop = view.result.current.watch("one", frame);
+    const pinKey = "B".repeat(87) + "=", sealed = "A".repeat(120);
+    if (cause !== "noKey") request.mockImplementationOnce(async () => ({
+      channel: "control", op: "browser.control.command.result", payload: { status: "active", pinKey },
+    }));
+    await act(async () => view.result.current.command("one", "start"));
+    if (cause === "unknown") request.mockRejectedValueOnce(new Error("timeout"));
+    await act(async () => {
+      view.result.current.input("one", { type: "text", text: "PRIVATE_FIELD" }, 1);
+      if (cause === "reconnect") { generation++; listeners.forEach((listener) => listener()); }
+      if (cause === "unmount") stop?.();
+      if (cause === "background") jest.mocked(AppState.addEventListener).mock.calls.at(-1)![1]("background");
+      if (cause === "cancel") await view.result.current.command("one", "cancel");
+      if (cause === "invalidate") emit("view_invalidated", { requestId: "one" });
+      const first = view.result.current.command("one", "submitPIN", cause === "plaintext" ? "123456" : sealed);
+      await view.result.current.command("one", "submitPIN", sealed);
+      await first;
+      emit("request", unlock);
+      emit("sync.result", { requests: [unlock] });
+      await view.result.current.command("one", "start");
+    });
+    const sent = cause === "duplicate" || cause === "unknown";
+    expect(request.mock.calls.map(([message]) => message.payload.action)).toEqual(sent ? ["start", "submitPIN"] : ["start"]);
+    expect(JSON.stringify([request.mock.calls, send.mock.calls])).not.toMatch(/PRIVATE_FIELD|123456/);
+    expect(view.result.current.requests[0].pinKey).toBeUndefined();
+    expect(JSON.stringify(view.result.current.requests)).not.toContain(sealed);
+    expect(view.result.current.requests[0].status).toBe(cause === "duplicate" ? "active" : "cancelled");
+    await view.unmount();
+  });

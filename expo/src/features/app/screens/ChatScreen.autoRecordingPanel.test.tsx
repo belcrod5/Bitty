@@ -10,6 +10,7 @@ import type { ConversationMessage } from "../types/appTypes";
 import { BrowserControlContext } from "../contexts/BrowserControlContext";
 import type { BrowserControlRequest } from "../hooks/useBrowserControl";
 
+jest.mock("react-native-gesture-handler/lib/commonjs/RNGestureHandlerModule", () => require("react-native-gesture-handler/lib/commonjs/mocks/mocks"));
 jest.mock("expo-image-picker", () => ({
   requestCameraPermissionsAsync: jest.fn(async () => ({ granted: true })),
   launchCameraAsync: jest.fn(async () => ({ canceled: false, assets: [{ uri: "file:///camera.jpg" }] })),
@@ -748,6 +749,24 @@ describe("ChatScreen voice input", () => {
     mockPanelSessionId = "session-1"; await screen.rerender(chat());
     expect(mockLegendListProps.current?.data[1].id).toBe("browser-control:one");
     await row.unmount(); await screen.unmount();
+  });
+
+  it("opens the approved keypad once outside the virtualized chat rows", async () => {
+    const unlock: BrowserControlRequest = { requestId: "unlock", scope: "desktop", status: "pending", label: "Control",
+      developmentUnlock: "pin", origin: "Mac全体", createdAt: "2026-11-26T00:01:00Z",
+      target: { kind: "session", sessionRef: { backendId: "codex", nativeSessionId: "session-1" }, cwd: "/workspace" } };
+    const controller = { requests: [unlock], typingRequestId: null, diagnose: jest.fn(), requestDesktop: jest.fn(), command: jest.fn(), input: jest.fn(), ack: jest.fn(), failDisplay: jest.fn(), watch: jest.fn(() => () => {}) };
+    const chat = () => <BrowserControlContext.Provider value={{ ...controller }}><ChatScreen mode="mini_board_popup" panelId="panel-a" /></BrowserControlContext.Provider>;
+    const screen = await render(chat());
+    expect(screen.getByTestId("desktop-unlock")).toBeTruthy();
+    expect(mockLegendListProps.current?.data.some((item: { browserInput?: unknown }) => item.browserInput)).toBe(false);
+    controller.requests = [{ ...unlock, status: "active" }];
+    await screen.rerender(chat());
+    expect(controller.command.mock.calls).toEqual([["unlock", "start"]]);
+    controller.requests = [{ ...unlock, status: "completed" }];
+    await screen.rerender(chat());
+    expect(screen.queryByTestId("desktop-unlock")).toBeNull();
+    await screen.unmount();
   });
 
   it.each(["main", "mini_board_popup"] as const)("hides the %s composer only for its browser typing and restores the same draft", async (mode) => {

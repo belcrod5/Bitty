@@ -40,6 +40,7 @@ function historyContent(message) {
 }
 
 export function createPrivateRunnerAgentRuntime({
+  prepareDevelopment,
   claudeBinary,
   ownerSubjectId,
   mediaService,
@@ -292,6 +293,7 @@ export function createPrivateRunnerAgentRuntime({
     onRevoke: (workspace) => service?.cancelRunsInWorkspace(workspace),
   });
   service = createAgentService({
+    prepareDevelopment,
     mediaService,
     backends: [codexBackend, claudeBackend],
     operationStore: {

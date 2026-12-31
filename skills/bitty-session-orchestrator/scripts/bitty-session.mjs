@@ -35,6 +35,8 @@ const usage = `Usage:
   bitty-session.mjs team-disconnect --session <peer> [--backend <id>]
   bitty-session.mjs board-attention --context <context>
   bitty-session.mjs goal --context <context>
+  bitty-session.mjs desktop begin --context <context> --reason <reason>
+  bitty-session.mjs desktop end --context <context>
   bitty-session.mjs board-apply < board-ops.json
   bitty-session.mjs board-remove --session <id> [--backend <id>] [--cwd <path>]
   bitty-session.mjs models --backend <id>
@@ -419,12 +421,21 @@ async function main() {
   const [command, ...args] = process.argv.slice(2);
   if (!command || command === "help" || command === "--help") return console.log(usage);
   socketPath = await resolveControlSocket(repoRoot);
-  const subcommand = command === "control" ? args.shift() : null;
+  const subcommand = command === "control" || command === "desktop" ? args.shift() : null;
   const opts = options(args);
   const token = await auth();
   let result;
   if (command === "control") {
     result = await control(token, subcommand, opts);
+  } else if (command === "desktop") {
+    if (!["begin", "end"].includes(subcommand)) throw new Error(usage);
+    const begin = subcommand === "begin";
+    assertOptions(opts, begin ? ["--context", "--reason"] : ["--context"]);
+    result = await http(token, "/app-control/desktop", null, {
+      method: "POST", body: JSON.stringify({ operation: subcommand, context: required(opts, "--context"),
+        ...(begin ? { reason: required(opts, "--reason") } : {}) }),
+    }, begin ? 210_000 : 45_000);
+    if (result.status !== (begin ? "active" : "relocked")) process.exitCode = 1;
   } else if (command === "orchestrators") {
     assertOptions(opts, []);
     result = await listOrchestrators(token);
@@ -516,7 +527,7 @@ async function main() {
 }
 
 main().catch((error) => {
-  if (["control", "goal"].includes(process.argv[2])) console.log(JSON.stringify(error.result || { status: "failed", error: String(error.message || error) }));
+  if (["control", "goal", "desktop"].includes(process.argv[2])) console.log(JSON.stringify(error.result || { status: "failed", error: String(error.message || error) }));
   else console.error(String(error.message || error));
   process.exitCode = 1;
 });

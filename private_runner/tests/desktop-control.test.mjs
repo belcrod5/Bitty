@@ -149,3 +149,117 @@ test("cancellation during authenticate waits for cleanup and never starts the la
   const opening = prepareDesktopControl(target, { connect: f.connect, signal: controller.signal }); await tick(); controller.abort();
   await assert.rejects(opening); assert.deepEqual(f.messages.map((m) => m.method), ["authenticate", "stop"]); assert.equal(f.socket.destroyed, true);
 });
+
+function developmentConnection(reply) {
+  return connection((request) => reply?.(request) ?? {
+    result: request.method === "authenticate" ? { protocolVersion: 3, development: true }
+      : request.method === "beginDevelopment" ? { unlocked: true } : { stopped: true, relocked: true },
+  });
+}
+
+test("development is a distinct single native operation with a confirmed relock, never a manual viewer", async () => {
+  const f = developmentConnection();
+  const lease = await prepareDesktopControl(target, { connect: f.connect, development: true });
+  assert.deepEqual(Object.keys(lease), ["close"]);
+  await Promise.all([lease.close(), lease.close()]);
+  assert.deepEqual(f.messages.map((m) => m.method), ["authenticate", "beginDevelopment", "stop"]);
+  assert.equal(f.messages[1].sessionId, f.messages[2].sessionId);
+});
+
+test("development requires capability and accepts only a positive unlock for the issued session", async () => {
+  const old = connection();
+  await assert.rejects(prepareDesktopControl(target, { connect: old.connect, development: true }), { code: "desktop_app_update_required" });
+  assert.deepEqual(old.messages.map((m) => m.method), ["authenticate", "stop"]);
+  for (const reply of [{ result: {} }, { sessionId: null, result: { unlocked: true } }]) {
+    const f = developmentConnection((m) => m.method === "beginDevelopment" ? reply : undefined);
+    await assert.rejects(prepareDesktopControl(target, { connect: f.connect, development: true }));
+    assert.equal(f.messages.at(-1).method, "stop");
+  }
+});
+
+test("an ordinary stop ACK does not confirm a development relock, including when cancelled during wake", async () => {
+  for (const pending of [false, true]) {
+    const ready = Promise.withResolvers(), controller = new AbortController();
+    const f = developmentConnection((m) => {
+      if (m.method === "stop") return { result: { stopped: true } };
+      if (pending && m.method === "beginDevelopment") { ready.resolve(); return false; }
+    });
+    const opened = prepareDesktopControl(target, { connect: f.connect, development: true, signal: controller.signal });
+    if (pending) {
+      await ready.promise;
+      controller.abort();
+      await assert.rejects(opened, { stopUnconfirmed: true });
+    } else await assert.rejects((await opened).close(), { stopUnconfirmed: true });
+    assert.equal(f.messages.filter((m) => m.method === "stop").length, 1);
+  }
+});
+
+test("development rejects unsolicited local input errors and never forwards a native frame", async () => {
+  for (const type of ["error", "frame"]) {
+    const f = developmentConnection();
+    let interrupted = 0;
+    const lease = await prepareDesktopControl(target, { connect: f.connect, development: true,
+      onInvalidated: () => interrupted++, onFrame: () => assert.fail() });
+    f.emit({ sessionId: f.messages[1].sessionId, type });
+    await lease.close();
+    assert.equal(interrupted, 1);
+    assert.equal(f.messages.at(-1).method, "stop");
+  }
+});
+
+test("only an explicit pre-wake refusal from this session exempts relock evidence", async () => {
+  for (const [reply, unconfirmed] of [
+    [{ error: { code: "desktop_control_busy", attempted: false } }, false],
+    [{ error: { code: "desktop_control_busy" } }, true],
+    [{ error: { attempted: false }, sessionId: "foreign" }, true],
+    [{ error: { attempted: false }, result: { unlocked: true } }, true],
+  ]) {
+    const f = developmentConnection((m) => m.method === "beginDevelopment" ? { result: undefined, ...reply } : m.method === "stop" ? { result: { stopped: true } } : undefined);
+    await assert.rejects(prepareDesktopControl(target, { connect: f.connect, development: true }),
+      (error) => Boolean(error.stopUnconfirmed) === unconfirmed);
+    assert.equal(f.messages.at(-1).method, "stop");
+  }
+});
+
+test("PIN entry requires native support and never falls back to manual control", async () => {
+  const f = developmentConnection();
+  await assert.rejects(prepareDesktopControl(target, { connect: f.connect, onDevelopmentReady: () => assert.fail() }),
+    { code: "desktop_app_update_required" });
+  assert.deepEqual(f.messages.map((m) => m.method), ["authenticate", "stop"]);
+});
+
+test("PIN handoff requires one sealed submission and relock evidence without a remote viewer", async () => {
+  const pinKey = "B".repeat(87) + "=", sealed = "A".repeat(120);
+  for (const mode of ["ok", "missing relock", "premature", "frame"]) {
+    const f = connection((m) => m.method === "authenticate" ? { result: { protocolVersion: 3, developmentPIN: true } }
+      : m.method === "startDevelopmentPIN" ? { result: { pinKey } }
+      : m.method === "submitDevelopmentPIN" ? { result: { submitted: true } }
+      : { result: { stopped: true, relocked: mode !== "missing relock" } });
+    let ready = 0, interrupted = 0;
+    const owner = await prepareDesktopControl(target, { connect: f.connect, onDevelopmentReady: () => ready++,
+      onInvalidated: () => interrupted++, onFrame: () => assert.fail("no frames during PIN entry") });
+    assert.equal(await owner.start(), pinKey);
+    const { sessionId } = f.messages[1];
+    await owner.ack(1);
+    await assert.rejects(owner.input({ type: "key", key: "Enter" }, 1));
+    await assert.rejects(owner.submitPIN("123456"));
+    if (mode === "premature" || mode === "frame") {
+      f.emit({ type: mode === "premature" ? "developmentReady" : "frame", sessionId });
+      assert.equal(interrupted, 1);
+      assert.equal(ready, 0);
+      await owner.close();
+      continue;
+    }
+    await owner.submitPIN(sealed);
+    await assert.rejects(owner.submitPIN(sealed));
+    f.emit({ type: "developmentReady", sessionId: "foreign" });
+    assert.equal(ready, 0);
+    f.emit({ type: "developmentReady", sessionId });
+    assert.equal(ready, 1);
+    assert.equal(f.socket.destroyed, false);
+    if (mode === "ok") await owner.close();
+    else await assert.rejects(owner.close(), { stopUnconfirmed: true });
+    assert.deepEqual(f.messages.map((m) => m.method), ["authenticate", "startDevelopmentPIN", "submitDevelopmentPIN", "stop"]);
+    assert.ok(f.messages.slice(1).every((message) => message.sessionId === sessionId));
+  }
+});

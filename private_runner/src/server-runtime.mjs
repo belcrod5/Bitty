@@ -1598,6 +1598,7 @@ const orchestratorActivity = createOrchestratorActivity({ broadcast: (payload) =
   }
 }, log: RUNNER_LOG_REQUESTS ? (message) => console.log(message) : null });
 const agentRuntime = createPrivateRunnerAgentRuntime({
+  prepareDevelopment: (options) => browserControlService.prepareDevelopment(options),
   mediaService, mediaNativeStoreId: CODEX_HOME,
   claudeBinary: AGENT_CLAUDE_BINARY, ownerSubjectId: runnerLoginService.ownerSubjectId, dynamicTools: calendarConversationDynamicTools(), handleDynamicTool: dispatchCalendarTool,
   stores: {
@@ -1687,6 +1688,7 @@ if (!RUNNER_SKIP_SERVER_START) {
   setInterval(runMaintenance, 60_000).unref();
 }
 const appControlService = createAppControlService({
+  isSessionActive: (sessionId) => runnerLoginService.isSessionActive(sessionId),
   sendEnvelope: sendRunnerWsEnvelope,
   validateTarget: async (target, context) => {
     if (target.kind === "session") {
@@ -1708,6 +1710,7 @@ const appControlService = createAppControlService({
 });
 const appControlHttpHandler = createAppControlHttpHandler({ service: appControlService,
   goalForActiveTurn: agentService.goalForActiveTurn,
+  desktopForActiveTurn: agentService.desktopForActiveTurn,
   json, readJsonBody, subjectId: agentOwnerSubjectId });
 const browserControlService = createBrowserControlService({ appControl: appControlService, sendEnvelope: sendRunnerWsEnvelope,
   onSessionControl: agentRuntime.setBrowserControlSession,

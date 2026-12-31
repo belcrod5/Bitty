@@ -896,3 +896,31 @@ test.each(["move", "multitouch", "drag", "cancel", "release", "outside", "invali
   expect(f.controller.input.mock.calls.filter(([, input]) => input.type === "contextmenu")).toEqual([]);
   await f.view.unmount();
 });
+
+test("approved unlock mounts a private PIN view only after Mac preflight, never the remote desktop", async () => {
+  const f = fixture();
+  const renderCard = (status: BrowserControlRequest["status"], fields: Partial<BrowserControlRequest> = {}) =>
+    <BrowserControlContext.Provider value={f.controller}>
+      <BrowserControlCard initiallyOpened request={{ ...card, status, developmentUnlock: "pin", ...fields }} />
+    </BrowserControlContext.Provider>;
+  const view = await render(renderCard("pending"));
+  expect(f.controller.command).toHaveBeenCalledWith("one", "start");
+  expect(view.queryByText("Macを開く")).toBeNull();
+  expect(view.queryByTestId("desktop-pin")).toBeNull();
+  await view.rerender(renderCard("active", { pinKey: "key" }));
+  expect(view.queryByTestId("browser-control-keyboard")).toBeNull();
+  expect(view.queryByLabelText("Macのメイン画面")).toBeNull();
+  const form = view.getByTestId("desktop-pin");
+  expect(form.props.pinKey).toBe("key");
+  await fireEvent(form, "sealed", { nativeEvent: { sealed: "ciphertext" } });
+  expect(f.controller.input).not.toHaveBeenCalled();
+  await view.rerender(renderCard("active", { pinSent: true }));
+  expect(view.queryByTestId("desktop-pin")).toBeNull();
+  await fireEvent.press(view.getByText("中止"));
+  expect(f.controller.command.mock.calls).toEqual([["one", "start"], ["one", "submitPIN", "ciphertext"], ["one", "cancel"]]);
+  await view.rerender(renderCard("failed", { pinSent: true }));
+  expect(view.getByText(/再送しません/)).toBeTruthy();
+  await view.rerender(renderCard("failed", { failureCode: "desktop_pin_unavailable" }));
+  expect(view.getByText(/PINを送信せずに/)).toBeTruthy();
+  await view.unmount();
+});

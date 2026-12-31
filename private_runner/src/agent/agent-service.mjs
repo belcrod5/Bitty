@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createDesktopDevelopment } from "./desktop-development.mjs";
 import { resolveSessionActivity } from "../llm-session-metadata.mjs";
 
 import {
@@ -128,6 +129,7 @@ export function createAgentService({
   now = () => new Date().toISOString(),
   generateRunId = () => `agent_run_${randomUUID()}`,
   onRunEvent,
+  prepareDevelopment,
   onNewRegularSession,
   onActiveSessionsChanged,
   beginSessionOperation,
@@ -207,6 +209,7 @@ export function createAgentService({
   }
 
   function acceptsAction(subscriber, action) {
+    if (action.development) return subscriber.actionScope === "user_input" && action.development.accepts(subscriber.actionConsumerId);
     const kind = String(action.payload.kind || "");
     // Free-form input is only for the composer. It never represents a pending question or approval.
     if (kind === "turn_input") return Boolean(subscriber.actionConsumerId && subscriber.actionScope === "user_input");
@@ -520,6 +523,7 @@ export function createAgentService({
   async function finish(run, outcome, error = null) {
     if (run.terminal) return run.result;
     run.state = "finalizing";
+    const desktop = run.development && await run.development.end();
     run.appControl?.finish?.();
     for (const request of run.activeActions.values()) {
       publish(run, "action.resolved", {
@@ -531,7 +535,11 @@ export function createAgentService({
     const nativeActivity = String(error?.nativeActivity || "");
     const nativeNotStarted = !run.nativeStartAttempted || nativeActivity === "not_started";
     const nativeKnownStopped = nativeNotStarted || outcome === "completed" || outcome === "interrupted" || nativeActivity === "stopped";
-    const finalOutcome = run.cancelRequested && nativeKnownStopped ? "interrupted" : outcome;
+    let finalOutcome = run.cancelRequested && nativeKnownStopped ? "interrupted" : outcome;
+    if (desktop?.status === "relock_unconfirmed") {
+      finalOutcome = "failed";
+      error = agentError("operation_status_unknown", "Macの再ロックを確認できません。画面の状態を確認してください。");
+    }
     if (run.mediaInput && (!run.mediaInput.existing || run.nativeStartAttempted)) {
       const mediaOutcome = nativeNotStarted ? "not_started" : nativeKnownStopped ? finalOutcome : "unknown";
       await mediaService.finishInput({ owner: run.subjectId, operationId: run.clientOperationId,
@@ -620,6 +628,7 @@ export function createAgentService({
       }
       run.activeActions.set(requestId, {
         payload: { ...payload, requestId },
+        development: run.development?.question === payload ? run.development : null,
         shared: payload.kind === "user_input" || payload.kind === "turn_input",
         consumerId: null,
         claimState: null,
@@ -1004,6 +1013,7 @@ export function createAgentService({
     if (run.terminal) return { status: "already_terminal", result: run.result };
     if (!run.cancelRequested) {
       run.cancelRequested = true;
+      void run.development?.end();
       run.appControl?.finish?.();
       run.state = "cancelling";
       run.abortController.abort();
@@ -1065,6 +1075,7 @@ export function createAgentService({
     }
     const priorClaimState = action.claimState;
     action.claimState = "responding";
+    if (action.development) return action.development.answer(result);
     try {
       await registry.get(run.backendId).respondToAction({
         runId: run.runId,
@@ -1281,6 +1292,20 @@ export function createAgentService({
     sessionForActiveTurn(contextId, subjectId) {
       return activeRunForContext(contextId, subjectId)?.sessionRef ?? null;
     },
+    async desktopForActiveTurn({ context, operation, reason }, subjectId, caller) {
+      const run = activeRunForContext(context, subjectId);
+      if (!run?.regularChat || !run.nativeStarted || run.backendId !== "codex") return { status: "context_expired" };
+      if (operation === "end") return run.development?.end() ?? { status: "unavailable" };
+      if (operation !== "begin" || run.development || !prepareDevelopment) return { status: "request_unavailable" };
+      const origin = run.appControl.developmentOrigin?.();
+      if (!origin || origin.signal.aborted || caller.aborted) return { status: "context_expired" };
+      run.development = createDesktopDevelopment({
+        origin, threadId: run.sessionRef.nativeSessionId, caller, reason, prepare: prepareDevelopment,
+        emit: (type, payload) => emitFromBackend(run, type, payload),
+        interrupt: () => { void interrupt(run.runId, { subjectId }).catch(() => log.warn("[agent] desktop interruption failed")); },
+      });
+      return run.development.begin();
+    },
     goalForActiveTurn(contextId, subjectId) {
       const run = activeRunForContext(contextId, subjectId);
       if (!run?.regularChat || run.backendId !== "codex" || !run.appControl.isActive?.()) {
@@ -1294,7 +1319,7 @@ export function createAgentService({
       if (run && run.subjectId === subjectId && run.clientOperationId === clientOperationId
         && run.requestHash === requestHash) {
         return { runId: run.runId, sessionRef: run.sessionRef, state: run.state,
-          actions: Array.from(run.activeActions.values(), (action) => action.payload), result: run.result };
+          actions: Array.from(run.activeActions.values()).filter((action) => !action.development).map((action) => action.payload), result: run.result };
       }
       const operation = await operationStore.inspect(subjectId, clientOperationId, requestHash);
       if (operation?.status === "existing" && operation.runId === runId && operation.result) {

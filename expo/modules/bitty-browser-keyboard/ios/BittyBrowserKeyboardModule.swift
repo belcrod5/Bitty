@@ -1,5 +1,6 @@
 import ExpoModulesCore
 import UIKit
+import Security
 
 public class BittyBrowserKeyboardModule: Module {
   public func definition() -> ModuleDefinition {
@@ -12,6 +13,105 @@ public class BittyBrowserKeyboardModule: Module {
       Prop("foregroundColor") { (view: BittyBrowserKeyboardView, color: UIColor) in view.foregroundColor = color }
       OnViewDidUpdateProps { (view: BittyBrowserKeyboardView) in view.updateFocus() }
     }
+    View(CardPINView.self) {
+      Events("onSealed")
+      Prop("pinKey") { (view: CardPINView, key: String) in view.configure(key) }
+    }
+  }
+}
+
+// Only ciphertext leaves this view. No text field, pasteboard, keyboard suggestions or JS draft.
+final class CardPINView: ExpoView {
+  let onSealed = EventDispatcher()
+  private var publicKey: SecKey?
+  private var configured = false
+  private var digits = Data()
+  private let maskedDigits = UILabel()
+  private let submit = UIButton(type: .system)
+  private let rows = UIStackView()
+
+  required init(appContext: AppContext? = nil) {
+    super.init(appContext: appContext)
+    backgroundColor = .systemBackground
+    rows.axis = .vertical
+    rows.distribution = .fillEqually
+    rows.spacing = 6
+    addSubview(rows)
+    maskedDigits.font = .monospacedDigitSystemFont(ofSize: 22, weight: .medium)
+    maskedDigits.textAlignment = .center
+    rows.addArrangedSubview(maskedDigits)
+    for keys in [["1","2","3"], ["4","5","6"], ["7","8","9"], ["削除","0",""]] {
+      let row = UIStackView()
+      row.spacing = 6
+      row.distribution = .fillEqually
+      for key in keys {
+        let button = UIButton(type: .system)
+        button.configuration = .tinted()
+        button.setTitle(key, for: .normal)
+        button.isEnabled = !key.isEmpty
+        button.alpha = key.isEmpty ? 0 : 1
+        button.addAction(UIAction { [weak self] _ in self?.press(key) }, for: .touchUpInside)
+        row.addArrangedSubview(button)
+      }
+      rows.addArrangedSubview(row)
+    }
+    submit.configuration = .filled()
+    submit.setTitle("承認して送信", for: .normal)
+    submit.addAction(UIAction { [weak self] _ in self?.send() }, for: .touchUpInside)
+    rows.addArrangedSubview(submit)
+    NotificationCenter.default.addObserver(self, selector: #selector(discard),
+                                           name: UIApplication.willResignActiveNotification, object: nil)
+    refresh()
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    rows.frame = bounds
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window == nil { discard() }
+  }
+
+  func configure(_ encoded: String) {
+    guard !configured else { return }
+    configured = true
+    let attrs = [kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeyClass: kSecAttrKeyClassPublic] as CFDictionary
+    guard let data = Data(base64Encoded: encoded), data.count == 65,
+          let key = SecKeyCreateWithData(data as CFData, attrs, nil) else { onSealed(["sealed": ""]); return }
+    publicKey = key
+    refresh()
+  }
+
+  private func refresh() {
+    maskedDigits.text = String(repeating: "●", count: digits.count) + String(repeating: "○", count: max(0, 6 - digits.count))
+    maskedDigits.accessibilityLabel = "\(digits.count)桁入力済み"
+    submit.isEnabled = publicKey != nil && (6...16).contains(digits.count)
+    rows.isUserInteractionEnabled = publicKey != nil
+  }
+
+  private func press(_ key: String) {
+    guard publicKey != nil, window != nil, UIApplication.shared.applicationState == .active else { return }
+    if key == "削除" {
+      if !digits.isEmpty { digits.removeLast() }
+    } else if let digit = key.utf8.first, digits.count < 16 { digits.append(digit) }
+    refresh()
+  }
+
+  @objc private func discard() {
+    publicKey = nil
+    digits.resetBytes(in: digits.indices)
+    digits.removeAll()
+    refresh()
+  }
+
+  private func send() {
+    guard let key = publicKey, (6...16).contains(digits.count), window != nil,
+          UIApplication.shared.applicationState == .active else { return }
+    let data = SecKeyCreateEncryptedData(key, .eciesEncryptionStandardX963SHA256AESGCM, digits as CFData, nil) as Data?
+    discard()
+    onSealed(["sealed": data?.base64EncodedString() ?? ""])
   }
 }
 

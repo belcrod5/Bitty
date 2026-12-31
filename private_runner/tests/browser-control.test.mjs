@@ -408,6 +408,7 @@ test("desktop cards explicitly identify their broader scope and reserve the Mac 
   const f = fixture(t); f.body.target = { kind: "desktop", label: "Macを操作" };
   await f.service.request("owner", f.body);
   const card = f.sent.find((m) => m.op === "browser.control.request").payload;
+  assert.equal(card.developmentUnlock, undefined);
   assert.equal(card.scope, "desktop"); assert.equal(card.origin, "Mac全体"); assert.equal(f.prepared(), 0);
   await assert.rejects(f.service.request("owner", { ...f.body, requestId: randomUUID(), target }), { code: "desktop_control_busy" });
   await assert.rejects(f.service.request("owner", { ...f.body, requestId: randomUUID() }), { code: "desktop_control_busy" });
