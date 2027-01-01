@@ -2098,13 +2098,18 @@ describe("ChatScreen voice input", () => {
     await fireEvent(input, "blur");
     for (const label of tools) expect(screen.getByLabelText(label)).toBeVisible();
     expect(screen.queryByLabelText("入力欄を全画面表示")).toBeNull();
-    expect(input).toHaveStyle({ maxHeight: 42, color: "transparent" });
-    expect(screen.getByText("あいうえお かきくけこ").props.numberOfLines).toBe(1);
+    const { controlTextPrimary, surface } = VISUAL_THEMES.standard.colors;
+    expect(input).toHaveStyle({ maxHeight: 42, color: controlTextPrimary });
+    const preview = screen.getByText("あいうえお かきくけこ");
+    expect(preview.props.numberOfLines).toBe(1);
+    expect(preview.props.pointerEvents).toBe("none");
+    expect(preview).toHaveStyle({ backgroundColor: surface });
     expect(input.props.value).toBe(draft);
     expect(screen.getByLabelText("送信")).toHaveTextContent("caret-forward");
 
     await fireEvent(input, "focus");
-    expect(input).toHaveStyle({ maxHeight: 160 });
+    expect(input).toHaveStyle({ maxHeight: 160, color: controlTextPrimary });
+    expect(input).toBeVisible();
     expect(screen.queryByText("あいうえお かきくけこ")).toBeNull();
     expect(input.props.value).toBe(draft);
     await fireEvent.changeText(input, "");
@@ -2870,6 +2875,8 @@ test("speed menu follows model support and falls back from unsupported saved Ult
     mockPanelServiceTier = "fast";
     await screen.rerender(chat());
     expect(inputBackground()).toBe(themeId === "standard" ? "#fff2cc" : VISUAL_THEMES[themeId].colors.surfaceActionSelected);
+    expect(screen.getByText("keep this draft")).toHaveStyle({ backgroundColor: inputBackground() });
+    expect(screen.getByTestId("chat-composer-input")).toHaveStyle({ color: VISUAL_THEMES[themeId].colors.controlTextPrimary });
     expect(StyleSheet.flatten(screen.getByRole("button", { name: "速度設定を開く: Fast" }).props.style).backgroundColor)
       .toBe(VISUAL_THEMES[themeId].tones.warning.background);
     expect(screen.getByText("Fast")).toBeTruthy();
