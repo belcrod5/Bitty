@@ -1,10 +1,9 @@
-import { selectableQuestionMessage } from "../utils/sessionRuntimeStatus";
 import { parseSlashCommandInput } from "../utils/statusText";
 import { useRunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketContext";
 import { renameCallerFromChat } from "../../callerId/renameCallerFromChat";
 import { useChatMediaDraft } from "../hooks/useChatMediaDraft";
 import { useChatMediaSnapshot } from "../hooks/useChatMediaSnapshot";
-import { useChatUserInput } from "../hooks/useChatUserInput";
+import { useChatUserInput, useOptionalQuestion } from "../hooks/useChatUserInput";
 import { ChatQuestionPanel } from "../components/ChatQuestionPanel";
 import { ReplyQuestions } from "../components/ReplyQuestions";
 import { ChatMediaImages } from "../components/ChatMediaImages";
@@ -651,7 +650,7 @@ export function ChatScreen({
   const submittingReply = sendingReply && sendingReply.runId === replyRequest?.runId;
   const canReply = draftReady && userInput.connected && !mediaDraft.unknown && !mediaDraft.images.length && !submittingReply;
   const blockingRequest = userInput.requests[0];
-  const questionMessage = selectableQuestionMessage(allConversationMessagesForView, replyRequest);
+  const { questionMessage, answeringQuestion, skipQuestion } = useOptionalQuestion(chatIdentity, allConversationMessagesForView, replyRequest);
   const canShowQuestion = !blockingRequest && !historyPending && (!replyLoadingForView || !!replyRequest?.itemId);
   const pinnedQuestion = canShowQuestion ? questionMessage : undefined;
   const canSendTurnInput = !!replyRequest && canReply && hasComposerTextForView;
@@ -1328,7 +1327,7 @@ export function ChatScreen({
       const draft = replyDraftRef.current;
       if (draft.scope !== replyDraftScope) return;
       onAccepted?.();
-      showChatBottomToast("assistant", replyRequest.itemId ? "回答を送信しました" : "追加の指示を送信しました");
+      showChatBottomToast("assistant", answeringQuestion ? "回答を送信しました" : "追加の指示を送信しました");
     } catch (error) {
       if (replyDraftRef.current.scope === replyDraftScope) {
         showChatBottomToast("assistant", error instanceof Error ? error.message : String(error));
@@ -1421,7 +1420,7 @@ export function ChatScreen({
     }
   } : undefined;
   const composerAction = canSendTurnInput
-    ? { icon: "arrow-up", label: replyRequest.itemId ? "回答を送信" : "追加の指示を送信", disabled: false, onPress: sendComposerText } as const
+    ? { icon: "arrow-up", label: answeringQuestion ? "回答を送信" : "追加の指示を送信", disabled: false, onPress: sendComposerText } as const
     : canStopLlmTurnForView
       ? { icon: "stop", label: "応答を停止", disabled: false, onPress: stopComposerTurn } as const
       : hasComposerTextForView
@@ -2731,6 +2730,7 @@ export function ChatScreen({
               <ChatQuestionPanel key={`${chatIdentity}:${questionMessage.id}`}
                 mode={replyRequest ? "async" : "followup"} questions={questionMessage.questions}
                 disabled={replyRequest ? !canReply : !draftReady || mediaDraft.unknown}
+                onSkip={submittingReply ? undefined : skipQuestion}
                 onSubmit={replyRequest ? sendTurnInput : sendQuestionAnswer} />
             </View>
           ) : null}

@@ -2,10 +2,40 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { randomUUID } from "expo-crypto";
 import type { UserInputRequest, UserInputResponse } from "../../codex/userInput";
 import type { RunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketManager";
+import type { ConversationMessage } from "../types/appTypes";
+import { selectableQuestionMessage } from "../utils/sessionRuntimeStatus";
 
 export type ChatUserInputRequest = UserInputRequest & { runId: string; subscriptionId: string };
 type PendingInput = ChatUserInputRequest | (Omit<ChatUserInputRequest, "questions"> & { itemId: string });
 const object = (value: unknown): Record<string, any> => value && typeof value === "object" ? value as Record<string, any> : {};
+
+// Only the latest question can be pinned. Share its dismissal across chat views for this app launch.
+const skippedByChat = new Map<string, { id: string; itemId?: string }>();
+const listeners = new Set<() => void>();
+function subscribeSkipped(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+export function useOptionalQuestion(
+  chatIdentity: string,
+  messages: readonly ConversationMessage[],
+  pending?: { threadId: string; itemId: string },
+) {
+  const last = useSyncExternalStore(subscribeSkipped, () => skippedByChat.get(chatIdentity));
+  const message = selectableQuestionMessage(messages, pending);
+  const itemId = message?.itemId || pending?.itemId;
+  const skipped = !!last && (last.id === message?.id || (!!itemId && last.itemId === itemId));
+  return {
+    questionMessage: skipped ? undefined : message,
+    answeringQuestion: !!pending?.itemId && !skipped,
+    skipQuestion() {
+      if (!message) return;
+      skippedByChat.set(chatIdentity, { id: message.id, itemId });
+      for (const notify of listeners) notify();
+    },
+  };
+}
 
 // The Runner owns pending requests. This subscription only projects the selected chat's snapshot and live changes.
 export function useChatUserInput(manager: RunnerWebSocketManager, backendId: string, sessionId: string) {
