@@ -1,6 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import type { ReplyQuestion } from "../../agent/questions";
 import type { UserInputQuestion, UserInputResponse } from "../../codex/userInput";
 import { useVisualTheme } from "../theme/VisualThemeContext";
@@ -51,13 +51,25 @@ export function ChatQuestionPanel(props: Props) {
   };
 
   return <View testID="chat-question-panel" style={[styles.panel, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-    <Pressable accessibilityRole="button" accessibilityState={{ expanded: !collapsed }}
-      onPress={() => setCollapsed(!collapsed)} style={styles.row}>
-      <View style={[styles.dot, { backgroundColor: props.mode === "blocking" ? colors.warningText : colors.primaryAction }]} />
-      <Text style={[muted, styles.fill]}>{status}</Text>
-      {count > 1 && <Text style={muted}>{answered}/{count} 回答済み</Text>}
-      <Ionicons name={collapsed ? "chevron-up" : "chevron-down"} size={18} color={muted.color} />
-    </Pressable>
+    <View style={styles.row}>
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded: !collapsed }}
+        onPress={() => setCollapsed(!collapsed)} style={[styles.row, styles.fill]}>
+        <View style={[styles.dot, { backgroundColor: props.mode === "blocking" ? colors.warningText : colors.primaryAction }]} />
+        <Text style={[muted, styles.fill]}>{status}</Text>
+        {count > 1 && <Text style={muted}>{answered}/{count} 回答済み</Text>}
+        <Ionicons name={collapsed ? "chevron-up" : "chevron-down"} size={18} color={muted.color} />
+      </Pressable>
+      {props.mode !== "blocking" && (
+        <Pressable accessibilityRole="button" accessibilityLabel={count > 1 ? "回答せずすべて閉じる" : "回答せず閉じる"}
+          disabled={sending || !props.onSkip} style={[styles.row, styles.center, styles.close]}
+          onPress={() => Alert.alert(count > 1 ? "回答せずにすべて閉じますか？" : "回答せずに閉じますか？", undefined, [
+            { text: "キャンセル", style: "cancel" },
+            { text: "閉じる", style: "destructive", onPress: props.onSkip },
+          ])}>
+          <Ionicons name="close" size={22} color={muted.color} />
+        </Pressable>
+      )}
+    </View>
     {!collapsed && <>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
         {props.questions.map((question, index) => {
@@ -109,12 +121,10 @@ export function ChatQuestionPanel(props: Props) {
             <Text style={[typography.body, { color: muted.color }]}>自由に入力</Text>
           </Pressable>
         )}
-        <Pressable accessibilityRole="button" disabled={props.mode === "blocking" ? blocked : sending || !props.onSkip}
-          style={[styles.row, styles.center]} onPress={props.mode === "blocking" ? () => void submit(true) : props.onSkip}>
-          <Text style={muted}>{props.mode === "blocking"
-            ? count > 1 ? "すべて見送る" : "見送る"
-            : count > 1 ? "回答せずすべて閉じる" : "回答せず閉じる"}</Text>
-        </Pressable>
+        {props.mode === "blocking" && <Pressable accessibilityRole="button" disabled={blocked}
+          style={[styles.row, styles.center]} onPress={() => void submit(true)}>
+          <Text style={muted}>{count > 1 ? "すべて見送る" : "見送る"}</Text>
+        </Pressable>}
       </ScrollView>
       {!!error && <Text accessibilityRole="alert" style={{ color: colors.dangerTextStrong }}>{error}</Text>}
       <Pressable accessibilityRole="button" accessibilityLabel={props.mode === "async" && !sending ? "質問パネルの回答を送信" : action}
@@ -129,6 +139,7 @@ export function ChatQuestionPanel(props: Props) {
 const styles = StyleSheet.create({
   panel: { borderWidth: 1, borderRadius: 16, paddingHorizontal: 14, marginBottom: 8, maxHeight: 420, flexShrink: 1 },
   row: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44 },
+  close: { width: 44 },
   dot: { width: 7, height: 7, borderRadius: 4 },
   content: { gap: 8, paddingBottom: 8 },
   question: { gap: 8 },

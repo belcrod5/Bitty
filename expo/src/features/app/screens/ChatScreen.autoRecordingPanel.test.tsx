@@ -1738,6 +1738,7 @@ describe("ChatScreen voice input", () => {
     expect(respond).toHaveBeenLastCalledWith(request, { answers: {
       a: { answers: ["Apple"] }, b: { answers: ["secret"] }, c: { answers: ["C"] },
     } });
+    expect(screen.queryByLabelText("回答せずすべて閉じる")).toBeNull();
     await fireEvent.press(screen.getByText("すべて見送る"));
     expect(respond).toHaveBeenLastCalledWith(request, { answers: {} });
     await screen.unmount();
@@ -1776,7 +1777,23 @@ describe("ChatScreen voice input", () => {
     const screen = await render(chat);
     await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "draft");
     await fireEvent.press(screen.getByLabelText("Which?: A"));
-    await fireEvent.press(screen.getByText("回答せず閉じる"));
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    try {
+      expect(screen.queryByText("回答せず閉じる")).toBeNull();
+      await fireEvent.press(screen.getByLabelText("回答せず閉じる"));
+      expect(alert.mock.calls[0][0]).toBe("回答せずに閉じますか？");
+      const cancel = alert.mock.calls[0][2]?.find((button) => button.style === "cancel");
+      expect(cancel?.text).toBe("キャンセル");
+      cancel?.onPress?.();
+      expect(screen.getByLabelText("Which?: A")).toBeChecked();
+      await fireEvent.press(screen.getByText("作業中・回答は任意"));
+      expect(screen.queryByLabelText("Which?: A")).toBeNull();
+      await fireEvent.press(screen.getByLabelText("回答せず閉じる"));
+      expect(alert).toHaveBeenCalledTimes(2);
+      await act(async () => { alert.mock.calls[1][2]?.find((button) => button.text === "閉じる")?.onPress?.(); });
+    } finally {
+      alert.mockRestore();
+    }
     expect(screen.queryByTestId("chat-question-panel")).toBeNull();
     expect(screen.getByText("A ・ 見送る")).toBeTruthy();
     expect(screen.getByLabelText("追加の指示を送信")).toBeEnabled();
@@ -1806,7 +1823,21 @@ describe("ChatScreen voice input", () => {
     mockPanelConversationMessages = [{ id: "skip-followup", role: "assistant", content: "First?",
       questions: [{ title: "First?" }, { title: "Second?" }] }];
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
-    await fireEvent.press(screen.getByText("回答せずすべて閉じる"));
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    try {
+      const close = screen.getByLabelText("回答せずすべて閉じる");
+      await fireEvent.press(close);
+      expect(alert.mock.calls[0][0]).toBe("回答せずにすべて閉じますか？");
+      alert.mock.calls[0][2]?.find((button) => button.style === "cancel")?.onPress?.();
+      await fireEvent.changeText(screen.getByLabelText("First?"), "partial answer");
+      await fireEvent.press(close);
+      alert.mock.calls[1][2]?.find((button) => button.style === "cancel")?.onPress?.();
+      expect(screen.getByLabelText("First?").props.value).toBe("partial answer");
+      await fireEvent.press(close);
+      await act(async () => { alert.mock.calls[2][2]?.find((button) => button.text === "閉じる")?.onPress?.(); });
+    } finally {
+      alert.mockRestore();
+    }
     expect(screen.queryByTestId("chat-question-panel")).toBeNull();
     expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
     expect(prepare).not.toHaveBeenCalled();
@@ -1896,7 +1927,7 @@ describe("ChatScreen voice input", () => {
     expect(screen.queryByLabelText("回答を送信")).toBeNull();
     expect(screen.getByLabelText("応答を停止")).toBeEnabled();
     expect(screen.getByLabelText("質問パネルの回答を送信")).toBeDisabled();
-    expect(screen.getByText("回答せず閉じる")).toBeDisabled();
+    expect(screen.getByLabelText("回答せず閉じる")).toBeDisabled();
     await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "next draft");
     mockChatInput.replyRequest = undefined;
     await act(async () => { accept(); });
