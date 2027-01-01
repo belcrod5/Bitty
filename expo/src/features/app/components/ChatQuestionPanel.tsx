@@ -7,7 +7,7 @@ import { useVisualTheme } from "../theme/VisualThemeContext";
 
 type Props = { disabled: boolean } & (
   | { mode: "blocking"; questions: UserInputQuestion[]; onSubmit: (response: UserInputResponse) => Promise<void> }
-  | { mode: "async" | "followup"; questions: ReplyQuestion[]; onSubmit: (text: string) => Promise<void> }
+  | { mode: "async" | "followup"; questions: ReplyQuestion[]; onSubmit: (text: string) => Promise<void>; onSkip: (() => void) | undefined }
 );
 
 export function ChatQuestionPanel(props: Props) {
@@ -109,10 +109,12 @@ export function ChatQuestionPanel(props: Props) {
             <Text style={[typography.body, { color: muted.color }]}>自由に入力</Text>
           </Pressable>
         )}
-        {props.mode === "blocking" && <Pressable accessibilityRole="button" disabled={blocked}
-          style={[styles.row, styles.center]} onPress={() => void submit(true)}>
-          <Text style={muted}>{count > 1 ? "すべて見送る" : "見送る"}</Text>
-        </Pressable>}
+        <Pressable accessibilityRole="button" disabled={props.mode === "blocking" ? blocked : sending || !props.onSkip}
+          style={[styles.row, styles.center]} onPress={props.mode === "blocking" ? () => void submit(true) : props.onSkip}>
+          <Text style={muted}>{props.mode === "blocking"
+            ? count > 1 ? "すべて見送る" : "見送る"
+            : count > 1 ? "回答せずすべて閉じる" : "回答せず閉じる"}</Text>
+        </Pressable>
       </ScrollView>
       {!!error && <Text accessibilityRole="alert" style={{ color: colors.dangerTextStrong }}>{error}</Text>}
       <Pressable accessibilityRole="button" accessibilityLabel={props.mode === "async" && !sending ? "質問パネルの回答を送信" : action}

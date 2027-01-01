@@ -18,7 +18,7 @@ jest.mock("expo-image-picker", () => ({
 }));
 jest.mock("../components/ChatMediaImages", () => ({ ChatMediaImages: () => null }));
 let mockChatInput: ReturnType<typeof import("../hooks/useChatUserInput").useChatUserInput> | undefined;
-jest.mock("../hooks/useChatUserInput", () => ({ useChatUserInput: (...args: unknown[]) =>
+jest.mock("../hooks/useChatUserInput", () => ({ ...jest.requireActual("../hooks/useChatUserInput"), useChatUserInput: (...args: unknown[]) =>
   mockChatInput || jest.requireActual("../hooks/useChatUserInput").useChatUserInput(...args) }));
 let mockMediaDraft: ReturnType<typeof import("../hooks/useChatMediaDraft").useChatMediaDraft> | undefined;
 jest.mock("../hooks/useChatMediaDraft", () => ({ useChatMediaDraft: (...args: unknown[]) =>
@@ -1765,6 +1765,54 @@ describe("ChatScreen voice input", () => {
     await screen.unmount();
   });
 
+  it("skips an optional question locally across turn completion and reopening, without skipping another chat or question", async () => {
+    const respond = jest.fn();
+    const question: ConversationMessage = { id: "codex-item-session-1-skip-live", role: "assistant", content: "Which?",
+      questions: [{ title: "Which?", options: ["A", "見送る"] }] };
+    mockChatInput = { connected: true, error: undefined, retry: jest.fn(), respond, requests: [], replyRequest: { ...replyRequest, itemId: "skip-live" } };
+    mockPanelResponding = mockRenderMessageRows = true;
+    mockPanelConversationMessages = [question];
+    const chat = <ChatScreen mode="mini_board_popup" panelId="panel-a" />;
+    const screen = await render(chat);
+    await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "draft");
+    await fireEvent.press(screen.getByLabelText("Which?: A"));
+    await fireEvent.press(screen.getByText("回答せず閉じる"));
+    expect(screen.queryByTestId("chat-question-panel")).toBeNull();
+    expect(screen.getByText("A ・ 見送る")).toBeTruthy();
+    expect(screen.getByLabelText("追加の指示を送信")).toBeEnabled();
+    expect(screen.getByTestId("chat-composer-input").props.value).toBe("draft");
+    expect(respond).not.toHaveBeenCalled();
+    expect(mockCancelReplyRequestForPanel).not.toHaveBeenCalled();
+    await screen.unmount();
+
+    mockPanelResponding = false;
+    mockChatInput.replyRequest = undefined;
+    mockPanelConversationMessages = [{ ...question, id: "restored", itemId: "skip-live" }];
+    const restored = await render(chat);
+    expect(restored.queryByTestId("chat-question-panel")).toBeNull();
+    mockPanelSessionId = "other-session";
+    await restored.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    expect(restored.getByLabelText("Which?: A")).toBeEnabled();
+    mockPanelSessionId = "session-1";
+    mockPanelConversationMessages = [question, { ...question, id: "next-question", itemId: "next-question" }];
+    await restored.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    expect(restored.getByLabelText("Which?: A")).toBeEnabled();
+    await restored.unmount();
+  });
+
+  it("skips all follow-up questions without sending an answer or touching attachments", async () => {
+    const prepare = jest.fn();
+    mockMediaDraft = { images: [{ uploadId: "i", mimeType: "image/png" }], managed: true, unknown: true, prepare } as unknown as typeof mockMediaDraft;
+    mockPanelConversationMessages = [{ id: "skip-followup", role: "assistant", content: "First?",
+      questions: [{ title: "First?" }, { title: "Second?" }] }];
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    await fireEvent.press(screen.getByText("回答せずすべて閉じる"));
+    expect(screen.queryByTestId("chat-question-panel")).toBeNull();
+    expect(mockSendReplyTranscriptForPanel).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+    await screen.unmount();
+  });
+
   it("sends the selected answers separately from the draft even when the turn ends before a retry", async () => {
     const respond = jest.fn().mockRejectedValueOnce(new Error("offline"));
     mockChatInput = { connected: true, error: undefined, retry: jest.fn(), respond, requests: [], replyRequest };
@@ -1848,6 +1896,7 @@ describe("ChatScreen voice input", () => {
     expect(screen.queryByLabelText("回答を送信")).toBeNull();
     expect(screen.getByLabelText("応答を停止")).toBeEnabled();
     expect(screen.getByLabelText("質問パネルの回答を送信")).toBeDisabled();
+    expect(screen.getByText("回答せず閉じる")).toBeDisabled();
     await fireEvent.changeText(screen.getByTestId("chat-composer-input"), "next draft");
     mockChatInput.replyRequest = undefined;
     await act(async () => { accept(); });
