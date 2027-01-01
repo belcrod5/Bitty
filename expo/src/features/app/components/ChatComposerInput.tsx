@@ -65,6 +65,8 @@ export function ChatComposerInput({
   const expanded = !focused;
   const preview = !focused && value ? value.replace(/[\r\n]+/g, " ") : "";
   const inputStyle = [styles.chatInput, showFullscreenButton && styles.chatComposerInputWithExpandButton];
+  // IME変換中に透明な文字色が残らないよう、プレビューの背景で入力内容を覆う。
+  const inputBackground = fastModeActive ? styles.chatComposerBackgroundFast : styles.chatComposerBackground;
   const imageButtonsWidth = styles.chatIconButton.width * (Platform.OS === "ios" ? 2 : 1);
   const revealStyle = useAnimatedStyle(() => ({
     maxWidth: withTiming(expanded ? imageButtonsWidth : 0, { duration: 200 }),
@@ -130,13 +132,13 @@ export function ChatComposerInput({
       </Reanimated.View>
       <View
         testID="chat-composer-input-wrapper"
-        style={[styles.chatComposerInputArea, fastModeActive && styles.chatInputWrapperFast]}
+        style={[styles.chatComposerInputArea, inputBackground]}
       >
         <TextInput
           {...pasteProps}
           testID="chat-composer-input"
           ref={inputRef}
-          style={[inputStyle, preview ? { maxHeight: styles.chatInput.minHeight, color: "transparent" } : null]}
+          style={[inputStyle, preview ? { maxHeight: styles.chatInput.minHeight } : null]}
           value={value}
           editable={editable}
           onChangeText={changeText}
@@ -167,7 +169,7 @@ export function ChatComposerInput({
           }}
         />
         {preview ? (
-          <Text pointerEvents="none" accessible={false} numberOfLines={1} style={[inputStyle, StyleSheet.absoluteFill]}>
+          <Text pointerEvents="none" accessible={false} numberOfLines={1} style={[inputStyle, StyleSheet.absoluteFill, inputBackground]}>
             {preview}
           </Text>
         ) : null}

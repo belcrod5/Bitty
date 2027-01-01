@@ -43,9 +43,6 @@ export function createChatComposerStyles(theme: VisualTheme) {
     paddingHorizontal: 10,
     paddingVertical: 8,
   },
-  chatInputWrapperFast: {
-    backgroundColor: theme.id === "cyberpunk" ? theme.colors.surfaceActionSelected : "#fff2cc",
-  },
   chatComposerRow: {
     flexDirection: "row",
     alignItems: "flex-end",
@@ -66,10 +63,16 @@ export function createChatComposerStyles(theme: VisualTheme) {
   chatComposerInputArea: {
     flex: 1,
     minWidth: 0,
+    overflow: "hidden",
     borderRadius: 12,
     borderWidth: theme.borders.thin,
     borderColor: theme.colors.border,
+  },
+  chatComposerBackground: {
     backgroundColor: theme.colors.surface,
+  },
+  chatComposerBackgroundFast: {
+    backgroundColor: theme.id === "cyberpunk" ? theme.colors.surfaceActionSelected : "#fff2cc",
   },
   chatComposerInputWithExpandButton: {
     // paddingではなくmarginで空ける: TextInput(NSTextView)のフレームがボタンの
