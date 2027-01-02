@@ -64,13 +64,13 @@ struct DesktopInputTests {
         } catch { precondition(error as? ControlFailure == .invalidCommand) }
         checks += 1
         let retina = DesktopFrame.captureSize(pixelWidth: 2880, pixelHeight: 1800)
-        precondition(retina.width == 2560 && retina.height == 1600)
+        precondition(retina.width == 1920 && retina.height == 1200)
         checks += 1
         let large = DesktopFrame.captureSize(pixelWidth: 5120, pixelHeight: 2880)
-        precondition(large.width == 2560 && large.height == 1440)
+        precondition(large.width == 1920 && large.height == 1080)
         checks += 1
         let portrait = DesktopFrame.captureSize(pixelWidth: 2160, pixelHeight: 3840)
-        precondition(portrait.width == 1080 && portrait.height == 1920)
+        precondition(portrait.width == 810 && portrait.height == 1440)
         checks += 1
         let small = DesktopFrame.captureSize(pixelWidth: 800, pixelHeight: 600)
         precondition(small.width == 800 && small.height == 600)

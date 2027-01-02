@@ -903,6 +903,27 @@ test.each(["reconnect", "background", "unmount", "cancel", "invalidate", "duplic
     await view.unmount();
   });
 
+test("Computer uses the manual PIN once, then backgrounding releases the button without re-opening", async () => {
+  const view = await renderHook(() => useBrowserControl(manager));
+  await act(async () => emit("request", { ...card(), target: { kind: "computer" } }));
+  view.result.current.watch("one", jest.fn());
+  const pinKey = "B".repeat(87) + "=";
+  request.mockImplementationOnce(async () => ({ channel: "control", op: "browser.control.command.result", payload: { status: "active", pinKey } }));
+  await act(async () => view.result.current.command("one", "startRemote"));
+  expect(view.result.current.requests[0].pinKey).toBe(pinKey);
+  await act(async () => view.result.current.command("one", "submitPIN", "A".repeat(120)));
+  expect(view.result.current.requests[0].status).toBe("active");
+  const change = jest.mocked(AppState.addEventListener).mock.calls.at(-1)![1];
+  await act(async () => { AppState.currentState = "background"; change("background"); });
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ payload: { action: "cancel", requestId: "one" } }));
+  await act(async () => { AppState.currentState = "active"; change("active"); });
+  await act(async () => emit("resolved", { requestId: "one", status: "failed", failureCode: "desktop_relock_unconfirmed", controlId: request.mock.calls[0][0].payload.controlId }));
+  expect(view.result.current.requests[0]).toMatchObject({ status: "failed", failureCode: "desktop_relock_unconfirmed", canReopen: false });
+  await act(async () => view.result.current.command("one", "startRemote"));
+  expect(request.mock.calls.map(([message]) => message.payload.action)).toEqual(["startRemote", "submitPIN"]);
+  await view.unmount();
+});
+
 test("manual PIN keeps the same viewer through an early frame and never auto-resumes after unlock", async () => {
   jest.useFakeTimers();
   const view = await renderHook(() => useBrowserControl(manager));
@@ -1031,16 +1052,16 @@ test("a delayed relock warning survives pause and sync, but cannot cancel a new 
   await view.unmount();
 });
 
-test("plain WS keeps legacy start and refuses PIN challenges and terminal reopen", async () => {
+test.each([card(), { ...card(), target: { kind: "computer" } }])("plain WS keeps legacy start and refuses PIN challenges and terminal reopen for $target.kind", async (entry) => {
   const snapshot = manager.getSnapshot();
   jest.spyOn(manager, "getSnapshot").mockReturnValue({ ...snapshot, url: "ws://example.com/runner-ws" });
   const view = await renderHook(() => useBrowserControl(manager));
-  await act(async () => emit("request", card()));
+  await act(async () => emit("request", entry));
   view.result.current.watch("one", jest.fn());
   request.mockImplementationOnce(async () => ({ channel: "control", op: "browser.control.command.result", payload: { status: "active", pinKey: "B".repeat(87) + "=" } }));
   await act(async () => view.result.current.command("one", "startRemote"));
   expect(view.result.current.requests[0].pinKey).toBeUndefined();
-  await act(async () => emit("sync.result", { requests: [{ ...card(), status: "completed" }] }));
+  await act(async () => emit("sync.result", { requests: [{ ...entry, status: "completed" }] }));
   expect(view.result.current.requests[0].canReopen).toBe(false);
   await act(async () => view.result.current.command("one", "startRemote"));
   expect(request.mock.calls.map(([message]) => message.payload.action)).toEqual(["start"]);

@@ -118,7 +118,9 @@ private final class ControlSession {
     var canView: Bool { active && connection.canSubmit && connection.unlock?.allowsViewer == true }
     var stream: SCStream?
     var frameID = 0
-    var pendingFrame: (id: Int, frame: DisplayedFrame)?
+    var pendingFrames: [Int: DisplayedFrame] = [:]
+    var latestFrame: (image: CIImage, metadata: DisplayedFrame)?
+    var encoding = false
     var displayed: [Int: DisplayedFrame] = [:]
     var deadline = ProcessInfo.processInfo.systemUptime + 10
     var mouseDown = false
@@ -149,7 +151,8 @@ private final class ControlSession {
         active = false
         focusRevision = UUID().uuidString
         event("focus", ["focus": ["editable": false, "multiline": false, "kind": "text", "focusRevision": focusRevision]])
-        pendingFrame = nil
+        pendingFrames.removeAll()
+        latestFrame = nil
         displayed.removeAll()
         releaseMouse()
         let previous = stream
@@ -488,11 +491,13 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
                     guard current.geometry == DisplayGeometry() else { throw ControlFailure.staleFrame }
                     if method == "ack" {
                         guard Set(message.keys) == ["id", "method", "sessionId", "frameId"] else { throw ControlFailure.invalidCommand }
-                        if let pending = current.pendingFrame, pending.id == frameID {
-                            current.displayed[frameID] = pending.frame
+                        if let pending = current.pendingFrames[frameID] {
+                            // A viewer can skip an older frame. Only the one actually rendered permits input.
+                            current.pendingFrames = current.pendingFrames.filter { $0.key > frameID }
+                            current.displayed[frameID] = pending
                             if current.displayed.count > 16, let oldest = current.displayed.keys.min() { current.displayed.removeValue(forKey: oldest) }
-                            current.pendingFrame = nil
-                            current.deadline = .infinity
+                            current.deadline = current.pendingFrames.isEmpty ? .infinity : ProcessInfo.processInfo.systemUptime + 10
+                            sendNextFrame(current)
                         }
                     } else {
                         guard Set(message.keys) == ["id", "method", "sessionId", "frameId", "input"],
@@ -583,7 +588,7 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
         let size = DesktopFrame.captureSize(pixelWidth: current.geometry.pixelWidth, pixelHeight: current.geometry.pixelHeight)
         configuration.width = size.width
         configuration.height = size.height
-        configuration.minimumFrameInterval = CMTime(value: 1, timescale: 15)
+        configuration.minimumFrameInterval = CMTime(value: 1, timescale: 30)
         configuration.queueDepth = 3
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
         configuration.showsCursor = true
@@ -644,27 +649,44 @@ final class DesktopApp: NSObject, NSApplicationDelegate, SCStreamOutput, SCStrea
     }
 
     private func frame(_ sample: CMSampleBuffer, _ stream: SCStream) {
-        guard let current = session, current.canView, current.stream === stream, current.pendingFrame == nil,
+        guard let current = session, current.canView, current.stream === stream,
               current.geometry == DisplayGeometry(), sample.isValid,
               let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let status = attachments.first?[.status] as? Int, status == SCFrameStatus.complete.rawValue,
               let buffer = CMSampleBufferGetImageBuffer(sample) else { return }
-        let image = CIImage(cvPixelBuffer: buffer)
-        let encoded: DesktopFrame
-        do {
-            guard let cgImage = imageContext.createCGImage(image, from: image.extent) else { throw ControlFailure.unavailable }
-            encoded = try DesktopFrame(cgImage)
-        } catch {
-            DesktopDiagnostic.record(.frameEncode, error: error)
-            current.event("error", ["code": "desktop_control_unavailable"])
-            stopViewer(current.connection)
-            return
-        }
-        current.frameID += 1
         let focus = updateFocus(current)
-        current.pendingFrame = (current.frameID, DisplayedFrame(geometry: current.geometry, focus: focus, focusRevision: current.focusRevision))
-        current.deadline = ProcessInfo.processInfo.systemUptime + 10
-        current.event("frame", ["frameId": current.frameID, "data": encoded.jpeg.base64EncodedString(), "width": encoded.width, "height": encoded.height])
+        current.latestFrame = (CIImage(cvPixelBuffer: buffer),
+            DisplayedFrame(geometry: current.geometry, focus: focus, focusRevision: current.focusRevision))
+        sendNextFrame(current)
+    }
+
+    private func sendNextFrame(_ current: ControlSession) {
+        // Allow one transfer to overlap the phone's decode. Keep only the latest
+        // complete sample when both slots are occupied, even if motion stops.
+        guard current.pendingFrames.count < 2, !current.encoding, let next = current.latestFrame else { return }
+        current.latestFrame = nil
+        current.encoding = true
+        Task {
+            let encoded: DesktopFrame
+            do {
+                encoded = try await DesktopFrame(next.image, context: imageContext)
+            } catch {
+                current.encoding = false
+                guard session === current, current.canView else { return }
+                DesktopDiagnostic.record(.frameEncode, error: error)
+                current.event("error", ["code": "desktop_control_unavailable"])
+                stopViewer(current.connection)
+                return
+            }
+            current.encoding = false
+            guard session === current, current.canView else { return }
+            guard current.geometry == DisplayGeometry() else { checkSession(); return }
+            current.frameID += 1
+            if current.pendingFrames.isEmpty { current.deadline = ProcessInfo.processInfo.systemUptime + 10 }
+            current.pendingFrames[current.frameID] = next.metadata
+            current.event("frame", ["frameId": current.frameID, "data": encoded.jpeg.base64EncodedString(), "width": encoded.width, "height": encoded.height])
+            sendNextFrame(current)
+        }
     }
 
     private func updateFocus(_ current: ControlSession) -> AXUIElement? {
@@ -794,11 +816,12 @@ extension DesktopApp {
             for peer in peers { Darwin.close(peer) }
         }
         var sequence = 0
-        func command(_ method: String, _ connection: LocalConnection, session: String? = nil, token: String? = nil) async {
+        func command(_ method: String, _ connection: LocalConnection, session: String? = nil, token: String? = nil, frameID: Int? = nil) async {
             sequence += 1
             var message: [String: Any] = ["id": sequence, "method": method]
             if method == "authenticate" { message["token"] = token ?? app.token }
             if let session { message["sessionId"] = session }
+            if let frameID { message["frameId"] = frameID }
             await app.command(message, connection)
             connection.writes.sync {}
         }
@@ -881,6 +904,36 @@ extension DesktopApp {
                     let rejected = try reply()
                     precondition(rejected["error"] != nil && app.session?.connection === viewer)
                 }
+                let current = app.session!
+                func offer(_ revision: String) {
+                    let image = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 8, height: 8))
+                    current.latestFrame = (image, DisplayedFrame(geometry: current.geometry, focus: nil, focusRevision: revision))
+                    app.sendNextFrame(current)
+                }
+                func waitForEncoding() async throws {
+                    for _ in 0..<500 where current.encoding { try await Task.sleep(nanoseconds: 10_000_000) }
+                    precondition(!current.encoding)
+                    viewer.writes.sync {}
+                    var data = [UInt8](repeating: 0, count: 8192)
+                    while recv(client, &data, data.count, MSG_DONTWAIT) > 0 {}
+                }
+                offer("one")
+                offer("two")
+                try await waitForEncoding()
+                precondition(current.pendingFrames.count == 2 && current.displayed.isEmpty)
+                offer("obsolete")
+                offer("latest")
+                precondition(current.frameID == 2 && current.latestFrame?.metadata.focusRevision == "latest")
+                await command("ack", viewer, session: session, frameID: 2)
+                try await waitForEncoding()
+                precondition(current.displayed.count == 1 && current.displayed[2]?.focusRevision == "two")
+                precondition(current.pendingFrames.count == 1 && current.pendingFrames[3]?.focusRevision == "latest")
+                await command("ack", viewer, session: session, frameID: 1)
+                _ = try reply()
+                precondition(current.displayed[1] == nil && current.pendingFrames.count == 1)
+                await command("ack", viewer, session: session, frameID: 3)
+                _ = try reply()
+                precondition(current.displayed[3]?.focusRevision == "latest" && current.deadline.isInfinite)
                 screen.locked = true
                 precondition(app.session?.canView == false)
             } else {

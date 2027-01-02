@@ -77,7 +77,7 @@ export async function prepareDesktopControl(target, { signal, onFrame, onViewInv
   if (remotePIN && (development || onDevelopmentReady)) throw failure();
   const { socket, token } = await connect(signal);
   let stopped = false, active = false, relockRequired = false, sequence = 0, buffer = "", lastFrame = 0;
-  const sessionId = randomUUID(), pending = new Map(), displayed = new Set();
+  const sessionId = randomUUID(), pending = new Map(), displayed = new Map();
   let closing, stopId, stopTimer, finishClose, handedOff = false, submitted = false;
   // ScreenCaptureKit can produce the first frame before startCapture returns.
   // Release it only after the helper confirms the viewer started.
@@ -227,11 +227,17 @@ export async function prepareDesktopControl(target, { signal, onFrame, onViewInv
       },
       async ack(frameId) {
         if (onDevelopmentReady || !viewing || !active || handedOff || !Number.isSafeInteger(frameId) || frameId < 1 || frameId > lastFrame) return;
-        await call("ack", { frameId });
-        displayed.add(frameId); if (displayed.size > 16) displayed.delete(displayed.values().next().value);
+        // Input can arrive before the helper replies to the phone's render ACK.
+        const ack = call("ack", { frameId });
+        displayed.set(frameId, ack);
+        if (displayed.size > 16) displayed.delete(displayed.keys().next().value);
+        await ack;
       },
       async input(input, frameId) {
         if (onDevelopmentReady || !viewing || !active || handedOff || !validBrowserControlInput(input)) throw failure();
+        const ack = displayed.get(frameId);
+        if (!ack) throw failure("stale_frame");
+        await ack;
         if (!displayed.has(frameId)) throw failure("stale_frame");
         await call("input", { frameId, input });
       },

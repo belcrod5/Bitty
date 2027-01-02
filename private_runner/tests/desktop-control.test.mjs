@@ -54,6 +54,25 @@ test("private native connection authenticates before start and requires a render
   await assert.rejects(desktop.input({ type: "text", text: "must not replay" }, 1));
 });
 
+test("immediate input waits for its render ACK and a stale ACK cannot revive an invalidated frame", async (t) => {
+  const f = connection((m) => m.method === "ack" ? false : {});
+  const desktop = await prepareDesktopControl(target, { connect: f.connect }); t.after(desktop.close);
+  await desktop.start();
+  for (const frameId of [1, 2]) {
+    f.emit({ type: "frame", frameId, width: 800, height: 600, data: "aW1hZ2U=" });
+    const ack = desktop.ack(frameId);
+    const input = desktop.input({ type: "move", x: 0.1, y: 0.2 }, frameId);
+    await tick();
+    assert.equal(f.messages.at(-1).method, "ack");
+    if (frameId === 2) f.emit({ type: "invalidated" });
+    f.emit({ id: f.messages.at(-1).id, result: {} });
+    await ack;
+    if (frameId === 1) await input;
+    else await assert.rejects(input, { code: "stale_frame" });
+  }
+  assert.deepEqual(f.messages.filter((m) => m.method === "input").map((m) => m.frameId), [1]);
+});
+
 test("display invalidation discards old input and old native-session events are ignored", async (t) => {
   const f = connection(), frames = []; let invalidated = 0;
   const desktop = await prepareDesktopControl(target, { connect: f.connect, onFrame: (frame) => frames.push(frame), onViewInvalidated: () => invalidated++ }); t.after(desktop.close);
@@ -288,7 +307,7 @@ test("remote viewing starts directly or after a single PIN and never releases an
       if (m.method === "startRemote" && locked) return { result: { pinKey } };
       if (m.method === "stop") return { result: { stopped: true, ...(locked ? { relocked: true } : {}) } };
       if (m.method === (locked ? "submitRemotePIN" : "startRemote")) {
-        f.emit({ sessionId: m.sessionId, type: "frame", frameId: 1, width: 640, height: 480, data: "aW1hZ2U=" });
+        for (const frameId of [1, 2]) f.emit({ sessionId: m.sessionId, type: "frame", frameId, width: 640, height: 480, data: "aW1hZ2U=" });
         assert.equal(frames.length, 0);
         return { result: { started: true } };
       }
@@ -302,9 +321,9 @@ test("remote viewing starts directly or after a single PIN and never releases an
       await viewer.submitPIN(sealed);
     }
     await assert.rejects(viewer.submitPIN(sealed));
-    assert.equal(frames.length, 1);
-    await viewer.ack(1);
-    await viewer.input({ type: "key", key: "Enter" }, 1);
+    assert.deepEqual(frames.map((frame) => frame.frameId), [2]);
+    await viewer.ack(2);
+    await viewer.input({ type: "key", key: "Enter" }, 2);
     await viewer.close();
     assert.deepEqual(f.messages.map((m) => m.method), ["authenticate", "startRemote", ...(locked ? ["submitRemotePIN"] : []), "ack", "input", "stop"]);
   }

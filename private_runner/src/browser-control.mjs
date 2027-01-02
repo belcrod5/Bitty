@@ -316,7 +316,7 @@ export function createBrowserControlService({ appControl, sendEnvelope, onSessio
     if (!entry || !owns(entry, auth) || entry.development && entry.viewerWs !== ws) return Promise.resolve(denied);
     const keys = Object.keys(payload).sort().join(","), action = payload.action;
     if (action === "startRemote") {
-      if (entry.development || computer(entry) || typeof payload.controlId !== "string" || !uuid.test(payload.controlId) || payload.controlId === entry.lastControlId) return Promise.resolve(denied);
+      if (entry.development || computer(entry) && (entry.opened || entry.viewerWs !== ws) || typeof payload.controlId !== "string" || !uuid.test(payload.controlId) || payload.controlId === entry.lastControlId) return Promise.resolve(denied);
       if (terminal.has(entry.status)) {
         if (!reopenable(entry) || keys !== "action,controlId,requestId,target") return Promise.resolve(denied);
         let target;
