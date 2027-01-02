@@ -81,6 +81,7 @@ test("actual agent WS admission injects only caller invocation; CLI-like stop su
   assert.equal(connection.handleMessage(start), true);
   await new Promise((resolve) => setImmediate(resolve));
   assert.ok(nativeRequest.trustedInstructions.includes("bitty-session-orchestrator"));
+  assert.ok(nativeRequest.trustedInstructions.includes("bitty-browser-control"));
   const context = nativeRequest.trustedInstructions.match(/ctx_[0-9a-f-]+/)[0];
   assert.deepEqual(nativeRequest.input, input);
   assert.equal(JSON.stringify(nativeRequest.input).includes(context), false);
