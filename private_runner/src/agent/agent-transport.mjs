@@ -202,7 +202,7 @@ export function createAgentWsConnection({ service, ws, sendEnvelope, subjectId, 
 
   function attach(subscriptionId, runId, afterSequence = 0, actionConsumer = "all") {
     const previous = subscriptions.get(subscriptionId);
-    const actionConsumerId = previous?.actionConsumerId || { ws };
+    const actionConsumerId = previous?.actionConsumerId || { ws, subscriptionId };
     const subscription = service.subscribe(runId, {
       afterSequence,
       actionConsumerId,
@@ -262,8 +262,8 @@ export function createAgentWsConnection({ service, ws, sendEnvelope, subjectId, 
       void service.startTurn({
         ...payload,
         clientOperationId: payload.clientOperationId || message.operationId,
-      }, { subjectId, regularChat: true, acceptAppControl: appControl
-        ? (options) => appControl.acceptTurn(ws, payload.appControlOrigin, options) : undefined }).then((run) => {
+      }, { subjectId, regularChat: true, acceptAppControl: appControl?.captureTurn(ws, payload.appControlOrigin,
+        payload.desktopUnlock === true ? subscriptionIdFrom(message, payload) : "") }).then((run) => {
         try { activity?.observeRun({ runId: run.runId, caller: displayCaller, sessionRef: payload.sessionRef,
           service, subjectId, result: run.result, pendingId }); } catch {}
         if (run.result) {

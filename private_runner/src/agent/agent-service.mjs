@@ -209,7 +209,7 @@ export function createAgentService({
   }
 
   function acceptsAction(subscriber, action) {
-    if (action.development) return subscriber.actionScope === "user_input" && action.development.accepts(subscriber.actionConsumerId);
+    if (action.development) return action.development.accepts(subscriber);
     const kind = String(action.payload.kind || "");
     // Free-form input is only for the composer. It never represents a pending question or approval.
     if (kind === "turn_input") return Boolean(subscriber.actionConsumerId && subscriber.actionScope === "user_input");

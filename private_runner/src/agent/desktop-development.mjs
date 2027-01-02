@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import { randomUUID } from "node:crypto";
 
 const workMinutes = 30;
@@ -7,12 +8,15 @@ const allow = "今回だけ許可";
 // provider's approval policy, history parser or session-wide permission store.
 export function createDesktopDevelopment({ origin, threadId, reason, caller, emit, interrupt, prepare }) {
   const requestId = randomUUID();
+  const { desktopSubscriptionId } = origin;
+  const source = desktopSubscriptionId ? `依頼元　${basename(origin.conversation.cwd)}（${threadId.slice(-8)}）\n` : "";
   const question = {
+    ...(desktopSubscriptionId ? { desktopSubscriptionId } : {}),
     requestId, kind: "user_input", decisions: ["result"], title: "Macの一時解除",
     startedAtMs: Date.now(),
     input: { method: "item/tool/requestUserInput", params: { threadId, questions: [{
       id: "desktop", header: "Macの一時解除", isOther: false, isSecret: false,
-      question: `Macの一時解除を許可しますか？\n許可後は90秒以内にiPhoneでカードのPINを入力して「承認して送信」を押してください。解除後は最大${workMinutes}分、現地の全画面を黒いパネルで覆います。OSの画面や切り替え時、異常時は内容が見えることがあります。終了・中断時に再ロックを試みます。\n作業　${reason}`,
+      question: `Macの一時解除を許可しますか？\n許可後は90秒以内にiPhoneでカードのPINを入力して「承認して送信」を押してください。${desktopSubscriptionId ? "チャットを閉じても作業は続きます。Bittyを前面に保ってください。" : ""}解除後は最大${workMinutes}分、現地の全画面を黒いパネルで覆います。OSの画面や切り替え時、異常時は内容が見えることがあります。終了・中断時に再ロックを試みます。\n${source}作業　${reason}`,
       options: [{ label: "見送る", description: "ロックを維持します" }, { label: allow, description: "本人用のPIN入力画面を開きます" }],
     }] } },
   };
@@ -58,7 +62,12 @@ export function createDesktopDevelopment({ origin, threadId, reason, caller, emi
   }
   return {
     question,
-    accepts(consumer) { return consumer?.ws === ws && origin.valid() && !origin.signal.aborted; },
+    accepts({ actionConsumerId: consumer, actionScope }) {
+      if (consumer?.ws !== ws || !origin.valid() || origin.signal.aborted) return false;
+      return desktopSubscriptionId
+        ? actionScope === "all" && consumer.subscriptionId === desktopSubscriptionId
+        : actionScope === "user_input";
+    },
     answer(result) {
       const approved = Date.now() < question.startedAtMs + 90_000
         && JSON.stringify(result) === JSON.stringify({ answers: { desktop: { answers: [allow] } } });

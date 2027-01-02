@@ -667,7 +667,7 @@ export function startAgentTurnWithRawFallback(
         operationId: clientOperationId,
         payload: {
           backendId,
-          ...(options.appControlOrigin ? { appControlOrigin: options.appControlOrigin } : {}),
+          ...(options.appControlOrigin ? { appControlOrigin: options.appControlOrigin, desktopUnlock: true } : {}),
           ...(requestedSessionId ? { sessionRef: { backendId, nativeSessionId: requestedSessionId } } : { cwd: options.cwd }),
           input: options.input || { blocks: [{ type: "text", text: options.inputText }] },
           ...(options.draft ? { draft: options.draft } : {}),

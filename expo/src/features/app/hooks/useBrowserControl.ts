@@ -25,6 +25,10 @@ function supportsRemotePIN(entry: BrowserControlRequest, manager: RunnerWebSocke
   return !entry.developmentUnlock && manager.getSnapshot().url.startsWith("wss://");
 }
 
+export function pendingDesktopUnlock(entry: BrowserControlRequest) {
+  return entry.developmentUnlock === "pin" && !terminal.has(entry.status);
+}
+
 function unlocking(entry: BrowserControlRequest) {
   return !!(entry.developmentUnlock || entry.pinKey || entry.pinSent);
 }

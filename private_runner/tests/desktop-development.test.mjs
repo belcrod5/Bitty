@@ -13,7 +13,7 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 const sealed = "A".repeat(120);
 const accept = { answers: { desktop: { answers: ["今回だけ許可"] } } };
 
-async function chat(t, { local = false, regularChat = true, prepare, close } = {}) {
+async function chat(t, { local = false, regularChat = true, appWide = false, hideDuringStart = false, prepare, close } = {}) {
   const target = { kind: "session", sessionRef: { backendId: "codex", nativeSessionId: "session-A" }, cwd: "/workspace" };
   const sent = [], native = [], closed = [], interrupts = [];
   const sendEnvelope = (ws, envelope) => sent.push({ ws, ...envelope });
@@ -23,8 +23,10 @@ async function chat(t, { local = false, regularChat = true, prepare, close } = {
   control.handleMessage(ws, { channel: "control", op: "app.control.register", payload: { version: 1, clientInstanceId: "app" } }, auth);
   const { connectionGeneration } = sent.at(-1).payload;
   const snapshot = { connectionGeneration, foreground: true, surfaces: [], chats: [{ chatId: "chat", generation: 1, target }] };
-  const update = (fields) => control.handleMessage(ws, { channel: "control", op: "app.control.update", payload: { ...snapshot, ...fields } });
-  update({});
+  function update(fields) {
+    control.handleMessage(ws, { channel: "control", op: "app.control.update", payload: { ...snapshot, ...fields } });
+    browser.refreshConnection(ws);
+  }
   const origin = { connectionGeneration, clientInstanceId: "app", surfaceId: "s", ownerGeneration: 1, chatId: "chat", chatGeneration: 1, target };
   const started = Promise.withResolvers(), finished = Promise.withResolvers();
   const backend = { backendId: "codex", getStatus: async () => status(), resolveSessionCwd: async () => target.cwd,
@@ -48,22 +50,32 @@ async function chat(t, { local = false, regularChat = true, prepare, close } = {
   const service = createAgentService({ backends: [backend], sessionStore: sessionStore(), operationStore: operationStore(),
     workspaceAdmission: { assertAllowed: async (_subject, cwd) => cwd }, resolveCanonicalCwd: async (cwd) => cwd,
     prepareDevelopment: browser.prepareDevelopment });
-  const run = await service.startTurn(startRequest({ backendId: "codex", sessionRef: target.sessionRef }),
-    { subjectId: "owner", regularChat, acceptAppControl: (options) => control.acceptTurn(ws, origin, options) });
+  update({});
+  const start = startRequest({ backendId: "codex", sessionRef: target.sessionRef });
+  let run, transport;
+  if (appWide) {
+    transport = createAgentWsConnection({ ws, subjectId: "owner", appControl: control, sendEnvelope,
+      service: { ...service, startTurn: (...args) => (run = service.startTurn(...args)) } });
+    t.after(() => transport.detach());
+    transport.handleMessage({ channel: "agent", op: "turn.start", payload: {
+      ...start, appControlOrigin: origin, desktopUnlock: true, actionConsumer: "all", subscriptionId: "turn" } });
+    if (hideDuringStart) update({ chats: [] });
+    run = await run;
+  } else run = await service.startTurn(start, { subjectId: "owner", regularChat, acceptAppControl: (options) => control.acceptTurn(ws, origin, options) });
   const context = await started.promise;
   t.after(async () => { finished.resolve(); await run.completion; browser.close(); control.close(); });
-  function attach(socket) {
-    const connection = createAgentWsConnection({ ws: socket, service, sendEnvelope, subjectId: "owner", appControl: control });
-    t.after(() => connection.detach());
-    connection.handleMessage({ channel: "agent", op: "events.resume", operationId: "chat_ui",
-      payload: { sessionRef: target.sessionRef, actionConsumer: "user_input" } });
+  function attach(socket, operationId = "chat_ui", actionConsumer = "user_input") {
+    const connection = socket === ws && transport || createAgentWsConnection({ ws: socket, service, sendEnvelope, subjectId: "owner", appControl: control });
+    if (connection !== transport) t.after(() => connection.detach());
+    if (connection !== transport || operationId !== "turn") connection.handleMessage({ channel: "agent", op: "events.resume", operationId,
+      payload: { sessionRef: target.sessionRef, actionConsumer } });
     return async (requestId, result) => {
-      connection.handleMessage({ channel: "agent", op: "action.respond", operationId: "chat_ui", streamId: run.runId,
+      connection.handleMessage({ channel: "agent", op: "action.respond", operationId, streamId: run.runId,
         payload: { requestId, decision: "result", result } });
       await tick();
     };
   }
-  const answer = attach(ws);
+  const answer = appWide ? attach(ws, "turn", "all") : attach(ws);
   const handler = createAppControlHttpHandler({ service: control, desktopForActiveTurn: service.desktopForActiveTurn,
     subjectId: "owner", json: (res, code, body) => Object.assign(res, { code, ...body }), readJsonBody: async (req) => req.body });
   async function post(body, identity = { local: true }, res = new EventEmitter()) {
@@ -92,9 +104,80 @@ async function chat(t, { local = false, regularChat = true, prepare, close } = {
     assert.equal(await command("submitPIN", { sealed }), "invalid_command");
     assert.deepEqual(inputs, [sealed]);
   }
-  return { post, begin, end, question, attach, answer, ws, sent, native, closed, interrupts, update, run, control, context,
+  return { post, begin, end, question, attach, origin, answer, ws, sent, native, closed, interrupts, update, run, control, context,
     submit, command, card, inputs, diagnostics, sync: (socket) => browser.handleMessage(socket, { channel: "control", op: "browser.control.sync" }, auth),
     disconnect: () => control.disconnect(ws), finish: () => finished.resolve() };
+}
+
+for (const hideDuringStart of [false, true]) {
+  test("app-wide consent survives closing the chat " + (hideDuringStart ? "during admission" : "before begin"), async (t) => {
+    const f = await chat(t, { appWide: true, hideDuringStart });
+    f.update({ chats: [] });
+    if (hideDuringStart) assert.throws(() => f.control.resolveBrowserContext("owner", f.context), { code: "context_expired" });
+    const issued = f.begin();
+    await tick();
+    const q = f.question();
+    assert.equal(q.desktopSubscriptionId, "turn");
+    assert.match(q.input.params.questions[0].question, /チャットを閉じても/);
+    for (const other of [f.attach(f.ws), f.attach(f.ws, "different", "all"), f.attach({}, "turn", "all")]) {
+      await other(q.requestId, accept);
+      assert.equal(f.sent.at(-1).payload.code, "action_expired");
+      assert.equal(f.card(), undefined);
+    }
+    await f.answer(q.requestId, accept);
+    assert.equal(f.card().developmentUnlock, "pin");
+    assert.equal(await f.command("start"), "active");
+    const target = { ...f.origin.target, sessionRef: { backendId: "codex", nativeSessionId: "session-B" } };
+    f.update({ chats: [{ chatId: "chat", generation: 2, target }] });
+    assert.ok(f.control.acceptTurn(f.ws, { ...f.origin, chatGeneration: 2, target }, { subjectId: "owner", target }));
+    assert.throws(() => f.control.resolveBrowserContext("owner", f.context), { code: "context_expired" });
+    assert.equal(await f.command("submitPIN", { sealed }), "active");
+    f.update({ chats: [] });
+    f.native[0].onDevelopmentReady();
+    assert.equal((await issued).status, "active");
+    f.update({ chats: [] });
+    await tick();
+    assert.equal(f.closed.length, 0);
+    assert.equal(f.interrupts.length, 0);
+    assert.equal((await f.end()).status, "relocked");
+    f.finish();
+    assert.equal((await f.run.completion).outcome, "completed");
+    assert.equal(f.closed.length, 1);
+  });
+}
+
+test("captured chat cannot cross a background transition or a different target during admission", async (t) => {
+  const f = await chat(t);
+  const acceptTurn = f.control.captureTurn(f.ws, f.origin, "turn");
+  const stale = f.control.captureTurn(f.ws, { ...f.origin, chatGeneration: 5 }, "turn");
+  const options = { target: f.origin.target, subjectId: "owner" };
+  f.update({ chats: [] });
+  assert.equal(stale(options), null);
+  assert.equal(acceptTurn({ ...options, target: { ...f.origin.target, cwd: "/other" } }), null);
+  f.update({ foreground: false }); f.update({});
+  assert.equal(acceptTurn(options), null);
+});
+
+for (const cause of ["background", "disconnect", "same chat turn"]) {
+  test("app-wide development still interrupts and relocks on " + cause, async (t) => {
+    const f = await chat(t, { appWide: true });
+    const issued = f.begin();
+    await tick();
+    f.update({ chats: [] });
+    await f.answer(f.question().requestId, accept);
+    await f.submit();
+    f.native[0].onDevelopmentReady();
+    assert.equal((await issued).status, "active");
+    if (cause === "disconnect") f.disconnect();
+    if (cause === "background") f.update({ foreground: false });
+    if (cause === "same chat turn") {
+      f.update({});
+      f.control.acceptTurn(f.ws, f.origin, { target: f.origin.target, subjectId: "owner" });
+    }
+    assert.equal((await f.run.completion).outcome, "interrupted");
+    assert.equal(f.closed.length, 1);
+    assert.equal(f.interrupts.length, 1);
+  });
 }
 
 test("local CLI requires an active regular chat with a nonlocal authenticated origin and a bounded plain reason", async (t) => {

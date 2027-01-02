@@ -758,20 +758,21 @@ describe("ChatScreen voice input", () => {
     await row.unmount(); await screen.unmount();
   });
 
-  it("opens the approved keypad once outside the virtualized chat rows", async () => {
+  it("leaves the one-use keypad to the app and displays its result in the originating chat", async () => {
     const unlock: BrowserControlRequest = { requestId: "unlock", scope: "desktop", status: "pending", label: "Control",
       developmentUnlock: "pin", origin: "Mac全体", createdAt: "2026-11-26T00:01:00Z",
       target: { kind: "session", sessionRef: { backendId: "codex", nativeSessionId: "session-1" }, cwd: "/workspace" } };
     const controller = { requests: [unlock], typingRequestId: null, diagnose: jest.fn(), requestDesktop: jest.fn(), command: jest.fn(), input: jest.fn(), ack: jest.fn(), failDisplay: jest.fn(), watch: jest.fn(() => () => {}) };
     const chat = () => <BrowserControlContext.Provider value={{ ...controller }}><ChatScreen mode="mini_board_popup" panelId="panel-a" /></BrowserControlContext.Provider>;
     const screen = await render(chat());
-    expect(screen.getByTestId("desktop-unlock")).toBeTruthy();
+    expect(screen.queryByTestId("desktop-unlock")).toBeNull();
     expect(mockLegendListProps.current?.data.some((item: { browserInput?: unknown }) => item.browserInput)).toBe(false);
     controller.requests = [{ ...unlock, status: "active" }];
     await screen.rerender(chat());
-    expect(controller.command.mock.calls).toEqual([["unlock", "start"]]);
+    expect(controller.command).not.toHaveBeenCalled();
     controller.requests = [{ ...unlock, status: "completed" }];
     await screen.rerender(chat());
+    expect(mockLegendListProps.current?.data.some((item: { browserInput?: unknown }) => item.browserInput)).toBe(true);
     expect(screen.queryByTestId("desktop-unlock")).toBeNull();
     await screen.unmount();
   });

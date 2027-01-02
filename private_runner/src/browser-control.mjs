@@ -25,7 +25,6 @@ export function createBrowserControlService({ appControl, sendEnvelope, onSessio
   }
   function ready(entry, ws) {
     if (!isSessionActive(entry.deviceSessionId)) { finish(entry, "expired"); return false; }
-    if (entry.development && !entry.development.origin.valid()) { finish(entry, "expired"); return false; }
     if (!appControl.browserConnectionReady(ws, entry)) {
       if (computer(entry)) finish(entry, "cancelled"); else pause(entry, true);
       return false;
