@@ -31,13 +31,13 @@ export function createDesktopDevelopment({ origin, threadId, reason, caller, emi
     decision.resolve(approved);
     emit("action.resolved", { requestId, outcome: approved ? "completed" : "cancelled" });
   }
-  function end() {
+  function end(trigger = "unlock_incomplete") {
     if (stopping) return stopping;
     stopping = (async () => {
       if (!opening) return { status: "cancelled" };
       try {
         const desktop = await opening;
-        try { await desktop.close(); } catch { return { status: "relock_unconfirmed" }; }
+        try { await desktop.close(trigger); } catch { return { status: "relock_unconfirmed" }; }
         return { status: "relocked" };
       } catch (error) {
         return { status: error.stopUnconfirmed ? "relock_unconfirmed" : "unavailable" };
@@ -46,15 +46,20 @@ export function createDesktopDevelopment({ origin, threadId, reason, caller, emi
     clearTimeout(deadline);
     clearInterval(heartbeat);
     ws.removeListener("pong", pong);
-    origin.signal.removeEventListener("abort", interrupted);
-    caller.removeEventListener("abort", interrupted);
+    origin.signal.removeEventListener("abort", aborted);
+    caller.removeEventListener("abort", aborted);
     controller.abort();
     resolve(false);
     return stopping;
   }
-  function interrupted() {
+  function aborted() {
+    const reason = origin.signal.reason;
+    if (caller.aborted) return interrupted("caller_lost");
+    interrupted(["client_background", "client_offline", "context_expired"].includes(reason) ? reason : "origin_invalid");
+  }
+  function interrupted(trigger) {
     if (stopping) return;
-    void end();
+    void end(trigger);
     if (opening) interrupt();
   }
   function pong(data) {
@@ -74,30 +79,30 @@ export function createDesktopDevelopment({ origin, threadId, reason, caller, emi
       resolve(approved);
     },
     async begin() {
-      caller.addEventListener("abort", interrupted, { once: true });
-      origin.signal.addEventListener("abort", interrupted, { once: true });
+      caller.addEventListener("abort", aborted, { once: true });
+      origin.signal.addEventListener("abort", aborted, { once: true });
       deadline = setTimeout(end, 90_000);
       emit("action.requested", question);
       if (!await decision.promise || stopping || !origin.valid() || caller.aborted) return end();
       // A TCP connection can go silent without delivering a close event.
       ws.on("pong", pong);
       heartbeat = setInterval(() => {
-        if (ping || !origin.valid()) return interrupted();
+        if (ping || !origin.valid()) return interrupted(ping ? "heartbeat_timeout" : "origin_invalid");
         ping = randomUUID();
-        try { ws.ping(ping); } catch { interrupted(); }
+        try { ws.ping(ping); } catch { interrupted("heartbeat_failed"); }
       }, 2000);
       const unlockBy = Date.now() + 90_000;
-      deadline = setTimeout(end, 90_000);
+      deadline = setTimeout(() => end("unlock_timeout"), 90_000);
       opening = Promise.resolve().then(() => {
         controller.signal.throwIfAborted();
-        return prepare({ origin, signal: controller.signal, onInvalidated: interrupted });
+        return prepare({ origin, signal: controller.signal, onInvalidated: () => interrupted("desktop_interrupted") });
       });
       try { await opening; } catch { return end(); }
-      if (!origin.valid() || caller.aborted) interrupted();
-      if (stopping || Date.now() >= unlockBy) return end();
+      if (!origin.valid() || caller.aborted) aborted();
+      if (stopping || Date.now() >= unlockBy) return end("unlock_timeout");
       clearTimeout(deadline);
       origin.retainWhileUnlocked(controller.signal);
-      deadline = setTimeout(interrupted, workMinutes * 60_000);
+      deadline = setTimeout(() => interrupted("work_timeout"), workMinutes * 60_000);
       return { status: "active" };
     },
     end,

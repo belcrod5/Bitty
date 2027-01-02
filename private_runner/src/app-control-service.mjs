@@ -62,7 +62,7 @@ export function createAppControlService({ sendEnvelope, validateTarget, isSessio
     }
   }
   function invalidate(ctx, reason) {
-    if (!ctx.invalid) { ctx.invalid = reason; ctx.invalidAt = now(); ctx.development?.abort(); }
+    if (!ctx.invalid) { ctx.invalid = reason; ctx.invalidAt = now(); ctx.development?.abort(reason); }
   }
   function connectionStatus(ctx) {
     if (monitoringExpired(ctx)) return "context_expired";

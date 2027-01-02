@@ -107,7 +107,7 @@ async function chat(t, { local = false, regularChat = true, appWide = false, hid
   }
   return { post, begin, end, question, attach, origin, answer, ws, sent, native, closed, interrupts, update, run, control, context,
     submit, command, card, inputs, diagnostics, sync: (socket) => browser.handleMessage(socket, { channel: "control", op: "browser.control.sync" }, auth),
-    disconnect: () => control.disconnect(ws), finish: () => finished.resolve() };
+    interrupt: () => service.interrupt(run.runId, { subjectId: "owner" }), disconnect: () => control.disconnect(ws), finish: () => finished.resolve() };
 }
 
 for (const hideAt of ["during handoff", "during admission", "before begin"]) {
@@ -207,6 +207,7 @@ for (const cause of ["background", "disconnect", "same chat turn"]) {
     assert.equal((await f.run.completion).outcome, "interrupted");
     assert.equal(f.closed.length, 1);
     assert.equal(f.interrupts.length, 1);
+    assert.equal(f.diagnostics.at(-1).reason, { background: "client_background", disconnect: "client_offline", "same chat turn": "context_expired" }[cause]);
   });
 }
 
@@ -315,7 +316,11 @@ for (const cause of ["disconnect", "chat change", "caller lost", "end", "turn co
   });
 }
 
-for (const cause of ["local input", "disconnect", "chat change", "end", "timeout", "silent connection", "turn complete", "missing relock"]) {
+for (const [cause, reason] of Object.entries({
+  "local input": "desktop_interrupted", disconnect: "client_offline", "chat change": "origin_invalid", end: "agent_end",
+  timeout: "work_timeout", "silent connection": "heartbeat_timeout", "turn complete": "turn_finished",
+  "turn interrupt": "turn_interrupted", "missing relock": "turn_finished",
+})) {
   test("active development stops once on " + cause, async (t) => {
     t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
     const f = await chat(t, { close() { if (cause === "missing relock") throw new Error("lost ACK"); } });
@@ -333,7 +338,8 @@ for (const cause of ["local input", "disconnect", "chat change", "end", "timeout
     await tick();
     assert.equal(f.closed.length, 0);
     assert.equal(f.interrupts.length, 0);
-    if (cause === "local input") f.native[0].onInvalidated("connection_closed");
+    if (cause === "local input") f.native[0].onInvalidated("PRIVATE_RAW_ERROR");
+    if (cause === "turn interrupt") await f.interrupt();
     if (cause === "disconnect") f.disconnect();
     if (cause === "chat change") f.update({ chats: [] });
     if (cause === "end") assert.equal((await f.end()).status, "relocked");
@@ -347,6 +353,10 @@ for (const cause of ["local input", "disconnect", "chat change", "end", "timeout
     assert.equal(f.closed.length, 1);
     assert.equal(f.interrupts.length, completed ? 0 : 1);
     assert.equal(f.native.length, 1);
+    const phases = ["relock_requested", cause === "missing relock" ? "relock_unconfirmed" : "relocked"];
+    assert.deepEqual(f.diagnostics.filter((event) => event.phase.startsWith("relock")),
+      phases.map((phase) => ({ requestId: f.card().requestId, at: Date.now(), elapsedMs: Date.now() - f.diagnostics[0].at, phase, reason })));
+    assert.doesNotMatch(JSON.stringify(f.diagnostics), /PRIVATE|lost ACK|表示確認/);
   });
 }
 

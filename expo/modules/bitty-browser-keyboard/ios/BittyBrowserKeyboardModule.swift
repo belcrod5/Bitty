@@ -14,15 +14,17 @@ public class BittyBrowserKeyboardModule: Module {
       OnViewDidUpdateProps { (view: BittyBrowserKeyboardView) in view.updateFocus() }
     }
     View(CardPINView.self) {
-      Events("onSealed")
+      Events("onSealed", "onPINReady")
       Prop("pinKey") { (view: CardPINView, key: String) in view.configure(key) }
     }
   }
 }
 
-// Only ciphertext leaves this view. No text field, pasteboard, keyboard suggestions or JS draft.
+// Only ciphertext and an empty readiness event leave this view. No text field or JS draft.
 final class CardPINView: ExpoView {
   let onSealed = EventDispatcher()
+  let onPINReady = EventDispatcher()
+  private var reportedReady = false
   private var publicKey: SecKey?
   private var configured = false
   private var digits = Data()
@@ -67,11 +69,15 @@ final class CardPINView: ExpoView {
   override func layoutSubviews() {
     super.layoutSubviews()
     rows.frame = bounds
+    if !reportedReady, publicKey != nil, window != nil, !bounds.isEmpty {
+      reportedReady = true
+      onPINReady()
+    }
   }
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    if window == nil { discard() }
+    if window == nil { discard() } else { setNeedsLayout() }
   }
 
   func configure(_ encoded: String) {
@@ -82,6 +88,7 @@ final class CardPINView: ExpoView {
           let key = SecKeyCreateWithData(data as CFData, attrs, nil) else { onSealed(["sealed": ""]); return }
     publicKey = key
     refresh()
+    setNeedsLayout()
   }
 
   private func refresh() {

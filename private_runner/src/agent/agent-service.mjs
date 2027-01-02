@@ -523,7 +523,7 @@ export function createAgentService({
   async function finish(run, outcome, error = null) {
     if (run.terminal) return run.result;
     run.state = "finalizing";
-    const desktop = run.development && await run.development.end();
+    const desktop = run.development && await run.development.end("turn_finished");
     run.appControl?.finish?.();
     for (const request of run.activeActions.values()) {
       publish(run, "action.resolved", {
@@ -1013,7 +1013,7 @@ export function createAgentService({
     if (run.terminal) return { status: "already_terminal", result: run.result };
     if (!run.cancelRequested) {
       run.cancelRequested = true;
-      void run.development?.end();
+      void run.development?.end("turn_interrupted");
       run.appControl?.finish?.();
       run.state = "cancelling";
       run.abortController.abort();
@@ -1295,7 +1295,7 @@ export function createAgentService({
     async desktopForActiveTurn({ context, operation, reason }, subjectId, caller) {
       const run = activeRunForContext(context, subjectId);
       if (!run?.regularChat || !run.nativeStarted || run.backendId !== "codex") return { status: "context_expired" };
-      if (operation === "end") return run.development?.end() ?? { status: "unavailable" };
+      if (operation === "end") return run.development?.end("agent_end") ?? { status: "unavailable" };
       if (operation !== "begin" || run.development || !prepareDevelopment) return { status: "request_unavailable" };
       const origin = run.appControl.developmentOrigin?.();
       if (!origin || origin.signal.aborted || caller.aborted) return { status: "context_expired" };

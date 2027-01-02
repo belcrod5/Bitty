@@ -48,7 +48,7 @@ const NativeKeyboard = Platform.OS === "ios" && requireOptionalNativeModule("Bit
   ? requireNativeViewManager<ViewProps & { focusRevision: string | null; keyboardOpen: boolean; kind: string; foregroundColor: string; onInput: (event: { nativeEvent: KeyboardInput }) => void }>("BittyBrowserKeyboard") : null;
 
 const NativePIN = NativeKeyboard
-  ? requireNativeViewManager<ViewProps & { pinKey: string; onSealed: (event: { nativeEvent: { sealed: string } }) => void }>("BittyBrowserKeyboard", "CardPINView") : null;
+  ? requireNativeViewManager<ViewProps & { pinKey: string; onPINReady: () => void; onSealed: (event: { nativeEvent: { sealed: string } }) => void }>("BittyBrowserKeyboard", "CardPINView") : null;
 
 type CardProps = { request: BrowserControlRequest; initiallyOpened?: boolean };
 
@@ -79,7 +79,9 @@ function UnlockCard({ request, initiallyOpened }: CardProps) {
     </View>;
   }
   const cancel = () => { void controller.command(requestId, "cancel"); };
-  return <AppModal visible presentationStyle="fullScreen" animationType="none" onRequestClose={cancel} testID="desktop-unlock">
+  const reason = request.developmentUnlock ? "development" : "manual";
+  return <AppModal visible presentationStyle="fullScreen" animationType="none" onRequestClose={cancel} testID="desktop-unlock"
+    onShow={Platform.OS === "ios" ? () => controller.diagnose(requestId, "unlock_shown", { reason }) : undefined}>
     <SafeAreaView style={[styles.fullscreenRoot, { backgroundColor: theme.colors.surface }]} accessibilityViewIsModal>
       <View style={[styles.fullscreenBody, { alignItems: "center", justifyContent: "center" }, width > height && { flexDirection: "row" }]}>
         <View style={{ alignItems: "center", gap: 14, flexShrink: 1 }}>
@@ -93,7 +95,8 @@ function UnlockCard({ request, initiallyOpened }: CardProps) {
         </View>
         {NativePIN && pinKey && status === "active" &&
           <NativePIN testID="desktop-pin" style={{ flex: 1, height: "100%", maxHeight: 430, width: "100%", maxWidth: 400 }}
-            pinKey={pinKey} onSealed={({ nativeEvent }) => { void controller.command(requestId, "submitPIN", nativeEvent.sealed); }} />}
+            pinKey={pinKey} onPINReady={() => controller.diagnose(requestId, "pin_ready", { reason })}
+            onSealed={({ nativeEvent }) => { void controller.command(requestId, "submitPIN", nativeEvent.sealed); }} />}
       </View>
     </SafeAreaView>
   </AppModal>;
