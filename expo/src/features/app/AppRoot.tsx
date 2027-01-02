@@ -5510,9 +5510,9 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       const fetched = await fetchRunnerSessionMessagesCached(sessionId, directory, {
         backendId,
         isCurrentHydration,
-        waitForRetry: panelId !== DRAWER_SESSION_POPUP_PANEL_ID || params.previewOnly ? undefined : (delay) => {
+        waitForRetry: panelId !== DRAWER_SESSION_POPUP_PANEL_ID || params.previewOnly ? undefined : (delay, ownerCheck) => {
           recordHistoryFailure(true);
-          return waitForRetry(delay);
+          return waitForRetry(delay, ownerCheck);
         },
         onCached: params.previewOnly ? undefined : (messages) => {
           if (!isCurrentHydration() || cached?.rows === messages) return;

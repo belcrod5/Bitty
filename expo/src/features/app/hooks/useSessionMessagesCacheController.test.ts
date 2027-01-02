@@ -830,8 +830,9 @@ describe("session history across Runner reconnection", () => {
     } as unknown as RunnerWebSocketManager;
     const verify = deferred<{ storeId: string; subjectId: string }>();
     (requestChatMedia as jest.Mock).mockReturnValue(verify.promise);
-    const hook = await renderHook((runnerToken: string) => useSessionMessagesCacheController({
-      runnerUrl: "https://runner", runnerToken, manager, fetchSessionMessages,
+    const hook = await renderHook((runnerToken: string) => ({
+      ...usePanelHydrationGuard(),
+      ...useSessionMessagesCacheController({ runnerUrl: "https://runner", runnerToken, manager, fetchSessionMessages }),
     }), { initialProps: "token" });
     return { ...hook, snapshot, verify, notify: () => notify() };
   }
@@ -1036,17 +1037,19 @@ describe("session history across Runner reconnection", () => {
     }
   });
 
-  it.each(["same", "different", "timeout", "dismissed", "credentials", "failed"])(
+  it.each(["same", "different", "timeout", "dismissed", "replaced", "credentials", "failed", "reconnected"])(
     "waits for a late owner check only for the current popup (%s)", async (outcome) => {
       jest.useFakeTimers();
       const first = deferred<RunnerSessionMessagesResult>();
-      const fetch = jest.fn().mockReturnValueOnce(first.promise).mockResolvedValue(makeResult());
+      const fresh = makeResult({ messages: [row("new", "recovered")] });
+      const fetch = jest.fn().mockReturnValueOnce(first.promise).mockResolvedValue(fresh);
       const { result, verify, snapshot, rerender } = await setup(fetch);
       const owner = { storeId: "store", subjectId: "A" };
       await act(async () => verify.resolve(owner));
-      let open = true;
+      const popup = result.current.beginPanelHydration("popup");
+      const waitForRetry = jest.fn(popup.waitForRetry);
       const request = result.current.fetchRunnerSessionMessagesCached(SESSION_ID, "/workspace", {
-        isCurrentHydration: () => open, waitForRetry: jest.fn(),
+        isCurrentHydration: popup.isCurrent, waitForRetry,
       }).catch((error) => error);
       await jest.advanceTimersByTimeAsync(0);
       const check = deferred<typeof owner>();
@@ -1054,17 +1057,33 @@ describe("session history across Runner reconnection", () => {
       snapshot.generation++;
       await rerender("token");
       await act(async () => first.resolve(makeResult()));
-      await jest.advanceTimersByTimeAsync(500);
+      await jest.advanceTimersByTimeAsync(1740);
+      result.current.resumePanelRetry("popup", snapshot.generation);
+      await jest.advanceTimersByTimeAsync(560);
       expect(fetch).toHaveBeenCalledTimes(1);
 
-      if (outcome === "dismissed") open = false;
+      if (outcome === "dismissed") result.current.invalidatePanelHydration("popup");
+      if (outcome === "replaced") result.current.beginPanelHydration("popup");
       if (outcome === "credentials") await rerender("other");
-      if (outcome === "timeout") await jest.advanceTimersByTimeAsync(1000);
-      if (outcome === "failed") check.reject(new Error("offline"));
+      if (outcome === "timeout") await jest.advanceTimersByTimeAsync(15_000);
+      if (outcome === "reconnected") {
+        const latest = deferred<typeof owner>();
+        (requestChatMedia as jest.Mock).mockReturnValue(latest.promise);
+        snapshot.generation++;
+        await rerender("token");
+        result.current.resumePanelRetry("popup", snapshot.generation);
+        await act(async () => check.resolve(owner));
+        expect(fetch).toHaveBeenCalledTimes(1);
+        await act(async () => latest.resolve(owner));
+      } else if (outcome === "failed") check.reject(new Error("offline"));
       else await act(async () => check.resolve(outcome === "different" ? { ...owner, subjectId: "B" } : owner));
-      if (outcome === "same") {
-        await expect(request).resolves.toEqual(makeResult());
+      if (outcome === "same" || outcome === "reconnected") {
+        await expect(request).resolves.toEqual(fresh);
         expect(fetch).toHaveBeenCalledTimes(2);
+        expect(requestChatMedia).toHaveBeenCalledTimes(snapshot.generation);
+        expect(waitForRetry).toHaveBeenCalledTimes(snapshot.generation - 1);
+        popup.finish();
+        expect(result.current.isPanelHydrationPending("popup", snapshot.generation)).toBe(true);
       } else {
         await expect(request).resolves.toMatchObject({ code: "stale_cache_scope" });
         expect(fetch).toHaveBeenCalledTimes(1);

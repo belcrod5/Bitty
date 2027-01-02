@@ -4,6 +4,7 @@ type Hydration = {
   pending: boolean;
   signal?: AbortSignal;
   wake?: () => void;
+  waitingForOwner?: boolean;
   resumedGeneration?: number;
 };
 
@@ -27,8 +28,9 @@ export function usePanelHydrationGuard() {
     return {
       isLatest,
       isCurrent: () => isLatest() && !signal?.aborted,
-      waitForRetry: (delayMs: number) => new Promise<void>((resolve) => {
+      waitForRetry: (delayMs: number, ownerCheck?: Promise<void>) => new Promise<void>((resolve) => {
         const wake = () => {
+          if (request.wake !== wake) return;
           clearTimeout(timer);
           signal?.removeEventListener("abort", wake);
           request.wake = undefined;
@@ -36,6 +38,8 @@ export function usePanelHydrationGuard() {
         };
         const timer = setTimeout(wake, delayMs);
         request.wake = wake;
+        request.waitingForOwner = !!ownerCheck;
+        void ownerCheck?.then(wake);
         signal?.addEventListener("abort", wake);
       }),
       // 履歴の取得後も、遅れて届く live state の判定には同じリクエストを使う。
@@ -47,7 +51,8 @@ export function usePanelHydrationGuard() {
     const request = latest.current.get(panelId);
     if (!request?.wake) return;
     request.resumedGeneration = generation;
-    request.wake();
+    // WS ready は通信の再試行だけを早める。所有者の確認は別の通信で完了する。
+    if (!request.waitingForOwner) request.wake();
   }, []);
 
   const isPanelHydrationPending = useCallback((panelId: string, generation?: number) => {
