@@ -610,6 +610,8 @@ function AppContent({ onReady }: { onReady?: () => void }) {
   const auxServerBaseUrl = useCallback(() => runnerUrl.trim().replace(/\/$/, ""), [runnerUrl]);
   const baseUrl = useCallback(() => auxServerBaseUrl(), [auxServerBaseUrl]);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [splashVisible, setSplashVisible] = useState(true);
+  const dismissSplash = useCallback(() => setSplashVisible(false), []);
   useEffect(() => {
     if (!settingsLoaded) return;
     void mutatePersistedSettings((current) => current).catch((error) => {
@@ -6261,7 +6263,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
           </DrawerSessionPopupHost>
         ) : null}
         <PushNotificationRegistrar onUnreadCountSnapshot={sessionNotificationLifecycle.applyUnreadCountSnapshot} />
-        </> : <RunnerLoginScreen onRetry={() => void verifySession()} />)}
+        </> : <RunnerLoginScreen onRetry={() => void verifySession()} splashVisible={splashVisible} />)}
         <RunnerConnectionRecovery enabled={runnerSessionVerified}>
           <RunnerLoginScreen onRetry={() => {
             retryRunnerWsConnection();
@@ -6276,7 +6278,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       </AppProviders>
       </BrowserControlContext.Provider>
       </RunnerWebSocketProvider>
-      <ThemeSplash ready={settingsLoaded} onReady={onReady} />
+      {splashVisible && <ThemeSplash ready={settingsLoaded} onReady={onReady} onDismiss={dismissSplash} />}
       </GestureHandlerRootView>
   );
 }

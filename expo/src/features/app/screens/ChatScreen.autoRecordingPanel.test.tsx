@@ -89,6 +89,8 @@ const mockUpdatePanelSettings = jest.fn();
 let mockPanelBackendId = "codex";
 let mockPanelSessionId = "session-1";
 let mockPanelTitle = "Session";
+let mockDeepLinkTarget: import("../utils/sessionDeepLink").SessionDeepLinkJumpTarget | null = null;
+const mockClearDeepLinkTarget = jest.fn();
 let mockPanelResponding = false;
 let mockPanelHydrating = false;
 let mockHistoryVerified: boolean | undefined;
@@ -504,6 +506,8 @@ jest.mock("../contexts/ChatScreenContext", () => ({
     handleAssistantAudioButtonPress: jest.fn(),
     sessionHistoryPagingById: {},
     loadOlderSessionHistory: mockLoadOlderSessionHistory,
+    sessionDeepLinkJumpTarget: mockDeepLinkTarget,
+    clearSessionDeepLinkJumpTarget: mockClearDeepLinkTarget,
   }),
 }));
 
@@ -587,6 +591,7 @@ describe("ChatScreen voice input", () => {
     mockPanelBackendId = "codex";
     mockPanelSessionId = "session-1";
     mockPanelTitle = "Session";
+    mockDeepLinkTarget = null;
     mockPanelResponding = false;
     mockPanelHydrating = false;
     mockHistoryVerified = undefined;
@@ -987,6 +992,41 @@ describe("ChatScreen voice input", () => {
     expect(mockLoadOlderSessionHistory).not.toHaveBeenCalled();
   });
 
+  it("gives a deep link priority over bottom settling in a new or already open popup", async () => {
+    jest.useFakeTimers();
+    mockPanelConversationMessages = Array.from({ length: 500 }, (_, index) => ({
+      id: `message-${index}`, role: "assistant", content: `message ${index}`,
+    }));
+    mockDeepLinkTarget = { requestId: 41, sessionId: mockPanelSessionId, messageId: "message-2" };
+    const chat = () => <ChatScreen mode="mini_board_popup" panelId="panel-a" />;
+    const screen = await render(chat());
+    try {
+      expect(mockLegendListProps.current?.initialScrollIndex).toBe(2);
+      await act(async () => { jest.advanceTimersByTime(50); });
+      expect(mockScrollToIndex).toHaveBeenCalledWith({ index: 2, animated: false });
+      expect(mockClearDeepLinkTarget).toHaveBeenCalledWith(41);
+
+      mockDeepLinkTarget = null;
+      await screen.rerender(chat());
+      await act(async () => {
+        mockLegendListProps.current?.onContentSizeChange(400, 50000);
+        jest.advanceTimersByTime(500);
+      });
+      expect(mockScrollToEnd).not.toHaveBeenCalled();
+
+      mockDeepLinkTarget = { requestId: 42, sessionId: mockPanelSessionId, messageId: "message-37" };
+      await screen.rerender(chat());
+      await act(async () => { jest.advanceTimersByTime(50); });
+      expect(mockScrollToIndex).toHaveBeenLastCalledWith({ index: 37, animated: false });
+      expect(mockClearDeepLinkTarget).toHaveBeenCalledWith(42);
+      expect(mockScrollToEnd).not.toHaveBeenCalled();
+    } finally {
+      await screen.unmount();
+      jest.clearAllTimers();
+      jest.useRealTimers();
+    }
+  });
+
   it("starts bottom settling when a delayed popup skeleton reveals the list", async () => {
     jest.useFakeTimers();
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" showPopupMessagesSkeleton />);
@@ -1085,6 +1125,7 @@ describe("ChatScreen voice input", () => {
   it("updates popup image sources when the Runner becomes available and Access credentials rotate", async () => {
     mockUseActualLegendList = true;
     mockRunnerUrl = "";
+    mockRunnerClientStateScopeId = JSON.stringify(["runner-a", "runner-token"]);
     mockPanelConversationMessages[0].content = "![screen](/private/tmp/sensitive.jpg)";
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
     await fireEvent(screen.getByTestId("actual-legend-list"), "layout", {

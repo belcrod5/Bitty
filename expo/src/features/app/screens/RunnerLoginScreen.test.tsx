@@ -21,7 +21,7 @@ jest.mock("./CloudflareTunnelMonitorScreen", () => ({
 test("unauthenticated navigation cannot reach cached business content, while pairing stays reachable", async () => {
   mockToken = "";
   mockScreen = "skia_board";
-  const screen = await render(<RunnerLoginScreen onRetry={jest.fn()} />);
+  const screen = await render(<RunnerLoginScreen onRetry={jest.fn()} splashVisible />);
   expect(screen.getByText("本人ログイン")).toBeTruthy();
   mockScreen = "settings"; await screen.rerender(<RunnerLoginScreen onRetry={jest.fn()} />);
   expect(screen.getByText("本人ログイン")).toBeTruthy();
@@ -32,7 +32,10 @@ test("unauthenticated navigation cannot reach cached business content, while pai
 test("an unverified saved token only shows verification and retry, never a logged-in device list", async () => {
   mockScreen = "skia_board"; mockToken = "bitty_session_v1." + "a".repeat(43);
   const retry = jest.fn();
-  const screen = await render(<RunnerLoginScreen onRetry={retry} />);
+  const screen = await render(<RunnerLoginScreen onRetry={retry} splashVisible />);
+  expect(screen.queryByText("接続を確認しています")).toBeNull();
+  expect(screen.queryByText("本人ログイン")).toBeNull();
+  await screen.rerender(<RunnerLoginScreen onRetry={retry} splashVisible={false} />);
   expect(screen.getByText("接続を確認しています")).toBeTruthy();
   expect(screen.queryByText("本人ログイン")).toBeNull();
   await fireEvent.press(screen.getByLabelText("接続を再確認"));

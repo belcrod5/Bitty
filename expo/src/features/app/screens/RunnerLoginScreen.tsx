@@ -11,7 +11,7 @@ import { useVisualTheme } from "../theme/VisualThemeContext";
 import { runnerLoginStylesByTheme } from "../styles/runnerLoginStyles";
 
 // Connection setup is the only navigation available before verification.
-export function RunnerLoginScreen({ onRetry }: { onRetry: () => void }) {
+export function RunnerLoginScreen({ onRetry, splashVisible }: { onRetry: () => void; splashVisible?: boolean }) {
   const { activeScreen, openCloudflareTunnelMonitorScreen } = useAppShell();
   const { runnerUrl, runnerToken, saveRunnerToken } = useAppSettings();
   const current = useRef({ runnerUrl, runnerToken });
@@ -21,6 +21,9 @@ export function RunnerLoginScreen({ onRetry }: { onRetry: () => void }) {
   const { theme, themeId } = useVisualTheme();
   const styles = runnerLoginStylesByTheme[themeId];
   if (activeScreen === "cloudflare_tunnel_monitor") return <CloudflareTunnelMonitorScreen setupOnly />;
+
+  const verifying = isRunnerSessionToken(runnerToken);
+  if (verifying && splashVisible) return null;
 
   const clearLogin = () => {
     Alert.alert("ログインをやり直しますか？", "この端末のログイン情報を消去します。", [
@@ -40,7 +43,7 @@ export function RunnerLoginScreen({ onRetry }: { onRetry: () => void }) {
         <View style={styles.container}>
           <View style={styles.brand}><Ionicons name="chatbubble-ellipses" size={24} color={theme.colors.controlAccent} />
             <Text style={styles.brandText}>Bitty</Text></View>
-          {isRunnerSessionToken(runnerToken) ? <View style={styles.card}>
+          {verifying ? <View style={styles.card}>
             <View style={styles.header}>
               <View style={styles.iconTile}><Ionicons name="cloud-outline" size={25} color={theme.colors.controlAccent} /></View>
               <Text accessibilityRole="header" style={styles.title}>接続を確認しています</Text>
