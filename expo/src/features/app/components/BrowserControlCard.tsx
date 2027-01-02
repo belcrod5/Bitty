@@ -1,6 +1,6 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
-import { ActivityIndicator, Image, Platform, SafeAreaView, StyleSheet, Text, TouchableOpacity, useWindowDimensions, View, type ViewProps } from "react-native";
+import { ActivityIndicator, Animated, Image, Platform, SafeAreaView, StyleSheet, Text, TouchableOpacity, useWindowDimensions, View, type ViewProps } from "react-native";
 import { requireNativeViewManager, requireOptionalNativeModule } from "expo-modules-core";
 import { Gesture, GestureDetector, GestureHandlerRootView, type TouchData } from "react-native-gesture-handler";
 import Svg, { Path } from "react-native-svg";
@@ -8,7 +8,9 @@ import { KeyboardAvoidingView } from "../keyboardController";
 import { AppModal } from "./AppModal";
 import type { BrowserControlFocus, BrowserControlFrame, BrowserControlInput, BrowserControlRequest } from "../hooks/useBrowserControl";
 import { BrowserControlContext } from "../contexts/BrowserControlContext";
+import { useReduceMotionEnabled } from "../hooks/useReduceMotionEnabled";
 import { useVisualTheme } from "../theme/VisualThemeContext";
+import { USE_NATIVE_ANIMATION_DRIVER } from "../utils/animationDriver";
 import { formatMessageTimestampLabel } from "../utils/formatting";
 
 const statusText = { starting: "Macに接続中…", completed: "Macの操作を終了しました", cancelled: "キャンセルしました",
@@ -117,6 +119,10 @@ function ManualCard({ request, initiallyOpened = false }: CardProps) {
     latestFocus.current = next; setFocus(next);
   }, [closeDesktopKeyboard]);
   const [cursor, setCursor] = useState<Cursor>({ x: 0.5, y: 0.5 });
+  const [ripple, setRipple] = useState<(Cursor & { opacity: Animated.Value }) | null>(null);
+  const reduceMotion = useReduceMotionEnabled();
+  const rippleScale = useMemo(() => ripple && reduceMotion === false
+    ? ripple.opacity.interpolate({ inputRange: [0, 1], outputRange: [1.3, 0.45] }) : 1, [ripple, reduceMotion]);
   const cursorRef = useRef(cursor);
   const updateCursor = useCallback((next: Cursor) => { cursorRef.current = next; setCursor(next); }, []);
   const displayed = useRef<BrowserControlFrame | null>(null);
@@ -238,6 +244,17 @@ function ManualCard({ request, initiallyOpened = false }: CardProps) {
     updateZoom({ scale: 1, x: 0, y: 0 }); setViewport({ width: 0, height: 0 }); setFullscreen(next);
   };
   const ready = request.status === "active" && !request.viewState && hasDisplay;
+  useEffect(() => {
+    if (!ripple) return;
+    if (!ready) { setRipple(null); return; }
+    const fade = Animated.timing(ripple.opacity, {
+      toValue: 0, duration: 340, useNativeDriver: USE_NATIVE_ANIMATION_DRIVER, isInteraction: false,
+    });
+    fade.start(({ finished }) => {
+      if (finished) setRipple((active) => active === ripple ? null : active);
+    });
+    return () => fade.stop();
+  }, [ready, ripple]);
   useEffect(() => { controller?.diagnose?.(request.requestId, "gesture_ready", { ready }); }, [controller?.diagnose, ready, request.requestId]);
   const keyboardRevision = ready && focus?.editable ? `desktop:${keyboardGeneration.current}` : null;
   const touchGesture = useMemo(() => {
@@ -317,6 +334,12 @@ function ManualCard({ request, initiallyOpened = false }: CardProps) {
     .onFinalize((event) => { const previous = gesture.current;
       current.current.diagnose?.(request.requestId, "pan_finalized", { state: event.state, hadGesture: !!previous });
       gesture.current = null; if (previous?.dragging) current.current.send({ type: "up", ...cursorRef.current }); });
+    const click = (button: "left" | "right") => {
+      const position = cursorRef.current;
+      if (button === "left" && !current.current.send({ type: "down", ...position })) return;
+      const queued = current.current.send({ type: button === "left" ? "up" : "contextmenu", ...position });
+      if (queued) setRipple({ ...position, opacity: new Animated.Value(1) });
+    };
     // A stationary pan can fail before its raw UP arrives; native Tap owns click recognition.
     const tap = Gesture.Tap().enabled(ready).maxDistance(5).runOnJS(true).withTestId(`browser-control-tap-${request.requestId}`)
       .onEnd((event, success) => {
@@ -324,7 +347,7 @@ function ManualCard({ request, initiallyOpened = false }: CardProps) {
         canTap.current = false;
         const p = current.current.point([event]); if (!p?.inside) return;
         lastTap.current = { time: Date.now(), x: p.localX, y: p.localY };
-        current.current.send({ type: "down", ...cursorRef.current }); current.current.send({ type: "up", ...cursorRef.current });
+        click("left");
       }).onFinalize((_event, success) => { canTap.current = false; if (!success) lastTap.current = null; });
     const longPress = Gesture.LongPress().enabled(ready).minDuration(500).maxDistance(5).numberOfPointers(1)
       .runOnJS(true).withTestId(`browser-control-long-press-${request.requestId}`)
@@ -336,7 +359,7 @@ function ManualCard({ request, initiallyOpened = false }: CardProps) {
         if (rejection) return;
         canTap.current = false; lastTap.current = null;
         gesture.current = { ...previous!, ...p!, moved: true, dragArmed: false };
-        current.current.send({ type: "contextmenu", ...cursorRef.current });
+        click("right");
       }).onEnd((event, success) => {
         current.current.diagnose?.(request.requestId, "long_press_end", { success, state: event.state, durationMs: event.duration, pointers: event.numberOfPointers });
       }).onFinalize((event, success) => { current.current.diagnose?.(request.requestId, "long_press_finalized", { state: event.state, success, durationMs: event.duration, pointers: event.numberOfPointers }); });
@@ -352,6 +375,9 @@ function ManualCard({ request, initiallyOpened = false }: CardProps) {
     {icon ? <MaterialCommunityIcons name={icon} size={24} color={theme.colors.controlAccent} /> : <Text style={{ color: theme.colors.controlAccent }}>{label}</Text>}</TouchableOpacity>;
   const renderEpoch = imageEpoch.current;
   const imageLeft = fittedX + zoom.x, imageTop = fittedY + zoom.y;
+  const screenPosition = ({ x, y }: Cursor) => ({
+    left: imageLeft + x * fittedWidth * zoom.scale, top: imageTop + y * fittedHeight * zoom.scale,
+  });
   const screen = <GestureDetector gesture={touchGesture}><View testID="browser-control-screen" onLayout={(event) => {
       const { width, height } = event.nativeEvent.layout;
       if (width !== viewport.width || (height || 0) !== viewport.height) {
@@ -389,8 +415,12 @@ function ManualCard({ request, initiallyOpened = false }: CardProps) {
         <ActivityIndicator testID="browser-control-spinner" size="small" color={theme.colors.controlAccent} /><Text style={[text, { fontSize: 12 }]}>{request.viewState === "reconnecting" ? "再接続中…" : "読み込み中…"}</Text>
       </View>}
       {request.viewState === "retry" && <View style={styles.loading}>{button("再接続", () => { void controller.command(request.requestId, "start"); }, false, "refresh")}</View>}
+      {ready && ripple && <Animated.View testID="browser-control-click" pointerEvents="none" accessible={false}
+        style={[styles.ripple, screenPosition(ripple), { opacity: ripple.opacity, transform: [{ scale: rippleScale }] }]}>
+        <View style={{ flex: 1, borderRadius: 20, borderWidth: 3, borderColor: theme.colors.controlAccent }} />
+      </Animated.View>}
       {ready && <View testID="browser-control-cursor" pointerEvents="none" accessible={false}
-        style={{ position: "absolute", left: imageLeft + cursor.x * fittedWidth * zoom.scale, top: imageTop + cursor.y * fittedHeight * zoom.scale }}>
+        style={{ position: "absolute", ...screenPosition(cursor) }}>
         <Svg width={20} height={26} viewBox="0 0 20 26"><Path d="M1 1 L1 20 L6 16 L10 24 L14 22 L10 14 L17 14 Z" fill="white" stroke="black" strokeWidth={1.5} strokeLinejoin="round" /></Svg>
       </View>}
       {(request.inputNotApplied || request.inputStatusUnknown) && <View testID="browser-control-notice" pointerEvents="none"
@@ -454,6 +484,7 @@ function ManualCard({ request, initiallyOpened = false }: CardProps) {
 const styles = StyleSheet.create({ card: { padding: 16, gap: 12, borderRadius: 12, borderWidth: 1, marginVertical: 8 },
   title: { fontSize: 15, fontWeight: "700" }, iconButton: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   screen: { width: "100%", borderWidth: 1, justifyContent: "center", alignItems: "center", overflow: "hidden" },
+  ripple: { position: "absolute", width: 44, height: 44, marginLeft: -22, marginTop: -22, borderRadius: 22, borderWidth: 2, borderColor: "white" },
   fullscreenRoot: { flex: 1 }, fullscreenBody: { flex: 1, padding: 12, gap: 12 }, fullscreenViewport: { flex: 1, minHeight: 0 },
   loading: { position: "absolute", right: 8, top: 8, flexDirection: "row", alignItems: "center", gap: 6, borderRadius: 8, padding: 6, backgroundColor: "rgba(128,128,128,0.85)" },
   button: { paddingVertical: 8, paddingHorizontal: 6 },
