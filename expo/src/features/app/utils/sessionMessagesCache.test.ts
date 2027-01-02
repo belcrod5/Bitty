@@ -147,6 +147,21 @@ describe("session cache file serialization", () => {
     expect(parseSessionCacheFile(text.slice(0, text.length - 5), "session-1")).toBeNull();
   });
 
+  it("rejects missing or extra complete rows even when every JSON line parses", () => {
+    const rows = [...cache.rows, row("c", "third")];
+    const text = serializeSessionCacheFile("session-1", { ...cache, rows }, 1_000);
+    const [header, first, second, third] = text.split("\n");
+    expect(parseSessionCacheFile([header, first, third].join("\n"), "session-1")).toBeNull();
+    expect(parseSessionCacheFile([header, first, "", third].join("\n"), "session-1")).toBeNull();
+    expect(parseSessionCacheFile([header, first, second, third, third].join("\n"), "session-1")).toBeNull();
+  });
+
+  it.each([undefined, "2", -1, 2.5])("rejects an invalid row count of %p", (rowCount) => {
+    const lines = serializeSessionCacheFile("session-1", cache, 1_000).split("\n");
+    lines[0] = JSON.stringify({ ...JSON.parse(lines[0]), rowCount });
+    expect(parseSessionCacheFile(lines.join("\n"), "session-1")).toBeNull();
+  });
+
   it("rejects an empty rows file and a missing latestCursor", () => {
     expect(parseSessionCacheFile(
       serializeSessionCacheFile("session-1", { rows: [], latestCursor: "cursor-1", olderCursor: null, trimmed: false }, 0),

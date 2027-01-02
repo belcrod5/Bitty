@@ -461,10 +461,10 @@ describe("persistence", () => {
     expect(restored.olderCursor).toBe("older-1");
   });
 
-  it("previews v5 without clearing it on failure, then resumes deltas after a verified refresh", async () => {
+  it.each([5, 6])("previews v%i without clearing it on failure, then resumes deltas after a verified refresh", async (v) => {
     const path = `${CACHE_DIR}${SESSION_ID}.jsonl`;
     const oldRow = row("parent", "old");
-    const oldFile = [JSON.stringify({ v: 5, sessionId: SESSION_ID, latestCursor: "old" }), JSON.stringify(oldRow)].join("\n");
+    const oldFile = [JSON.stringify({ v, sessionId: SESSION_ID, latestCursor: "old" }), JSON.stringify(oldRow)].join("\n");
     mockFiles.set(path, oldFile);
     mockFiles.set(`${CACHE_DIR}index.json`, JSON.stringify({ version: 5, sessions: { [SESSION_ID]: { bytes: oldFile.length } } }));
     const fresh = makeResult({ messages: [{ ...oldRow, inheritedFromParent: true }], latestCursor: "new" });
@@ -502,24 +502,31 @@ describe("persistence", () => {
     expect(mockFiles.get(`${CACHE_DIR}${SESSION_ID}.jsonl`)).not.toBe("stale contents");
   });
 
-  it("discards a corrupt session file and falls back to a full fetch", async () => {
-    const fetchMock1 = jest.fn().mockResolvedValueOnce(makeResult({
-      messages: [row("a", "first")],
-      latestCursor: "cursor-1",
-    }));
-    const controller1 = makeController(fetchMock1);
-    await controller1.fetchRunnerSessionMessagesCached(SESSION_ID, "/workspace");
-    await controller1.flushPendingWrites();
-    mockFiles.set(`${CACHE_DIR}${SESSION_ID}.jsonl`, "{broken");
+  it.each(["invalid JSON", "missing last row"])("recovers from %s with one full fetch and no partial preview", async (damage) => {
+    const path = `${CACHE_DIR}${SESSION_ID}.jsonl`;
+    const messages = [row("a", "first"), row("b", "second")];
+    const writer = makeController(jest.fn().mockResolvedValueOnce(makeResult({ messages })));
+    await writer.fetchRunnerSessionMessagesCached(SESSION_ID);
+    await writer.flushPendingWrites();
+    const file = mockFiles.get(path)!;
+    mockFiles.set(path, damage === "invalid JSON" ? "{broken" : file.slice(0, file.lastIndexOf("\n")));
 
-    const fetchMock2 = jest.fn().mockResolvedValueOnce(makeResult({
-      messages: [row("a", "first")],
-      latestCursor: "cursor-1",
-    }));
-    const controller2 = makeController(fetchMock2);
-    await controller2.fetchRunnerSessionMessagesCached(SESSION_ID, "/workspace");
+    const fetch = jest.fn()
+      .mockResolvedValueOnce(makeResult({ messages, latestCursor: "fresh" }))
+      .mockResolvedValueOnce(makeResult({ messages: [row("c", "third")] }));
+    const reader = makeController(fetch);
+    const onCached = jest.fn();
+    const restored = await reader.fetchRunnerSessionMessagesCached(SESSION_ID, undefined, { onCached });
+    expect(onCached).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledWith(SESSION_ID, undefined);
+    expect(restored.messages).toEqual(messages);
+    await reader.flushPendingWrites();
 
-    expect(fetchMock2).toHaveBeenCalledWith(SESSION_ID, "/workspace");
+    const reopened = await makeController(fetch).fetchRunnerSessionMessagesCached(SESSION_ID);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenLastCalledWith(SESSION_ID, undefined, { sinceCursor: "fresh" });
+    expect(reopened.messages).toEqual([...messages, row("c", "third")]);
   });
 
   it("trims oversized sessions on write and invalidates olderCursor", async () => {

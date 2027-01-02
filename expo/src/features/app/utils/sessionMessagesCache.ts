@@ -10,7 +10,7 @@ import { utf8ByteLength } from "../../ws/networkUsageMetrics";
 
 // Keep the index readable while individual histories refresh on demand.
 export const SESSION_MESSAGES_CACHE_VERSION = 5;
-const SESSION_MESSAGES_FILE_VERSION = 6;
+const SESSION_MESSAGES_FILE_VERSION = 7;
 export const SESSION_MESSAGES_CACHE_DIR_NAME = "session-messages-cache";
 export const SESSION_MESSAGES_CACHE_INDEX_FILE_NAME = "index.json";
 // 容量とmoreAfter連鎖の上限。⑤(通信量計測)の結果に合わせてここだけ調整する。
@@ -165,6 +165,7 @@ export function trimSessionRows(
 type SessionCacheFileHeader = {
   v: number;
   sessionId: string;
+  rowCount: number;
   latestCursor: string;
   olderCursor: string | null;
   trimmed: boolean;
@@ -180,6 +181,7 @@ export function serializeSessionCacheFile(
   const header: SessionCacheFileHeader = {
     v: SESSION_MESSAGES_FILE_VERSION,
     sessionId,
+    rowCount: cache.rows.length,
     latestCursor: cache.latestCursor,
     olderCursor: cache.olderCursor,
     trimmed: cache.trimmed === true,
@@ -234,9 +236,9 @@ export function parseSessionCacheFile(
     return null;
   }
   if (!header || typeof header !== "object") return null;
-  // v5 may lack inherited rows' flags and command state. Use it only for the unverified preview.
-  const legacy = Number(header.v) === 5;
-  if (!legacy && Number(header.v) !== SESSION_MESSAGES_FILE_VERSION) return null;
+  // v5/v6 lack row counts. Preview them, but refresh before using a cursor for deltas.
+  const legacy = header.v === 5 || header.v === 6;
+  if (!legacy && header.v !== SESSION_MESSAGES_FILE_VERSION) return null;
   if (String(header.sessionId || "") !== expectedSessionId) return null;
   const latestCursor = String(header.latestCursor || "").trim();
   if (!latestCursor) return null;
@@ -255,7 +257,7 @@ export function parseSessionCacheFile(
     if (!row) return null;
     rows.push(row);
   }
-  if (rows.length <= 0) return null;
+  if (!rows.length || (!legacy && header.rowCount !== rows.length)) return null;
   return {
     rows,
     legacy,
