@@ -1014,17 +1014,13 @@ export function ChatScreen({
     const nextHeight = Number(heightRaw || 0);
     chatContentHeightRef.current = nextHeight;
     updateYouTubeInlineLayoutFromAnchor();
-    if (
-      nextHeight > previousHeight &&
-      didInitialScrollRef.current &&
-      !initialSettlingRef.current &&
-      !chatAutoScrollPausedRef.current
-    ) {
-      scrollChatListToBottom(true);
-      return;
+    if (!didInitialScrollRef.current || chatAutoScrollPausedRef.current || nextHeight <= 0) return;
+    // Even after initial layout, a smaller measured height can leave the viewport
+    // past the last row. Clamp it without animating through the empty space.
+    if (initialSettlingRef.current || nextHeight !== previousHeight) {
+      scrollChatListToBottom(!initialSettlingRef.current && nextHeight > previousHeight);
     }
-    maybeSettleChatListToBottom();
-  }, [maybeSettleChatListToBottom, scrollChatListToBottom, updateYouTubeInlineLayoutFromAnchor]);
+  }, [scrollChatListToBottom, updateYouTubeInlineLayoutFromAnchor]);
   useEffect(() => {
     if (!isMiniBoardPopupMode) return;
     if (miniBoardMountLoggedRef.current) return;
@@ -2367,6 +2363,11 @@ export function ChatScreen({
                 }));
               }}
               scrollEventThrottle={16}
+              onLoad={() => {
+                if (didInitialScrollRef.current && !initialSettlingRef.current && !chatAutoScrollPausedRef.current) {
+                  scrollChatListToBottom(false);
+                }
+              }}
               onContentSizeChange={handleChatContentSizeChangeForView}
               onItemSizeChanged={maybeSettleChatListToBottom}
               ListEmptyComponent={!historyPending && timelineItems.length === 0 && !pinnedQuestion && !replyLoadingForView ? (
