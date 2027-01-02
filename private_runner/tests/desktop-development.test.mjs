@@ -13,7 +13,7 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 const sealed = "A".repeat(120);
 const accept = { answers: { desktop: { answers: ["今回だけ許可"] } } };
 
-async function chat(t, { local = false, regularChat = true, appWide = false, hideDuringStart = false, prepare, close } = {}) {
+async function chat(t, { local = false, regularChat = true, appWide = false, hideAt, prepare, close } = {}) {
   const target = { kind: "session", sessionRef: { backendId: "codex", nativeSessionId: "session-A" }, cwd: "/workspace" };
   const sent = [], native = [], closed = [], interrupts = [];
   const sendEnvelope = (ws, envelope) => sent.push({ ws, ...envelope });
@@ -57,9 +57,10 @@ async function chat(t, { local = false, regularChat = true, appWide = false, hid
     transport = createAgentWsConnection({ ws, subjectId: "owner", appControl: control, sendEnvelope,
       service: { ...service, startTurn: (...args) => (run = service.startTurn(...args)) } });
     t.after(() => transport.detach());
+    if (hideAt === "during handoff") update({ chats: [] });
     transport.handleMessage({ channel: "agent", op: "turn.start", payload: {
       ...start, appControlOrigin: origin, desktopUnlock: true, actionConsumer: "all", subscriptionId: "turn" } });
-    if (hideDuringStart) update({ chats: [] });
+    if (hideAt === "during admission") update({ chats: [] });
     run = await run;
   } else run = await service.startTurn(start, { subjectId: "owner", regularChat, acceptAppControl: (options) => control.acceptTurn(ws, origin, options) });
   const context = await started.promise;
@@ -109,11 +110,11 @@ async function chat(t, { local = false, regularChat = true, appWide = false, hid
     disconnect: () => control.disconnect(ws), finish: () => finished.resolve() };
 }
 
-for (const hideDuringStart of [false, true]) {
-  test("app-wide consent survives closing the chat " + (hideDuringStart ? "during admission" : "before begin"), async (t) => {
-    const f = await chat(t, { appWide: true, hideDuringStart });
+for (const hideAt of ["during handoff", "during admission", "before begin"]) {
+  test("app-wide consent survives closing the chat " + hideAt, async (t) => {
+    const f = await chat(t, { appWide: true, hideAt });
     f.update({ chats: [] });
-    if (hideDuringStart) assert.throws(() => f.control.resolveBrowserContext("owner", f.context), { code: "context_expired" });
+    if (hideAt !== "before begin") assert.throws(() => f.control.resolveBrowserContext("owner", f.context), { code: "context_expired" });
     const issued = f.begin();
     await tick();
     const q = f.question();
@@ -145,6 +146,35 @@ for (const hideDuringStart of [false, true]) {
     assert.equal(f.closed.length, 1);
   });
 }
+
+test("only the last closed chat can request desktop consent during foreground handoff", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const f = await chat(t);
+  const options = { target: f.origin.target, subjectId: "owner" };
+  const capture = (origin = f.origin) => f.control.captureTurn(f.ws, origin, "turn")(options);
+  f.update({ chats: [] });
+  t.mock.timers.tick(29_999);
+  f.update({ chats: [{ chatId: "other", generation: 2, target: f.origin.target }] });
+  assert.equal(f.control.acceptTurn(f.ws, f.origin, options), null);
+  assert.equal(capture({ ...f.origin, chatGeneration: 2 }), null);
+  assert.equal(capture({ ...f.origin, chatId: "missing" }), null);
+  const pending = f.control.captureTurn(f.ws, f.origin, "turn");
+  t.mock.timers.tick(1);
+  assert.equal(capture(), null);
+  f.update({});
+  const grant = pending(options);
+  assert.ok(grant.developmentOrigin().valid());
+  assert.equal(grant.isActive(), false);
+  assert.throws(() => f.control.resolveBrowserContext("owner", grant.id), { code: "context_expired" });
+  f.update({ chats: [] });
+  f.update({ chats: [{ chatId: "chat", generation: 2, target: f.origin.target }] });
+  assert.equal(capture(), null);
+  f.update({});
+  f.update({ chats: [] });
+  f.update({ chats: [], foreground: false });
+  f.update({ chats: [] });
+  assert.equal(capture(), null);
+});
 
 test("captured chat cannot cross a background transition or a different target during admission", async (t) => {
   const f = await chat(t);

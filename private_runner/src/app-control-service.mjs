@@ -2,6 +2,7 @@ import { requireRunnerAuthentication, RUNNER_AUTHENTICATION } from "./runner-log
 import { randomUUID } from "node:crypto";
 
 const TTL = 15 * 60_000;
+const TURN_HANDOFF_MS = 30_000;
 const LIMIT = 2048;
 const MAX_SURFACES = 32;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -157,6 +158,13 @@ export function createAppControlService({ sendEnvelope, validateTarget, isSessio
             || chats.has(chat.chatId)) throw failure("invalid_snapshot");
           chats.set(chat.chatId, { ...chat, target: normalizeAppControlTarget(chat.target, { allowUnresolved: true }) });
         }
+        // The client can close the popup while awaiting session.handoff before turn.start.
+        // Preserve only the latest removed chats, never a general control grant.
+        if (!conn.foreground || !payload.foreground) delete conn.closedChats;
+        else {
+          const removed = [...conn.chats.values()].filter((chat) => !chats.has(chat.chatId));
+          if (removed.length) conn.closedChats = { removed, expiresMs: now() + TURN_HANDOFF_MS };
+        }
         conn.foreground = payload.foreground;
         conn.computerVisible = payload.computerVisible === true;
         conn.surfaces = surfaces;
@@ -204,7 +212,10 @@ export function createAppControlService({ sendEnvelope, validateTarget, isSessio
     if (!rawOrigin?.chatId || !text(subscriptionId)) return (options) => acceptTurn(ws, rawOrigin, options);
     const conn = connections.get(ws);
     if (!conn?.foreground) return null;
-    const desktop = { chat: conn.chats.get(rawOrigin.chatId), subscriptionId, backgroundCount: conn.backgroundCount };
+    const current = conn.chats.get(rawOrigin.chatId);
+    const chat = current || (conn.closedChats && now() < conn.closedChats.expiresMs
+      && conn.closedChats.removed.find((entry) => entry.chatId === rawOrigin.chatId));
+    const desktop = { chat, closed: !current, subscriptionId, backgroundCount: conn.backgroundCount };
     return (options) => acceptTurn(ws, rawOrigin, options, desktop);
   }
   function acceptTurn(ws, rawOrigin, { target, callerOperationId, subjectId, deferActivation = false }, desktop) {
@@ -227,7 +238,7 @@ export function createAppControlService({ sendEnvelope, validateTarget, isSessio
       expiresMs: now() + TTL, invalid: "", operationId: "", active: false };
     if (desktop && (!desktop.chat || desktop.backgroundCount !== conn.backgroundCount
       || chatStatus(ctx, desktop.chat) !== "ready")) return null;
-    const admitted = (rawOrigin.chatId ? chatStatus(ctx) : contextStatus(ctx)) === "ready";
+    const admitted = !desktop?.closed && (rawOrigin.chatId ? chatStatus(ctx) : contextStatus(ctx)) === "ready";
     if (!admitted && (!ctx.desktopSubscriptionId || !ctx.deviceSessionId)) return null;
     contexts.set(ctx.id, ctx);
     function activate() {
