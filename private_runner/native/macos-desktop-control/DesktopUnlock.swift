@@ -163,7 +163,7 @@ final class DesktopUnlock {
         if let ownerReady {
             Task {
                 if await waitForUnlock(), ownerReady() {
-                    await monitor(until: now() + .seconds(60), interrupted: interrupted)
+                    await monitor(until: now() + .seconds(30 * 60), interrupted: interrupted)
                 } else if stopping == nil {
                     interrupted()
                     stop()

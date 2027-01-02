@@ -92,7 +92,7 @@ async function chat(t, { local = false, regularChat = true, prepare, close } = {
     assert.equal(await command("submitPIN", { sealed }), "invalid_command");
     assert.deepEqual(inputs, [sealed]);
   }
-  return { post, begin, end, question, attach, answer, ws, sent, native, closed, interrupts, update, run,
+  return { post, begin, end, question, attach, answer, ws, sent, native, closed, interrupts, update, run, control, context,
     submit, command, card, inputs, diagnostics, sync: (socket) => browser.handleMessage(socket, { channel: "control", op: "browser.control.sync" }, auth),
     disconnect: () => control.disconnect(ws), finish: () => finished.resolve() };
 }
@@ -111,6 +111,14 @@ test("local CLI requires an active regular chat with a nonlocal authenticated or
   assert.equal((await (await chat(t, { regularChat: false })).begin()).code, 409);
 });
 
+test("an expired control grant cannot start a desktop request", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const f = await chat(t);
+  t.mock.timers.tick(15 * 60_000);
+  assert.equal((await f.begin()).status, "context_expired");
+  assert.equal(f.question(), undefined);
+});
+
 test("only the original authenticated chat consumer can permit one wake and one stop", async (t) => {
   const f = await chat(t);
   const issued = f.begin();
@@ -118,7 +126,7 @@ test("only the original authenticated chat consumer can permit one wake and one 
   const q = f.question();
   const field = q.input.params.questions[0];
   assert.equal(q.kind, "user_input");
-  assert.match(field.question, /60秒.*現地.*黒いパネル.*見えることがあります.*\n.*表示確認/);
+  assert.match(field.question, /最大30分.*現地.*黒いパネル.*見えることがあります.*\n.*表示確認/);
   assert.equal(field.options[0].label, "見送る");
   const foreign = f.attach({});
   assert.deepEqual(f.sent.at(-1).payload.activeActions, []);
@@ -194,21 +202,31 @@ for (const cause of ["disconnect", "chat change", "caller lost", "end", "turn co
   });
 }
 
-for (const cause of ["local input", "disconnect", "timeout", "silent connection", "turn complete", "missing relock"]) {
+for (const cause of ["local input", "disconnect", "chat change", "end", "timeout", "silent connection", "turn complete", "missing relock"]) {
   test("active development stops once on " + cause, async (t) => {
-    if (["timeout", "silent connection"].includes(cause)) t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+    t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
     const f = await chat(t, { close() { if (cause === "missing relock") throw new Error("lost ACK"); } });
     const issued = f.begin();
     await tick();
     await f.answer(f.question().requestId, accept);
     await f.submit();
+    t.mock.timers.tick(10_000);
     f.native[0].onDevelopmentReady();
     assert.equal((await issued).status, "active");
+    t.mock.timers.tick(cause === "timeout" ? 30 * 60_000 - 1 : 16 * 60_000);
+    assert.throws(() => f.control.getContext("owner", f.context), { code: "context_expired" });
+    assert.throws(() => f.control.resolveBrowserContext("owner", f.context), { code: "context_expired" });
+    f.update({});
+    await tick();
+    assert.equal(f.closed.length, 0);
+    assert.equal(f.interrupts.length, 0);
     if (cause === "local input") f.native[0].onInvalidated("connection_closed");
     if (cause === "disconnect") f.disconnect();
-    if (cause === "timeout") t.mock.timers.tick(60_000);
+    if (cause === "chat change") f.update({ chats: [] });
+    if (cause === "end") assert.equal((await f.end()).status, "relocked");
+    if (cause === "timeout") t.mock.timers.tick(1);
     if (cause === "silent connection") { f.ws.ping = () => {}; t.mock.timers.tick(4000); }
-    const completed = ["turn complete", "missing relock"].includes(cause);
+    const completed = ["end", "turn complete", "missing relock"].includes(cause);
     if (completed) f.finish();
     const result = await f.run.completion;
     assert.equal(result.outcome, cause === "missing relock" ? "failed" : completed ? "completed" : "interrupted");

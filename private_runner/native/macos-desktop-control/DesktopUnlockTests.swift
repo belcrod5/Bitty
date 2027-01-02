@@ -146,7 +146,10 @@ final class SimulatedDesktop: ScreenCurtain {
                 precondition(!session.allowsPIN && mac.prepared && mac.isCovering && mac.locked == false)
                 handoffs += 1
                 return true
-            }, interrupted: { mac.interruptions += 1 })
+            }, interrupted: {
+                if cause == "workingTimeout" { precondition(mac.now == start + .seconds(30 * 60)) }
+                mac.interruptions += 1
+            })
             precondition(session.allowsPIN)
             switch cause {
             case "timeout": mac.now += .seconds(90)
@@ -174,7 +177,7 @@ final class SimulatedDesktop: ScreenCurtain {
                 switch cause {
                 case "workingLocal": mac.inputs += 1
                 case "workingCurtainLost": mac.isCovering = false
-                default: mac.now += .seconds(60)
+                default: mac.now = start + .seconds(30 * 60) - .milliseconds(100)
                 }
             }
             if cause != "late" {
