@@ -199,6 +199,9 @@ Mac の非公開データベース `~/Library/Application Support/CallHistoryDB/
 - 追記待ちも分類ごとに10MiB・128batchで制限します。大きすぎる行や待ち上限を超えた診断行は保存せず、件数を警告します。
 - 既知のRunner/Cloudflare/stdout/auditログは起動時と毎分、10MiB超を同じファイルのtruncateで整理します。追記FDを維持するため、書込み直後の瞬間的な超過はあり得ます。`voice_context`や会話・workspaceは整理対象にしません。
 - STT診断は入力本文や音声を含まず、開始待機の理由・所要時間、Mac認識器へ追加したフレーム数・タスク状態を記録します。
+- Macの解除は、iPhoneの `browser_control` と `logs/run-local.log` の `[browser-control]` をカードの `requestId` で照合します。PIN・鍵・暗号文・入力内容は記録しません。
+  - iPhoneの `unlock_shown` は解除画面の表示、`pin_ready` はPIN入力欄が使える状態で配置されたことを示します。通知順は前後します。`reason` で一時解除（`development`）と手動操作（`manual`）を区別します。
+  - 一時解除後のRunnerは、`relock_requested` と確認結果（`relocked` または `relock_unconfirmed`）に時刻（`at` はUnixミリ秒）と終了理由を記録します。`agent_end` は明示的な終了要求、`turn_finished` はターン終了です。`desktop_interrupted` だけでは現地操作とMac側の通信断を区別できません。
 - 主要ソース:
   - `app_auto`: 自動録音系ログ（診断モード中心）
   - `session_diag`: セッション履歴/復元/stream再開の恒久低頻度ログ

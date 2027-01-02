@@ -25,7 +25,6 @@ export function createBrowserControlService({ appControl, sendEnvelope, onSessio
   }
   function ready(entry, ws) {
     if (!isSessionActive(entry.deviceSessionId)) { finish(entry, "expired"); return false; }
-    if (entry.development && !entry.development.origin.valid()) { finish(entry, "expired"); return false; }
     if (!appControl.browserConnectionReady(ws, entry)) {
       if (computer(entry)) finish(entry, "cancelled"); else pause(entry, true);
       return false;
@@ -38,8 +37,11 @@ export function createBrowserControlService({ appControl, sendEnvelope, onSessio
   const matchesContext = (entry, subjectId, context) => entry.subjectId === subjectId && entry.deviceSessionId === context.deviceSessionId
     && JSON.stringify(entry.conversation) === JSON.stringify(context.origin.target);
   function diagnose(entry, phase, reason, run = entry.run) {
-    try { log?.({ requestId: entry.id, phase, elapsedMs: Math.max(0, now() - (run?.startedAt ?? now())), ...(reason ? { reason } : {}),
-      ...(terminal.has(phase) || phase === "interrupted" ? { framesSent: run?.framesSent || 0, renderAckCommands: run?.renderAckCommands || 0 } : {}) }); } catch {}
+    try {
+      const at = now();
+      log?.({ requestId: entry.id, phase, ...(entry.development ? { at } : {}), elapsedMs: Math.max(0, at - (run?.startedAt ?? at)), ...(reason ? { reason } : {}),
+        ...(terminal.has(phase) || phase === "interrupted" ? { framesSent: run?.framesSent || 0, renderAckCommands: run?.renderAckCommands || 0 } : {}) });
+    } catch {}
   }
   function markPending(entry) {
     entry.status = "pending";
@@ -99,7 +101,15 @@ export function createBrowserControlService({ appControl, sendEnvelope, onSessio
       if (status === "completed" && delivered) {
         // Transfer only the release operation. The agent never receives the viewer.
         entry.run = null;
-        resolve({ close: run.browser.close });
+        resolve({ async close(trigger) {
+          diagnose(entry, "relock_requested", trigger, run);
+          try { await run.browser.close(); }
+          catch (error) {
+            diagnose(entry, "relock_unconfirmed", trigger, run);
+            throw error;
+          }
+          diagnose(entry, "relocked", trigger, run);
+        } });
       } else {
         Promise.resolve(detach(entry)).then(() => reject(failure("request_unavailable")),
           () => reject(Object.assign(failure("desktop_control_unavailable"), { stopUnconfirmed: true })));

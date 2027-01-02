@@ -1242,6 +1242,7 @@ test("neutral turn carries the trusted app origin separately from user text", as
   const live = await createLiveTurn({ onApprovalRequest: async () => "decline", appControlOrigin: origin });
   const start = live.request.mock.calls.find(([message]) => message.op === "turn.start")![0] as { payload: Record<string, unknown> };
   expect(start.payload.appControlOrigin).toEqual(origin);
+  expect(start.payload.desktopUnlock).toBe(true);
   expect(start.payload.input).toEqual({ blocks: [{ type: "text", text: "hello" }] });
   live.emit("turn.completed", {});
   await live.session.promise;

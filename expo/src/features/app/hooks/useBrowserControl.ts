@@ -11,10 +11,10 @@ export type BrowserControlFrame = { frameId: number; data: string; width: number
 export type BrowserControlFocus = { editable: boolean; multiline: boolean; kind: "text" | "password" | "email" | "number" | "tel" | "url" | "search"; focusRevision: string };
 export type BrowserControlInput = { type: "text"; text: string; focusRevision?: string } | { type: "key"; key: string; focusRevision?: string }
   | { type: "down" | "move" | "up" | "contextmenu"; x: number; y: number } | { type: "scroll"; x: number; y: number; deltaX: number; deltaY: number };
-const diagnosticPhases = ["start", "frame_received", "frame_rendered", "frame_timeout", "render_failed", "command_failed", "recovery_suspended", "server_resolved", "scope_changed",
+const diagnosticPhases = ["start", "unlock_shown", "pin_ready", "frame_received", "frame_rendered", "frame_timeout", "render_failed", "command_failed", "recovery_suspended", "server_resolved", "scope_changed",
   "gesture_ready", "gesture_touch_begin", "pan_motion_started", "pan_finalized", "long_press_begin", "long_press_active", "long_press_end", "long_press_finalized",
   "contextmenu_requested", "contextmenu_rejected", "contextmenu_queued", "contextmenu_discarded", "contextmenu_sent", "contextmenu_acknowledged", "contextmenu_not_applied", "contextmenu_unknown", "contextmenu_failed"] as const;
-const diagnosticReasons = ["multitouch", "no_point", "outside", "no_gesture", "moved", "dragging", "inactive", "accepted", "no_request", "no_control", "loading", "no_viewer", "background", "disconnected", "queue_full", "control_changed", "view_invalidated", "suspended", "terminal", "request_failed", "not_applied", "unknown_status", "input_unknown", "no_display", "no_controller"] as const;
+const diagnosticReasons = ["development", "manual", "multitouch", "no_point", "outside", "no_gesture", "moved", "dragging", "inactive", "accepted", "no_request", "no_control", "loading", "no_viewer", "background", "disconnected", "queue_full", "control_changed", "view_invalidated", "suspended", "terminal", "request_failed", "not_applied", "unknown_status", "input_unknown", "no_display", "no_controller"] as const;
 type BrowserControlDiagnosticReason = typeof diagnosticReasons[number];
 type BrowserControlDiagnosticDetails = { reason?: BrowserControlDiagnosticReason; status?: BrowserControlStatus; success?: boolean; hadGesture?: boolean; ready?: boolean; inside?: boolean; hasPoint?: boolean; retry?: boolean; resuming?: boolean; state?: number; durationMs?: number; pointers?: number; sequence?: number; attempts?: number; generation?: number };
 const terminal = new Set<BrowserControlStatus>(["completed", "cancelled", "expired", "invalidated", "failed", "control_status_unknown"]);
@@ -23,6 +23,10 @@ const reopenable = new Set<BrowserControlStatus>(["completed", "failed", "expire
 
 function supportsRemotePIN(entry: BrowserControlRequest, manager: RunnerWebSocketManager) {
   return !entry.developmentUnlock && manager.getSnapshot().url.startsWith("wss://");
+}
+
+export function pendingDesktopUnlock(entry: BrowserControlRequest) {
+  return entry.developmentUnlock === "pin" && !terminal.has(entry.status);
 }
 
 function unlocking(entry: BrowserControlRequest) {

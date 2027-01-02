@@ -41,6 +41,7 @@ import { WebView } from "react-native-webview";
 import type { ConversationMessage } from "../types/appTypes";
 import { useBrowserControlRequests, useBrowserControlTyping } from "../contexts/BrowserControlContext";
 import { browserControlTimeline } from "../utils/browserControlTimeline";
+import { pendingDesktopUnlock } from "../hooks/useBrowserControl";
 import { BrowserControlCard } from "../components/BrowserControlCard";
 import type { DirectoryMarkerColor } from "../types/directorySessions";
 import { useAppStyles } from "../styles";
@@ -685,9 +686,7 @@ export function ChatScreen({
   }, cwd: selectedDirectoryPathForView });
   const browserControlActive = browserInputs.some((request) => request.status === "starting" || request.status === "active");
   const browserTyping = useBrowserControlTyping(browserInputs);
-  // Mount the one-use viewer outside virtualized chat rows, even when scrolled away from the latest message.
-  const unlock = browserInputs.find((request) => request.developmentUnlock && ["pending", "starting", "active"].includes(request.status));
-  const timelineItems = useMemo(() => browserControlTimeline(conversationMessagesForView, browserInputs.filter((request) => request !== unlock)), [conversationMessagesForView, browserInputs, unlock]);
+  const timelineItems = useMemo(() => browserControlTimeline(conversationMessagesForView, browserInputs.filter((request) => !pendingDesktopUnlock(request))), [conversationMessagesForView, browserInputs]);
   const messageIndexById = useMemo(() => new Map(conversationMessagesForView.map((message, index) => [message.id, index])), [conversationMessagesForView]);
   const showMessagesSkeletonForView = isMiniBoardPopupMode && (showPopupMessagesSkeleton || panelHydrating) && !previewingHistory;
   useEffect(() => {
@@ -2290,7 +2289,6 @@ export function ChatScreen({
           </TouchableOpacity>
         </View>
       ) : null}
-      {visible && !approvalDialogPending && unlock && <BrowserControlCard key={unlock.requestId} request={unlock} initiallyOpened />}
       <KeyboardAvoidingView
         testID="chat-keyboard-avoiding"
         style={[styles.chatKeyboardAvoiding, (streamingStt.active || voiceGlowVisible || editingSttTranscript) && { overflow: "visible" }]}

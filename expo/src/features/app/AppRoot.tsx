@@ -1,6 +1,8 @@
 import { getVoiceOrchestrators } from "./utils/voiceOrchestratorClient";
 import { getVoiceControl } from "../appControl/voiceControl";
-import { useBrowserControl } from "./hooks/useBrowserControl";
+import { DesktopConsent, useDesktopConsent } from "./components/DesktopConsent";
+import { BrowserControlCard } from "./components/BrowserControlCard";
+import { pendingDesktopUnlock, useBrowserControl } from "./hooks/useBrowserControl";
 import { BrowserControlContext } from "./contexts/BrowserControlContext";
 import { RunnerLoginScreen } from "./screens/RunnerLoginScreen";
 import { useAutomaticCallerSync } from "../callerId/callerDirectory";
@@ -777,6 +779,9 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     logSessionDiag(event, payload, { throttleMs: 0 });
   }, [logSessionDiag]);
   const browserControl = useBrowserControl(runnerWebSocketManager, handleSessionDiagLog);
+  const desktopConsent = useDesktopConsent(runnerWebSocketManager);
+  const desktopUnlock = browserControl.requests.find(pendingDesktopUnlock);
+  const desktopPrompt = !!desktopConsent || !!desktopUnlock;
   const browserControlRef = useRef(browserControl);
   browserControlRef.current = browserControl;
   // runner WSの切断理由ログ(runner_ws_closed)。フラップは分単位なので通常は全件残るが、
@@ -4539,14 +4544,14 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     setSelectedVoiceIdByProvider,
   });
   useEffect(() => {
-    if (!approvalDialog) return;
+    if (!approvalDialog && !desktopPrompt) return;
     closeDrawer();
     setComposerInputFocused(false);
     setSlashCommandSelectOpen(false);
     setModelSelectOpen(false);
     setDirectorySelectOpen(false);
     setThinkSelectOpen(false);
-  }, [approvalDialog, closeDrawer]);
+  }, [approvalDialog, desktopPrompt, closeDrawer]);
   const sendReplyRequestForPanelWithTranscriptFromContext = useCallback((
     panelId: string,
     transcriptRaw: string
@@ -5914,7 +5919,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     ));
   }, []);
   const chatScreenContextValue = useChatScreenContextValue({
-    approvalDialogPending: !!approvalDialog,
+    approvalDialogPending: !!approvalDialog || desktopPrompt,
     setChatScreenLayout,
     setChatViewportHeight,
     handleChatScroll,
@@ -5939,7 +5944,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
   const presentDrawerSessionPopup = useCallback((panelId: string) => {
     // A chat popup can cover a still-mounted voice conversation. Yield its browser before switching.
     for (const request of browserControlRef.current.requests) {
-      if (request.status === "active" || request.status === "starting") void browserControlRef.current.command(request.requestId, "pause");
+      if (!request.developmentUnlock && (request.status === "active" || request.status === "starting")) void browserControlRef.current.command(request.requestId, "pause");
     }
     setDrawerSessionPopupVisible(true);
     setDrawerSessionPopupPanelId(panelId);
@@ -6230,11 +6235,11 @@ function AppContent({ onReady }: { onReady?: () => void }) {
         setSlashCommandSelectOpen={setSlashCommandSelectOpen}
         slashCommandOptions={SLASH_COMMAND_OPTIONS}
         onSelectSlashCommand={handleSelectSlashCommand}
-        approvalDialog={approvalDialog}
+        approvalDialog={desktopUnlock ? null : approvalDialog}
         onApprovalDialogAction={respondToApprovalDialog}
       />
       <CalendarWriteApprovalModal
-        request={calendarWriteController.request}
+        request={desktopUnlock ? null : calendarWriteController.request}
         onDecide={calendarWriteController.decide}
       />
       </SafeAreaView>
@@ -6262,6 +6267,9 @@ function AppContent({ onReady }: { onReady?: () => void }) {
             />
           </DrawerSessionPopupHost>
         ) : null}
+        {desktopConsent && !desktopUnlock && !approvalDialog && !calendarWriteController.request &&
+          <DesktopConsent key={desktopConsent.requestId} {...desktopConsent} />}
+        {desktopUnlock && <BrowserControlCard key={desktopUnlock.requestId} request={desktopUnlock} initiallyOpened />}
         <PushNotificationRegistrar onUnreadCountSnapshot={sessionNotificationLifecycle.applyUnreadCountSnapshot} />
         </> : <RunnerLoginScreen onRetry={() => void verifySession()} splashVisible={splashVisible} />)}
         <RunnerConnectionRecovery enabled={runnerSessionVerified}>

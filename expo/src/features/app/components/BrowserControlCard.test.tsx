@@ -732,7 +732,8 @@ test("the chat card drains private typing before finish and reopens through PIN 
     subscribe: ({ op }: { op: string }, listener: (message: any) => void) => { handlers.set(op, listener); return () => handlers.delete(op); },
     subscribeSnapshot: () => () => {},
   } as unknown as RunnerWebSocketManager;
-  function Chat() { const controller = useBrowserControl(manager); return <BrowserControlContext.Provider value={controller}>{controller.requests.map((entry) => <BrowserControlCard key={entry.requestId} request={entry} />)}</BrowserControlContext.Provider>; }
+  const diagnose = jest.fn();
+  function Chat() { const controller = useBrowserControl(manager, diagnose); return <BrowserControlContext.Provider value={controller}>{controller.requests.map((entry) => <BrowserControlCard key={entry.requestId} request={entry} />)}</BrowserControlContext.Provider>; }
   const view = await render(<Chat />);
   const emit = (op: string, payload: unknown) => handlers.get(`browser.control.${op}`)?.({ channel: "control", op: `browser.control.${op}`, payload });
   await act(async () => emit("request", card));
@@ -760,6 +761,12 @@ test("the chat card drains private typing before finish and reopens through PIN 
   expect(request.mock.calls.at(-1)![0].payload).toMatchObject({ action: "startRemote", target: card.target });
   expect(view.queryByTestId("browser-control-screen")).toBeNull();
   expect(view.getByText(/手元のMac/)).toBeTruthy();
+  await fireEvent(view.getByTestId("desktop-pin"), "onPINReady", { nativeEvent: { text: "PRIVATE" } });
+  await fireEvent(view.getByTestId("desktop-unlock"), "show");
+  expect(diagnose.mock.calls.slice(-2)).toEqual([
+    ["browser_control", { requestId: "one", phase: "pin_ready", reason: "manual" }],
+    ["browser_control", { requestId: "one", phase: "unlock_shown", reason: "manual" }],
+  ]);
   await fireEvent(view.getByTestId("desktop-pin"), "sealed", { nativeEvent: { sealed: "A".repeat(120) } });
   expect(view.queryByTestId("desktop-unlock")).toBeNull();
   expect(view.getByTestId("browser-control-screen")).toBeTruthy();
@@ -941,14 +948,25 @@ test("approved unlock mounts a private PIN view only after Mac preflight, never 
   expect(f.controller.command).toHaveBeenCalledWith("one", "start");
   expect(view.queryByText("リモート操作")).toBeNull();
   expect(view.queryByTestId("desktop-pin")).toBeNull();
+  expect(f.controller.diagnose).not.toHaveBeenCalled();
+  await fireEvent(view.getByTestId("desktop-unlock"), "show");
   await view.rerender(renderCard("active", { pinKey: "key" }));
+  expect(f.controller.diagnose.mock.calls).toEqual([["one", "unlock_shown", { reason: "development" }]]);
   expect(view.queryByTestId("browser-control-keyboard")).toBeNull();
   expect(view.queryByLabelText("Macのメイン画面")).toBeNull();
   const form = view.getByTestId("desktop-pin");
   expect(form.props.pinKey).toBe("key");
+  await fireEvent(form, "onPINReady");
+  await view.rerender(renderCard("active", { pinKey: "key" }));
   await fireEvent(form, "sealed", { nativeEvent: { sealed: "ciphertext" } });
   expect(f.controller.input).not.toHaveBeenCalled();
   await view.rerender(renderCard("active", { pinSent: true }));
+  await fireEvent(view.getByTestId("desktop-unlock"), "show");
+  expect(f.controller.diagnose.mock.calls).toEqual([
+    ["one", "unlock_shown", { reason: "development" }],
+    ["one", "pin_ready", { reason: "development" }],
+    ["one", "unlock_shown", { reason: "development" }],
+  ]);
   expect(view.queryByTestId("desktop-pin")).toBeNull();
   await fireEvent.press(view.getByText("中止"));
   expect(f.controller.command.mock.calls).toEqual([["one", "start"], ["one", "submitPIN", "ciphertext"], ["one", "cancel"]]);
