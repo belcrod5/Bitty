@@ -2,7 +2,7 @@ import { State, PointerType, type TouchData, type LongPressGesture } from "react
 const { getByGestureTestId }: typeof import("react-native-gesture-handler/lib/typescript/jestUtils") = require("react-native-gesture-handler/lib/commonjs/jestUtils");
 const { onGestureHandlerEvent }: typeof import("react-native-gesture-handler/lib/typescript/handlers/gestures/eventReceiver") = require("react-native-gesture-handler/lib/commonjs/handlers/gestures/eventReceiver");
 const { TouchEventType }: typeof import("react-native-gesture-handler/lib/typescript/TouchEventType") = require("react-native-gesture-handler/lib/commonjs/TouchEventType");
-import { AppState, StyleSheet, Text } from "react-native";
+import { Animated, AppState, StyleSheet, Text } from "react-native";
 import type { RunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketManager";
 import { act, fireEvent, render, within } from "@testing-library/react-native";
 import { BrowserControlContext, useBrowserControlRequests, useBrowserControlTyping } from "../contexts/BrowserControlContext";
@@ -26,7 +26,7 @@ function fixture() {
   let listener: ((frame: BrowserControlFrame | null) => void) | undefined;
   let invalidate: (() => void) | undefined;
   let keyboard: ((focus: BrowserControlFocus | null) => void) | undefined;
-  const controller = { requests: [card], typingRequestId: null as string | null, requestDesktop: jest.fn(async () => "direct"), command: jest.fn(async (_requestId: string, _action: string) => {}), input: jest.fn(async (_requestId: string, _input: BrowserControlInput, _frameId: number) => {}), ack: jest.fn(), diagnose: jest.fn(), failDisplay: jest.fn(), watch: jest.fn((_id: string, handler: (frame: BrowserControlFrame | null) => void, onFocus?: (focus: BrowserControlFocus | null) => void, onInvalidate?: () => void) => { listener = handler; keyboard = onFocus; invalidate = onInvalidate; return () => { handler(null); keyboard?.(null); }; }) };
+  const controller = { requests: [card], typingRequestId: null as string | null, requestDesktop: jest.fn(async () => "direct"), command: jest.fn(async (_requestId: string, _action: string) => {}), input: jest.fn((_requestId: string, _input: BrowserControlInput, _frameId: number): Promise<void> | undefined => Promise.resolve()), ack: jest.fn(), diagnose: jest.fn(), failDisplay: jest.fn(), watch: jest.fn((_id: string, handler: (frame: BrowserControlFrame | null) => void, onFocus?: (focus: BrowserControlFocus | null) => void, onInvalidate?: () => void) => { listener = handler; keyboard = onFocus; invalidate = onInvalidate; return () => { handler(null); keyboard?.(null); }; }) };
   return { controller, invalidate: () => invalidate?.(), emit: (next: BrowserControlFrame | null) => listener?.(next), emitFocus: (next: BrowserControlFocus | null) => keyboard?.(next) };
 }
 afterEach(() => jest.restoreAllMocks());
@@ -391,6 +391,47 @@ test.each([true, false])("native taps survive stationary pan failure before/afte
   expect(f.controller.input.mock.calls).toEqual([["one", { type: "down", x: 0.5, y: 0.5 }, 1], ["one", { type: "up", x: 0.5, y: 0.5 }, 1]]);
   await f.view.unmount();
 });
+function holdClickAnimation() {
+  const fade = { start: jest.fn(), stop: jest.fn(), reset: jest.fn() };
+  jest.spyOn(Animated, "timing").mockReturnValue(fade);
+  return fade;
+}
+test("click feedback stays at the queued cursor position and restarts on right click without waiting for the Mac", async () => {
+  const f = await touchFixture();
+  f.controller.input.mockReturnValue(new Promise(() => {}));
+  const fade = holdClickAnimation();
+  const ripple = () => f.view.getByTestId("browser-control-click");
+  await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75)]); await f.click();
+  expect(ripple().props.pointerEvents).toBe("none");
+  expect(StyleSheet.flatten(ripple().props.style)).toMatchObject({ left: 100, top: 75 });
+  await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 100, 75)]);
+  await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 130, 75)]);
+  await f.touch(TouchEventType.TOUCHES_UP, [finger(0, 130, 75)], undefined, 0);
+  await f.state("pan", State.END, State.ACTIVE);
+  expect(StyleSheet.flatten(f.view.getByTestId("browser-control-cursor").props.style).left).toBe(130);
+  expect(StyleSheet.flatten(ripple().props.style).left).toBe(100);
+  await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75)]);
+  await f.state("longPress", State.ACTIVE, State.BEGAN);
+  expect(fade.start).toHaveBeenCalledTimes(2);
+  expect(fade.stop).toHaveBeenCalledTimes(1);
+  await act(async () => fade.start.mock.calls[0][0]({ finished: true }));
+  expect(StyleSheet.flatten(ripple().props.style).left).toBe(130);
+  await act(async () => fade.start.mock.calls[1][0]({ finished: true }));
+  expect(f.view.queryByTestId("browser-control-click")).toBeNull();
+  await f.view.unmount();
+});
+test("a rejected tap and a double-tap drag do not trigger click feedback", async () => {
+  const f = await touchFixture();
+  const timing = jest.spyOn(Animated, "timing");
+  f.controller.input.mockReturnValueOnce(undefined);
+  await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75)]); await f.click();
+  expect(timing).not.toHaveBeenCalled();
+  await armDrag(f);
+  await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 75, 75)]);
+  await f.touch(TouchEventType.TOUCHES_UP, [finger(0, 75, 75)], undefined, 0);
+  expect(timing).toHaveBeenCalledTimes(1);
+  await f.view.unmount();
+});
 test("ordinary finger motion moves the cursor without pressing a mouse button", async () => {
   const f = await touchFixture();
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 20, 40)]);
@@ -481,7 +522,9 @@ test("a second finger without any movement cannot become a native tap", async ()
 });
 test("a cancelled stationary native tap never clicks", async () => {
   const f = await touchFixture(); await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75)]);
+  const timing = jest.spyOn(Animated, "timing");
   await f.state("pan", State.CANCELLED, State.BEGAN); await f.state("tap", State.CANCELLED, State.BEGAN);
+  expect(timing).not.toHaveBeenCalled();
   expect(f.controller.input).not.toHaveBeenCalled(); await f.view.unmount();
 });
 
@@ -495,8 +538,10 @@ test("pinch zoom is local, keeps its center, and scales relative pointer movemen
   expect(f.controller.input).not.toHaveBeenCalled();
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75)]); await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 100, 75)]);
   await f.touch(TouchEventType.TOUCHES_UP, [finger(0, 100, 75)], undefined, 0); await f.state("pan", State.END, State.ACTIVE);
+  holdClickAnimation();
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75)]); await f.click();
   expect(f.controller.input.mock.calls).toEqual([["one", { type: "move", x: 0.625, y: 0.5 }, 1], ["one", { type: "down", x: 0.625, y: 0.5 }, 1], ["one", { type: "up", x: 0.625, y: 0.5 }, 1]]);
+  expect(StyleSheet.flatten(f.view.getByTestId("browser-control-click").props.style)).toMatchObject({ left: 100, top: 75 });
   f.controller.input.mockClear();
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 50, 75), finger(1, 150, 75)]);
   await f.touch(TouchEventType.TOUCHES_MOVE, [finger(0, 75, 75), finger(1, 125, 75)]);
@@ -666,9 +711,12 @@ test("fullscreen retains one controller, fences the old display, and maps the fi
   expect(StyleSheet.flatten(f.view.getByLabelText("Macのメイン画面").props.style)).toMatchObject({ width: 400, height: 300, left: 0, top: 150 });
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 100, 50)]); await f.click(true, 100, 50);
   expect(f.controller.input).not.toHaveBeenCalled();
+  holdClickAnimation();
   await f.touch(TouchEventType.TOUCHES_DOWN, [finger(0, 100, 300)]); await f.click(true, 100, 300);
+  expect(StyleSheet.flatten(f.view.getByTestId("browser-control-click").props.style)).toMatchObject({ left: 200, top: 300 });
   expect(f.controller.input.mock.calls).toEqual([["one", { type: "down", x: 0.5, y: 0.5 }, 1], ["one", { type: "up", x: 0.5, y: 0.5 }, 1]]);
   await fireEvent.press(f.view.getByLabelText("インラインに戻す"));
+  expect(f.view.queryByTestId("browser-control-click")).toBeNull();
   expect(f.view.queryByTestId("browser-control-fullscreen")).toBeNull(); expect(f.view.getAllByLabelText("Macのメイン画面")).toHaveLength(1);
   expect(f.controller.watch).toHaveBeenCalledTimes(1); expect(f.controller.command).toHaveBeenCalledTimes(1);
   expect(JSON.stringify(f.view.toJSON())).not.toContain("old private commit");
