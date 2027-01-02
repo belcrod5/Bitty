@@ -5,7 +5,7 @@ import { useSessionStartupRecoveryController } from "./useSessionStartupRecovery
 
 class FakeRunnerWebSocketManager {
   private handlers = new Set<() => void>();
-  private snapshot = { connectionState: "connecting" } as RunnerWsConnectionSnapshot;
+  private snapshot = { connectionState: "connecting", generation: 0 } as RunnerWsConnectionSnapshot;
 
   subscribeSnapshot = (handler: () => void) => {
     this.handlers.add(handler);
@@ -17,7 +17,8 @@ class FakeRunnerWebSocketManager {
   getSnapshot = () => this.snapshot;
 
   setConnectionState(connectionState: RunnerWsConnectionState) {
-    this.snapshot = { ...this.snapshot, connectionState };
+    const generation = this.snapshot.generation + (connectionState === "ready" ? 1 : 0);
+    this.snapshot = { ...this.snapshot, connectionState, generation };
     for (const handler of this.handlers) {
       handler();
     }
@@ -28,7 +29,6 @@ function baseArgs(overrides: Partial<Parameters<typeof useSessionStartupRecovery
   return {
     settingsLoaded: true,
     runnerWebSocketManager: new FakeRunnerWebSocketManager() as unknown as RunnerWebSocketManager,
-    startupSessionRestoreAttemptedRef: { current: false },
     conversationMessagesRef: { current: [] },
     codexWsUrl: "ws://127.0.0.1:8788/runner-ws",
     normalizedLlmDirectoryForRequest: () => "/workspace",
@@ -47,10 +47,10 @@ describe("useSessionStartupRecoveryController startup restore", () => {
     const args = baseArgs();
     const manager = args.runnerWebSocketManager as unknown as FakeRunnerWebSocketManager;
 
-    await renderHook(() => useSessionStartupRecoveryController(args));
+    const { result } = await renderHook(() => useSessionStartupRecoveryController(args));
 
     expect(args.selectSpecificLlmSession).not.toHaveBeenCalled();
-    expect(args.startupSessionRestoreAttemptedRef.current).toBe(false);
+    expect(result.current.current).toBeNull();
 
     await act(async () => {
       manager.setConnectionState("ready");
@@ -60,7 +60,7 @@ describe("useSessionStartupRecoveryController startup restore", () => {
       source: "all",
       directory: "/workspace",
     });
-    expect(args.startupSessionRestoreAttemptedRef.current).toBe(true);
+    expect(result.current.current).toBe(1);
   });
 
   it("keeps the selected session on a false restore and re-runs it on the next ready transition", async () => {
@@ -72,18 +72,17 @@ describe("useSessionStartupRecoveryController startup restore", () => {
     const args = baseArgs({ selectSpecificLlmSession });
     const manager = args.runnerWebSocketManager as unknown as FakeRunnerWebSocketManager;
 
-    await renderHook(() => useSessionStartupRecoveryController(args));
+    const { result } = await renderHook(() => useSessionStartupRecoveryController(args));
 
     await act(async () => {
       manager.setConnectionState("ready");
     });
     expect(selectSpecificLlmSession).toHaveBeenCalledTimes(1);
-    expect(args.startupSessionRestoreAttemptedRef.current).toBe(false);
+    expect(result.current.current).toBeNull();
 
+    // A fast reconnect can batch both notifications into one React render.
     await act(async () => {
       manager.setConnectionState("reconnecting");
-    });
-    await act(async () => {
       manager.setConnectionState("ready");
     });
 
@@ -93,7 +92,7 @@ describe("useSessionStartupRecoveryController startup restore", () => {
       source: "all",
       directory: "/workspace",
     });
-    expect(args.startupSessionRestoreAttemptedRef.current).toBe(true);
+    expect(result.current.current).toBe(2);
 
     // Later ready transitions must not restore again once it succeeded.
     await act(async () => {
@@ -115,14 +114,14 @@ describe("useSessionStartupRecoveryController startup restore", () => {
     });
     const manager = args.runnerWebSocketManager as unknown as FakeRunnerWebSocketManager;
 
-    await renderHook(() => useSessionStartupRecoveryController(args));
+    const { result } = await renderHook(() => useSessionStartupRecoveryController(args));
 
     await act(async () => {
       manager.setConnectionState("ready");
     });
     expect(args.setLlmSessionRestoreError).toHaveBeenCalledWith("runner_ws_request_timeout");
     expect(args.selectSpecificLlmSession).not.toHaveBeenCalled();
-    expect(args.startupSessionRestoreAttemptedRef.current).toBe(false);
+    expect(result.current.current).toBeNull();
 
     await act(async () => {
       manager.setConnectionState("reconnecting");
@@ -137,7 +136,7 @@ describe("useSessionStartupRecoveryController startup restore", () => {
       source: "all",
       directory: "/workspace",
     });
-    expect(args.startupSessionRestoreAttemptedRef.current).toBe(true);
+    expect(result.current.current).toBe(2);
   });
 
   it("marks restore done without fetching when the conversation already has messages", async () => {
@@ -146,12 +145,12 @@ describe("useSessionStartupRecoveryController startup restore", () => {
     });
     const manager = args.runnerWebSocketManager as unknown as FakeRunnerWebSocketManager;
 
-    await renderHook(() => useSessionStartupRecoveryController(args));
+    const { result } = await renderHook(() => useSessionStartupRecoveryController(args));
     await act(async () => {
       manager.setConnectionState("ready");
     });
 
-    expect(args.startupSessionRestoreAttemptedRef.current).toBe(true);
+    expect(result.current.current).toBe("existing");
     expect(args.selectSpecificLlmSession).not.toHaveBeenCalled();
   });
 });

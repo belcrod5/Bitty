@@ -610,6 +610,8 @@ function AppContent({ onReady }: { onReady?: () => void }) {
   const auxServerBaseUrl = useCallback(() => runnerUrl.trim().replace(/\/$/, ""), [runnerUrl]);
   const baseUrl = useCallback(() => auxServerBaseUrl(), [auxServerBaseUrl]);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [splashVisible, setSplashVisible] = useState(true);
+  const dismissSplash = useCallback(() => setSplashVisible(false), []);
   useEffect(() => {
     if (!settingsLoaded) return;
     void mutatePersistedSettings((current) => current).catch((error) => {
@@ -1045,7 +1047,6 @@ function AppContent({ onReady }: { onReady?: () => void }) {
   ]);
   const knownCodexThreadIdsRef = useRef<Set<string>>(new Set());
   const sessionRuntimeStatusByIdRef = useRef<Record<string, SessionRuntimeStatus>>({});
-  const startupSessionRestoreAttemptedRef = useRef(false);
   const llmSessionDirectoryRef = useRef("");
   const llmActiveToolCallsRef = useRef(0);
   const llmToolCallArgsByIdRef = useRef<Record<string, unknown>>({});
@@ -3735,10 +3736,9 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     void ensureRegisteredDirectorySessions("drawer_open");
   }, [drawerOpen, ensureRegisteredDirectorySessions]);
 
-  useSessionStartupRecoveryController({
+  const startupRestoreGenerationRef = useSessionStartupRecoveryController({
     settingsLoaded,
     runnerWebSocketManager,
-    startupSessionRestoreAttemptedRef,
     conversationMessagesRef,
     codexWsUrl,
     normalizedLlmDirectoryForRequest,
@@ -3783,7 +3783,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
     streamTtsControlRef,
     llmSessionRestoreInFlightRef,
     llmSessionRestoreLoadingRef,
-    startupSessionRestoreAttemptedRef,
+    startupRestoreGenerationRef,
     normalizedLlmDirectoryForRequest,
     hasActiveClientTurnForSession: (sessionId) => hasInFlightReplyRequestForThread(sessionId),
     selectSpecificLlmSession,
@@ -6263,7 +6263,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
           </DrawerSessionPopupHost>
         ) : null}
         <PushNotificationRegistrar onUnreadCountSnapshot={sessionNotificationLifecycle.applyUnreadCountSnapshot} />
-        </> : <RunnerLoginScreen onRetry={() => void verifySession()} />)}
+        </> : <RunnerLoginScreen onRetry={() => void verifySession()} splashVisible={splashVisible} />)}
         <RunnerConnectionRecovery enabled={runnerSessionVerified}>
           <RunnerLoginScreen onRetry={() => {
             retryRunnerWsConnection();
@@ -6278,7 +6278,7 @@ function AppContent({ onReady }: { onReady?: () => void }) {
       </AppProviders>
       </BrowserControlContext.Provider>
       </RunnerWebSocketProvider>
-      <ThemeSplash ready={settingsLoaded} onReady={onReady} />
+      {splashVisible && <ThemeSplash ready={settingsLoaded} onReady={onReady} onDismiss={dismissSplash} />}
       </GestureHandlerRootView>
   );
 }

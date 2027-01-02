@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { Animated, Easing, StyleSheet, Text, View } from "react-native";
 
 import { useReduceMotionEnabled } from "../hooks/useReduceMotionEnabled";
@@ -9,24 +9,21 @@ import { SPLASH_FAIL_OPEN_MS } from "../theme/themeSplashTiming";
 type ThemeSplashProps = {
   ready: boolean;
   onReady?: () => void;
+  onDismiss: () => void;
 };
 
 const ANIMATION_FAIL_OPEN_BUFFER_MS = 250;
 
-export function ThemeSplash({ ready, onReady }: ThemeSplashProps) {
+export function ThemeSplash({ ready, onReady, onDismiss }: ThemeSplashProps) {
   const { theme, themeId } = useVisualTheme();
   const styles = stylesByTheme[themeId];
   const reduceMotion = useReduceMotionEnabled();
   const opacity = useRef(new Animated.Value(1)).current;
   const markOpacity = useRef(new Animated.Value(1)).current;
-  const animationRef = useRef<Animated.CompositeAnimation | null>(null);
-  const dismissedRef = useRef(false);
   const readySignaledRef = useRef(false);
   const animationGenerationRef = useRef(0);
-  const failOpenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onReadyRef = useRef(onReady);
   onReadyRef.current = onReady;
-  const [visible, setVisible] = useState(true);
 
   const signalReady = useCallback(() => {
     if (readySignaledRef.current) return;
@@ -34,44 +31,30 @@ export function ThemeSplash({ ready, onReady }: ThemeSplashProps) {
     onReadyRef.current?.();
   }, []);
 
-  const dismiss = useCallback(() => {
-    if (dismissedRef.current) return;
-    dismissedRef.current = true;
-    if (failOpenTimerRef.current) clearTimeout(failOpenTimerRef.current);
-    setVisible(false);
-  }, []);
-
-  const completeAnimation = useCallback((generation: number) => {
-    if (animationGenerationRef.current !== generation) return;
-    dismiss();
-  }, [dismiss]);
-
   useEffect(() => {
     const timer = setTimeout(() => {
       signalReady();
-      dismiss();
+      onDismiss();
     }, SPLASH_FAIL_OPEN_MS);
-    failOpenTimerRef.current = timer;
-    return () => {
-      clearTimeout(timer);
-      if (failOpenTimerRef.current === timer) failOpenTimerRef.current = null;
-    };
-  }, [dismiss, signalReady]);
+    return () => clearTimeout(timer);
+  }, [onDismiss, signalReady]);
 
   useEffect(() => {
     if (ready) signalReady();
   }, [ready, signalReady]);
 
   useEffect(() => {
-    if (!ready || !visible || dismissedRef.current || reduceMotion === null) return;
+    if (!ready || reduceMotion === null) return;
     const generation = ++animationGenerationRef.current;
-    animationRef.current?.stop();
+    const completeAnimation = () => {
+      if (animationGenerationRef.current === generation) onDismiss();
+    };
     opacity.setValue(1);
     markOpacity.setValue(1);
 
     const motion = theme.motion.splash;
     const animationTimer = setTimeout(
-      () => completeAnimation(generation),
+      completeAnimation,
       motion.durationMs + ANIMATION_FAIL_OPEN_BUFFER_MS
     );
     let animation: Animated.CompositeAnimation;
@@ -84,7 +67,12 @@ export function ThemeSplash({ ready, onReady }: ThemeSplashProps) {
       });
     } else {
       const flashDuration = motion.flashDurationMs * motion.flashCount * 2;
-      const fadeDuration = Math.max(120, motion.durationMs - flashDuration);
+      const fade = Animated.timing(opacity, {
+        toValue: 0,
+        duration: Math.max(120, motion.durationMs - flashDuration),
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: false,
+      });
       if (motion.flashCount > 0) {
         animation = Animated.parallel([
           Animated.loop(
@@ -104,32 +92,14 @@ export function ThemeSplash({ ready, onReady }: ThemeSplashProps) {
             ]),
             { iterations: motion.flashCount }
           ),
-          Animated.sequence([
-            Animated.delay(flashDuration),
-            Animated.timing(opacity, {
-              toValue: 0,
-              duration: fadeDuration,
-              easing: Easing.out(Easing.quad),
-              useNativeDriver: false,
-            }),
-          ]),
+          Animated.sequence([Animated.delay(flashDuration), fade]),
         ]);
       } else {
-        const holdDuration = Math.min(180, Math.floor(motion.durationMs / 3));
-        animation = Animated.sequence([
-          Animated.delay(holdDuration),
-          Animated.timing(opacity, {
-            toValue: 0,
-            duration: Math.max(120, motion.durationMs - holdDuration),
-            easing: Easing.out(Easing.quad),
-            useNativeDriver: false,
-          }),
-        ]);
+        animation = fade;
       }
     }
-    animationRef.current = animation;
     animation.start(({ finished }) => {
-      if (finished) completeAnimation(generation);
+      if (finished) completeAnimation();
     });
 
     return () => {
@@ -139,9 +109,7 @@ export function ThemeSplash({ ready, onReady }: ThemeSplashProps) {
       clearTimeout(animationTimer);
       animation.stop();
     };
-  }, [completeAnimation, markOpacity, opacity, ready, reduceMotion, theme.motion.splash, visible]);
-
-  if (!visible) return null;
+  }, [markOpacity, onDismiss, opacity, ready, reduceMotion, theme.motion.splash]);
 
   return (
     <Animated.View

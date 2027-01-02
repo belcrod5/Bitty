@@ -65,7 +65,7 @@ test("keeps standard transitions silent and defines cyberpunk transition sounds"
   expect(VISUAL_THEMES.standard.motion).toEqual({
     popupTransition: "soft",
     drawerTransition: "none",
-    splash: { durationMs: 320, flashCount: 0, flashOpacity: 1, flashDurationMs: 0 },
+    splash: { durationMs: 210, flashCount: 0, flashOpacity: 1, flashDurationMs: 0 },
     popupOpen: { durationMs: 180 },
     popupClose: { durationMs: 220 },
   });

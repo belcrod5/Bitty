@@ -48,14 +48,14 @@ const useAppRootDirectoryLifecycle = new Function("useEffect", "useRef", ts.tran
 
 class FakeRunnerWebSocketManager {
   private listeners = new Set<() => void>();
-  private snapshot = { connectionState: "connecting" };
+  private snapshot = { connectionState: "connecting", generation: 0 };
   subscribeSnapshot = (listener: () => void) => {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
   };
   getSnapshot = () => this.snapshot;
   ready() {
-    this.snapshot = { connectionState: "ready" };
+    this.snapshot = { connectionState: "ready", generation: 1 };
     this.listeners.forEach((listener) => listener());
   }
 }
@@ -69,7 +69,6 @@ async function mountDirectoryLifecycle() {
     const [state, setState] = useState({ settingsLoaded: false, directory: "llm_root", selectedSessionId: "" });
     const inFlight = useRef(false);
     const loading = useRef(false);
-    const attempted = useRef(false);
     const messages = useRef([]);
     const directoryRef = useAppRootDirectoryLifecycle({
       settingsLoaded: state.settingsLoaded,
@@ -86,7 +85,6 @@ async function mountDirectoryLifecycle() {
     useSessionStartupRecoveryController({
       settingsLoaded: state.settingsLoaded,
       runnerWebSocketManager: manager as unknown as RunnerWebSocketManager,
-      startupSessionRestoreAttemptedRef: attempted,
       conversationMessagesRef: messages,
       codexWsUrl: "ws://runner.test/runner-ws",
       normalizedLlmDirectoryForRequest: () => state.directory,

@@ -6,6 +6,7 @@ import { VisualThemeProvider } from "../theme/VisualThemeContext";
 import { ThemeSplash } from "./ThemeSplash";
 
 let mockReduceMotion = false;
+const onDismiss = jest.fn();
 const completionCallbacks: Array<(result: Animated.EndResult) => void> = [];
 
 jest.mock("../hooks/useReduceMotionEnabled", () => ({
@@ -43,7 +44,7 @@ test("waits for the persisted theme before playing the splash animation", async 
   const onReady = jest.fn();
   const screen = await render(
     <VisualThemeProvider themeId="standard" onSelectTheme={() => undefined}>
-      <ThemeSplash ready={false} onReady={onReady} />
+      <ThemeSplash onDismiss={onDismiss} ready={false} onReady={onReady} />
     </VisualThemeProvider>
   );
 
@@ -52,7 +53,7 @@ test("waits for the persisted theme before playing the splash animation", async 
 
   await screen.rerender(
     <VisualThemeProvider themeId="cyberpunk" onSelectTheme={() => undefined}>
-      <ThemeSplash ready onReady={onReady} />
+      <ThemeSplash onDismiss={onDismiss} ready onReady={onReady} />
     </VisualThemeProvider>
   );
   expect(onReady).toHaveBeenCalledTimes(1);
@@ -61,17 +62,33 @@ test("waits for the persisted theme before playing the splash animation", async 
 
   await screen.rerender(
     <VisualThemeProvider themeId="cyberpunk" onSelectTheme={() => undefined}>
-      <ThemeSplash ready onReady={onReady} />
+      <ThemeSplash onDismiss={onDismiss} ready onReady={onReady} />
     </VisualThemeProvider>
   );
   expect(onReady).toHaveBeenCalledTimes(1);
+});
+
+test("fades the standard splash immediately and uses its shorter fail-open deadline", async () => {
+  jest.useFakeTimers();
+  await render(
+    <VisualThemeProvider themeId="standard" onSelectTheme={() => undefined}>
+      <ThemeSplash onDismiss={onDismiss} ready />
+    </VisualThemeProvider>
+  );
+
+  expect(Animated.delay).not.toHaveBeenCalled();
+  expect(Animated.timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+    duration: 210, toValue: 0, useNativeDriver: false,
+  }));
+  await act(async () => jest.advanceTimersByTime(460));
+  expect(onDismiss).toHaveBeenCalledTimes(1);
 });
 
 test("suppresses cyberpunk flashing when Reduce Motion is enabled", async () => {
   mockReduceMotion = true;
   const screen = await render(
     <VisualThemeProvider themeId="cyberpunk" onSelectTheme={() => undefined}>
-      <ThemeSplash ready />
+      <ThemeSplash onDismiss={onDismiss} ready />
     </VisualThemeProvider>
   );
 
@@ -84,18 +101,18 @@ test("fails open when persisted settings do not resolve", async () => {
   const onReady = jest.fn();
   const screen = await render(
     <VisualThemeProvider themeId="standard" onSelectTheme={() => undefined}>
-      <ThemeSplash ready={false} onReady={onReady} />
+      <ThemeSplash onDismiss={onDismiss} ready={false} onReady={onReady} />
     </VisualThemeProvider>
   );
 
   await act(async () => jest.advanceTimersByTime(5_000));
 
-  expect(screen.queryByTestId("theme-splash", { includeHiddenElements: true })).toBeNull();
+  expect(onDismiss).toHaveBeenCalledTimes(1);
   expect(onReady).toHaveBeenCalledTimes(1);
 
   await screen.rerender(
     <VisualThemeProvider themeId="cyberpunk" onSelectTheme={() => undefined}>
-      <ThemeSplash ready onReady={onReady} />
+      <ThemeSplash onDismiss={onDismiss} ready onReady={onReady} />
     </VisualThemeProvider>
   );
   expect(onReady).toHaveBeenCalledTimes(1);
@@ -106,14 +123,14 @@ test("fails open when the animation completion callback does not fire", async ()
   const onReady = jest.fn();
   const screen = await render(
     <VisualThemeProvider themeId="cyberpunk" onSelectTheme={() => undefined}>
-      <ThemeSplash ready onReady={onReady} />
+      <ThemeSplash onDismiss={onDismiss} ready onReady={onReady} />
     </VisualThemeProvider>
   );
 
   expect(screen.getByTestId("theme-splash", { includeHiddenElements: true })).toBeTruthy();
   await act(async () => jest.advanceTimersByTime(970));
 
-  expect(screen.queryByTestId("theme-splash", { includeHiddenElements: true })).toBeNull();
+  expect(onDismiss).toHaveBeenCalledTimes(1);
   expect(onReady).toHaveBeenCalledTimes(1);
 });
 
@@ -122,7 +139,7 @@ test("cleans up the fail-open timer on unmount", async () => {
   const onReady = jest.fn();
   const screen = await render(
     <VisualThemeProvider themeId="standard" onSelectTheme={() => undefined}>
-      <ThemeSplash ready={false} onReady={onReady} />
+      <ThemeSplash onDismiss={onDismiss} ready={false} onReady={onReady} />
     </VisualThemeProvider>
   );
 
@@ -130,15 +147,16 @@ test("cleans up the fail-open timer on unmount", async () => {
   await act(async () => jest.advanceTimersByTime(5_000));
 
   expect(onReady).not.toHaveBeenCalled();
+  expect(onDismiss).not.toHaveBeenCalled();
 });
 
 test("replays StrictMode effects without duplicating the ready event", async () => {
   jest.useFakeTimers();
   const onReady = jest.fn();
-  const screen = await render(
+  await render(
     <React.StrictMode>
       <VisualThemeProvider themeId="standard" onSelectTheme={() => undefined}>
-        <ThemeSplash ready onReady={onReady} />
+        <ThemeSplash onDismiss={onDismiss} ready onReady={onReady} />
       </VisualThemeProvider>
     </React.StrictMode>
   );
@@ -147,8 +165,8 @@ test("replays StrictMode effects without duplicating the ready event", async () 
   expect(onReady).toHaveBeenCalledTimes(1);
 
   await act(async () => completionCallbacks[0]?.({ finished: true }));
-  expect(screen.getByTestId("theme-splash", { includeHiddenElements: true })).toBeTruthy();
+  expect(onDismiss).not.toHaveBeenCalled();
   await act(async () => completionCallbacks[1]?.({ finished: true }));
-  expect(screen.queryByTestId("theme-splash", { includeHiddenElements: true })).toBeNull();
+  expect(onDismiss).toHaveBeenCalledTimes(1);
   expect(onReady).toHaveBeenCalledTimes(1);
 });

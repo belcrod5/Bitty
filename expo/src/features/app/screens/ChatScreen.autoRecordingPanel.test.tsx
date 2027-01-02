@@ -88,6 +88,9 @@ let mockServiceTiers = ["fast", "ultrafast"];
 const mockUpdatePanelSettings = jest.fn();
 let mockPanelBackendId = "codex";
 let mockPanelSessionId = "session-1";
+let mockPanelTitle = "Session";
+let mockDeepLinkTarget: import("../utils/sessionDeepLink").SessionDeepLinkJumpTarget | null = null;
+const mockClearDeepLinkTarget = jest.fn();
 let mockPanelResponding = false;
 let mockPanelHydrating = false;
 let mockHistoryVerified: boolean | undefined;
@@ -350,7 +353,7 @@ jest.mock("../contexts/PanelRuntimeStoreContext", () => ({
       selectedSessionId: mockPanelSessionId,
       selectedDirectoryPath: "/workspace",
       selectedDirectoryDisplayName: "Workspace",
-      selectedSessionTitle: "Session",
+      selectedSessionTitle: mockPanelTitle,
       selectedSessionUpdatedAt: "",
       selectedSessionMarkerColor: "none",
       selectedThreadStatusType: "idle",
@@ -503,6 +506,8 @@ jest.mock("../contexts/ChatScreenContext", () => ({
     handleAssistantAudioButtonPress: jest.fn(),
     sessionHistoryPagingById: {},
     loadOlderSessionHistory: mockLoadOlderSessionHistory,
+    sessionDeepLinkJumpTarget: mockDeepLinkTarget,
+    clearSessionDeepLinkJumpTarget: mockClearDeepLinkTarget,
   }),
 }));
 
@@ -585,6 +590,8 @@ describe("ChatScreen voice input", () => {
     mockServiceTiers = ["fast", "ultrafast"];
     mockPanelBackendId = "codex";
     mockPanelSessionId = "session-1";
+    mockPanelTitle = "Session";
+    mockDeepLinkTarget = null;
     mockPanelResponding = false;
     mockPanelHydrating = false;
     mockHistoryVerified = undefined;
@@ -985,6 +992,41 @@ describe("ChatScreen voice input", () => {
     expect(mockLoadOlderSessionHistory).not.toHaveBeenCalled();
   });
 
+  it("gives a deep link priority over bottom settling in a new or already open popup", async () => {
+    jest.useFakeTimers();
+    mockPanelConversationMessages = Array.from({ length: 500 }, (_, index) => ({
+      id: `message-${index}`, role: "assistant", content: `message ${index}`,
+    }));
+    mockDeepLinkTarget = { requestId: 41, sessionId: mockPanelSessionId, messageId: "message-2" };
+    const chat = () => <ChatScreen mode="mini_board_popup" panelId="panel-a" />;
+    const screen = await render(chat());
+    try {
+      expect(mockLegendListProps.current?.initialScrollIndex).toBe(2);
+      await act(async () => { jest.advanceTimersByTime(50); });
+      expect(mockScrollToIndex).toHaveBeenCalledWith({ index: 2, animated: false });
+      expect(mockClearDeepLinkTarget).toHaveBeenCalledWith(41);
+
+      mockDeepLinkTarget = null;
+      await screen.rerender(chat());
+      await act(async () => {
+        mockLegendListProps.current?.onContentSizeChange(400, 50000);
+        jest.advanceTimersByTime(500);
+      });
+      expect(mockScrollToEnd).not.toHaveBeenCalled();
+
+      mockDeepLinkTarget = { requestId: 42, sessionId: mockPanelSessionId, messageId: "message-37" };
+      await screen.rerender(chat());
+      await act(async () => { jest.advanceTimersByTime(50); });
+      expect(mockScrollToIndex).toHaveBeenLastCalledWith({ index: 37, animated: false });
+      expect(mockClearDeepLinkTarget).toHaveBeenCalledWith(42);
+      expect(mockScrollToEnd).not.toHaveBeenCalled();
+    } finally {
+      await screen.unmount();
+      jest.clearAllTimers();
+      jest.useRealTimers();
+    }
+  });
+
   it("starts bottom settling when a delayed popup skeleton reveals the list", async () => {
     jest.useFakeTimers();
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" showPopupMessagesSkeleton />);
@@ -997,7 +1039,7 @@ describe("ChatScreen voice input", () => {
         mockLegendListProps.current?.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 600 } } });
       });
       await act(async () => { jest.advanceTimersByTime(500); });
-      expect(mockScrollToEnd).toHaveBeenCalled();
+      expect(mockScrollToEnd).toHaveBeenCalledTimes(1);
     } finally {
       await screen.unmount();
       jest.clearAllTimers();
@@ -1034,20 +1076,24 @@ describe("ChatScreen voice input", () => {
       screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
       const list = mockActualLegendListRef!.current!;
       expect(listMounts).toBe(1);
-      expect(list.getState().sizeAtIndex(0)).toBe(100);
+      expect(mockLegendListProps.current?.initialScrollIndex).toBe(39);
+      await act(async () => { jest.advanceTimersByTime(20); });
+      expect(list.getState().sizeAtIndex(38)).toBe(100);
       await fireEvent(screen.getByTestId("actual-legend-list"), "layout", {
         nativeEvent: { layout: { x: 0, y: 0, width: 350, height: 600 } },
       });
-      await fireEvent(screen.getByTestId("chat-message-message-0"), "layout", {
+      await fireEvent(screen.getByTestId("chat-message-message-38"), "layout", {
         nativeEvent: { layout: { x: 0, y: 0, width: 350, height: 180 } },
       });
       expect(mockActualLegendListRef!.current).toBe(list);
       expect(listMounts).toBe(1);
-      expect(list.getState().sizeAtIndex(0)).toBe(180);
-      expect(list.getState().positionAtIndex(1)).toBe(180);
+      expect(list.getState().sizeAtIndex(38)).toBe(180);
+      expect(list.getState().positionAtIndex(39) - list.getState().positionAtIndex(38)).toBe(180);
       await act(async () => { jest.advanceTimersByTime(400); });
       await fireEvent.press(screen.getByLabelText("前のユーザーメッセージまでスクロール"));
       const scrollToEnd = jest.spyOn(list, "scrollToEnd");
+      mockPanelTitle = "Restored title";
+      await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
       await fireEvent(screen.getByTestId("actual-legend-list"), "layout", {
         nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 600 } },
       });
@@ -1079,6 +1125,7 @@ describe("ChatScreen voice input", () => {
   it("updates popup image sources when the Runner becomes available and Access credentials rotate", async () => {
     mockUseActualLegendList = true;
     mockRunnerUrl = "";
+    mockRunnerClientStateScopeId = JSON.stringify(["runner-a", "runner-token"]);
     mockPanelConversationMessages[0].content = "![screen](/private/tmp/sensitive.jpg)";
     const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
     await fireEvent(screen.getByTestId("actual-legend-list"), "layout", {

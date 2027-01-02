@@ -14,18 +14,18 @@ it("scrolls to the original message's visual index when browser cards are interl
   expect(scrollToIndex).toHaveBeenCalledWith({ index: 2, animated: true, viewPosition: 0.2 });
 });
 
-it("scrolls an externally linked message with the existing chat navigation", async () => {
+it("scrolls directly to an externally linked row even when the list is already mounted", async () => {
   jest.spyOn(global, "requestAnimationFrame").mockImplementation((callback) => {
     callback(0);
     return 1;
   });
   const item = { id: "message-2", role: "assistant" as const, content: "target" };
-  const scrollItemIntoView = jest.fn();
+  const scrollToIndex = jest.fn();
   const pauseAutoScroll = jest.fn();
   const onDeepLinkHandled = jest.fn();
   await renderHook(() => useChatScrollNavigation({
     messages: [{ id: "message-1", role: "user" }, item],
-    listRef: { current: { scrollItemIntoView } } as never,
+    listRef: { current: { scrollToIndex } } as never,
     isAtBottomRef: { current: true },
     interactionActiveRef: { current: false },
     pauseAutoScroll,
@@ -36,7 +36,7 @@ it("scrolls an externally linked message with the existing chat navigation", asy
     onDeepLinkHandled,
   }));
   expect(pauseAutoScroll).toHaveBeenCalled();
-  expect(scrollItemIntoView).toHaveBeenCalledWith({ item, animated: true });
+  expect(scrollToIndex).toHaveBeenCalledWith({ index: 1, animated: false });
   expect(onDeepLinkHandled).toHaveBeenCalledWith(7);
   jest.restoreAllMocks();
 });

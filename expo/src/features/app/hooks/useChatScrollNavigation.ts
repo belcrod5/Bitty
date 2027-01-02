@@ -57,20 +57,24 @@ export function useChatScrollNavigation({
     }
   }, [listRef, messages, pauseAutoScroll]);
 
+  const deepLinkIndex = deepLinkTarget && deepLinkTarget.sessionId === sessionId
+    ? messages.findIndex((message) => message.id === deepLinkTarget.messageId)
+    : -1;
   useEffect(() => {
-    if (!deepLinkTarget || deepLinkTarget.sessionId !== sessionId) return;
-    const index = messages.findIndex((message) => message.id === deepLinkTarget.messageId);
-    const item = messages[index];
-    if (!item || !listRef.current) return;
+    if (!deepLinkTarget || deepLinkIndex < 0 || !listRef.current) return;
     const frame = requestAnimationFrame(() => {
+      const list = listRef.current;
+      if (!list) return;
+      pauseAutoScroll();
       try {
-        if (scrollToMessage(item)) onDeepLinkHandled?.(deepLinkTarget.requestId);
+        list.scrollToIndex({ index: deepLinkIndex, animated: false });
+        onDeepLinkHandled?.(deepLinkTarget.requestId);
       } catch {
-        // Keep the target pending so the next list render can retry it.
+        // Keep the jump pending until the list has the requested row.
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [deepLinkTarget, listRef, messages, onDeepLinkHandled, scrollToMessage, sessionId]);
+  }, [deepLinkIndex, deepLinkTarget, listRef, messages, onDeepLinkHandled, pauseAutoScroll]);
 
   const handleViewableItemsChanged = useCallback<NonNullable<OnViewableItemsChanged<ChatScrollItem>>>(({
     viewableItems,
@@ -175,6 +179,7 @@ export function useChatScrollNavigation({
   }, []);
 
   return {
+    deepLinkIndex,
     handleScrollInteractionBegin,
     handleScrollInteractionEnd,
     handleTouchCancel,
