@@ -1,6 +1,6 @@
 import type { RunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketManager";
 import * as FileSystem from "expo-file-system/legacy";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import * as Crypto from "expo-crypto";
 import { requestChatMedia } from "../utils/chatMedia";
 import type { MediaIdentity } from "../../agent/media";
@@ -653,25 +653,36 @@ export function useSessionMessagesCacheController(options: {
   const runner = JSON.stringify([options.runnerUrl, options.runnerToken, options.manager?.getSnapshot?.().connectionScopeGeneration]);
   const connection = JSON.stringify([options.runnerUrl, options.runnerToken, generation]);
   const cacheScope = options.runnerUrl === undefined ? undefined : verified?.connection === connection ? verified.scope : null;
-  const verification = useRef<Promise<void> | null>(null);
-  useEffect(() => {
+  const verification = useRef<{ startup: Promise<void>; reconnect: Promise<void> } | null>(null);
+  useLayoutEffect(() => {
     if (cacheScope !== null || !options.runnerUrl || !options.runnerToken) return;
     let disposed = false;
-    let finish!: () => void;
-    verification.current = new Promise<void>((resolve) => { finish = resolve; });
-    // A slow /media endpoint should only delay the first history request briefly.
-    // Once the identity arrives, wait for its local digest and React commit.
-    const timer = setTimeout(finish, 300);
+    let allowStartup!: () => void;
+    let allowReconnect!: () => void;
+    verification.current = {
+      startup: new Promise<void>((resolve) => { allowStartup = resolve; }),
+      reconnect: new Promise<void>((resolve) => { allowReconnect = resolve; }),
+    };
+    // 初回取得は300msでキャッシュを迂回できる。所有者が確定済みのポップアップは
+    // 同じ確認結果をもう1秒待ち、未確認のまま履歴を再取得しない。
+    const startupTimer = setTimeout(allowStartup, 300);
+    const reconnectTimer = setTimeout(allowReconnect, 1300);
+    const finish = () => {
+      clearTimeout(startupTimer);
+      clearTimeout(reconnectTimer);
+      allowStartup();
+      allowReconnect();
+    };
     void requestChatMedia<MediaIdentity>({ runnerUrl: options.runnerUrl, runnerToken: options.runnerToken }, "")
       .then(async (identity) => {
-        clearTimeout(timer);
+        // Once the identity arrives, wait for its local digest and React commit.
+        clearTimeout(startupTimer);
         if (!identity.storeId || !identity.subjectId) return finish();
         const scope = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, JSON.stringify([identity.storeId, identity.subjectId]));
         if (!disposed) setVerified({ connection, scope, identity });
       }).catch(finish);
     return () => {
       disposed = true;
-      clearTimeout(timer);
       verification.current = null;
       // Resume only after React has installed the verified controller (or replaced the connection).
       finish();
@@ -720,15 +731,16 @@ export function useSessionMessagesCacheController(options: {
       let retries = 0;
       try {
         for (;;) {
-          if (current.cacheScope === null && verification.current && readOptions.isCurrentHydration) {
-            await verification.current;
+          const pending = verification.current;
+          if (current.cacheScope === null && pending && readOptions.isCurrentHydration) {
+            await (ownerScope && readOptions.waitForRetry ? pending.reconnect : pending.startup);
             if (!readOptions.isCurrentHydration()) throw makeCodedError("stale_cache_scope", "Panel dismissed");
             if (active.current?.connection === current.connection) current = active.current;
           }
           // A request can learn its owner after startup. Never retry it as another or unverified owner.
           ownerScope ??= current.cacheScope;
           if (ownerScope && current.cacheScope !== ownerScope) {
-            throw makeCodedError("stale_cache_scope", "History owner changed");
+            throw makeCodedError("stale_cache_scope", current.cacheScope ? "History owner changed" : "History owner unverified");
           }
           try {
             return await current.controller.fetchRunnerSessionMessagesCached(sessionId, directory, readOptions);

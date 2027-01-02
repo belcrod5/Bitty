@@ -49,6 +49,7 @@ import type {
   RunnerSessionMessagesResult,
 } from "./useLlmSessionExplorer";
 import { act, renderHook } from "@testing-library/react-native";
+import * as Crypto from "expo-crypto";
 import { createSessionMessagesCacheController, useSessionMessagesCacheController } from "./useSessionMessagesCacheController";
 import type { RunnerWebSocketManager } from "../../runnerWs/RunnerWebSocketManager";
 import { usePanelHydrationGuard } from "./usePanelHydrationGuard";
@@ -1025,6 +1026,64 @@ describe("session history across Runner reconnection", () => {
     } else {
       expect(fetch).toHaveBeenCalledTimes(1);
       await expect(request).resolves.toMatchObject({ code: "stale_cache_scope" });
+    }
+  });
+
+  it.each(["same", "different", "timeout", "dismissed", "credentials", "failed"])(
+    "waits for a late owner check only for the current popup (%s)", async (outcome) => {
+      jest.useFakeTimers();
+      const first = deferred<RunnerSessionMessagesResult>();
+      const fetch = jest.fn().mockReturnValueOnce(first.promise).mockResolvedValue(makeResult());
+      const { result, verify, snapshot, rerender } = await setup(fetch);
+      const owner = { storeId: "store", subjectId: "A" };
+      await act(async () => verify.resolve(owner));
+      let open = true;
+      const request = result.current.fetchRunnerSessionMessagesCached(SESSION_ID, "/workspace", {
+        isCurrentHydration: () => open, waitForRetry: jest.fn(),
+      }).catch((error) => error);
+      await jest.advanceTimersByTimeAsync(0);
+      const check = deferred<typeof owner>();
+      (requestChatMedia as jest.Mock).mockReturnValue(check.promise);
+      snapshot.generation++;
+      await rerender("token");
+      await act(async () => first.resolve(makeResult()));
+      await jest.advanceTimersByTimeAsync(500);
+      expect(fetch).toHaveBeenCalledTimes(1);
+
+      if (outcome === "dismissed") open = false;
+      if (outcome === "credentials") await rerender("other");
+      if (outcome === "timeout") await jest.advanceTimersByTimeAsync(1000);
+      if (outcome === "failed") check.reject(new Error("offline"));
+      else await act(async () => check.resolve(outcome === "different" ? { ...owner, subjectId: "B" } : owner));
+      if (outcome === "same") {
+        await expect(request).resolves.toEqual(makeResult());
+        expect(fetch).toHaveBeenCalledTimes(2);
+      } else {
+        await expect(request).resolves.toMatchObject({ code: "stale_cache_scope" });
+        expect(fetch).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
+  it("does not start an uncached read while digesting a timely identity response", async () => {
+    jest.useFakeTimers();
+    const digest = deferred<string>();
+    const hash = jest.spyOn(Crypto, "digestStringAsync").mockReturnValueOnce(digest.promise);
+    try {
+      const fetch = jest.fn().mockResolvedValue(makeResult());
+      const { result, verify } = await setup(fetch);
+      const request = result.current.fetchRunnerSessionMessagesCached(SESSION_ID, "/workspace", {
+        isCurrentHydration: () => true,
+      });
+      await jest.advanceTimersByTimeAsync(290);
+      await act(async () => verify.resolve({ storeId: "store", subjectId: "A" }));
+      await jest.advanceTimersByTimeAsync(100);
+      expect(fetch).not.toHaveBeenCalled();
+      await act(async () => digest.resolve("owner-A"));
+      await expect(request).resolves.toEqual(makeResult());
+      expect(fetch).toHaveBeenCalledTimes(1);
+    } finally {
+      hash.mockRestore();
     }
   });
 

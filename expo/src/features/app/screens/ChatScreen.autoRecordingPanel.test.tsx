@@ -1009,6 +1009,7 @@ describe("ChatScreen voice input", () => {
       mockDeepLinkTarget = null;
       await screen.rerender(chat());
       await act(async () => {
+        mockLegendListProps.current?.onLoad?.({ elapsedTimeInMs: 550 });
         mockLegendListProps.current?.onContentSizeChange(400, 50000);
         jest.advanceTimersByTime(500);
       });
@@ -1020,6 +1021,38 @@ describe("ChatScreen voice input", () => {
       expect(mockScrollToIndex).toHaveBeenLastCalledWith({ index: 37, animated: false });
       expect(mockClearDeepLinkTarget).toHaveBeenCalledWith(42);
       expect(mockScrollToEnd).not.toHaveBeenCalled();
+    } finally {
+      await screen.unmount();
+      jest.clearAllTimers();
+      jest.useRealTimers();
+    }
+  });
+
+  it("anchors a long popup when the list finishes its first layout late", async () => {
+    jest.useFakeTimers();
+    mockPanelConversationMessages = Array.from({ length: 195 }, (_, index) => ({
+      id: `message-${index}`, role: "assistant", content: `message ${index}`,
+    }));
+    const screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
+    try {
+      const list = mockLegendListProps.current!;
+      await act(async () => {
+        list.onContentSizeChange(400, 24000);
+        jest.advanceTimersByTime(500);
+      });
+      mockScrollToEnd.mockClear();
+      await act(async () => {
+        list.onLoad?.({ elapsedTimeInMs: 500 });
+        jest.advanceTimersByTime(20);
+      });
+      expect(mockScrollToEnd).toHaveBeenCalledTimes(1);
+      expect(mockScrollToEnd).toHaveBeenCalledWith({ animated: false });
+      list.onTouchStart();
+      await act(async () => {
+        list.onContentSizeChange(400, 21500);
+        jest.advanceTimersByTime(20);
+      });
+      expect(mockScrollToEnd).toHaveBeenCalledTimes(1);
     } finally {
       await screen.unmount();
       jest.clearAllTimers();
@@ -1078,6 +1111,18 @@ describe("ChatScreen voice input", () => {
       expect(listMounts).toBe(1);
       expect(mockLegendListProps.current?.initialScrollIndex).toBe(39);
       await act(async () => { jest.advanceTimersByTime(20); });
+      const lastRow = screen.getByTestId("chat-message-message-39");
+      await fireEvent(lastRow, "layout", {
+        nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 1600 } },
+      });
+      mockLegendListProps.current?.onContentSizeChange(400, list.getState().contentLength);
+      await act(async () => { jest.advanceTimersByTime(500); });
+      await fireEvent(lastRow, "layout", {
+        nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 100 } },
+      });
+      mockLegendListProps.current?.onContentSizeChange(400, list.getState().contentLength);
+      await act(async () => { jest.advanceTimersByTime(20); });
+      expect(list.getState().scroll).toBeLessThan(list.getState().contentLength);
       expect(list.getState().sizeAtIndex(38)).toBe(100);
       await fireEvent(screen.getByTestId("actual-legend-list"), "layout", {
         nativeEvent: { layout: { x: 0, y: 0, width: 350, height: 600 } },
