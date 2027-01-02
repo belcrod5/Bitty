@@ -105,7 +105,8 @@ function ManualCard({ request, initiallyOpened = false }: CardProps) {
   const [opened, setOpened] = useState(initiallyOpened);
   const [fullscreen, setFullscreen] = useState(false);
   const [frame, setFrame] = useState<BrowserControlFrame | null>(null);
-  const [displayedId, setDisplayedId] = useState(0);
+  const imageSource = useMemo(() => frame && { uri: `data:image/jpeg;base64,${frame.data}` }, [frame]);
+  const [hasDisplay, setHasDisplay] = useState(false);
   const [focus, setFocus] = useState<BrowserControlFocus | null>(null);
   const latestFocus = useRef<BrowserControlFocus | null>(null);
   const [desktopKeyboardOpen, setDesktopKeyboardOpen] = useState(false);
@@ -124,43 +125,50 @@ function ManualCard({ request, initiallyOpened = false }: CardProps) {
   const zoomRef = useRef(zoom);
   const updateZoom = useCallback((next: ViewZoom) => { zoomRef.current = next; setZoom(next); }, []);
   const latestFrame = useRef<BrowserControlFrame | null>(null);
+  const queuedFrame = useRef<BrowserControlFrame | null>(null);
   const imageEpoch = useRef(0);
   const previousStatus = useRef(request.status);
   const previousViewState = useRef(request.viewState);
   const canTap = useRef(false);
   const lastTap = useRef<{ time: number; x: number; y: number } | null>(null);
   const gesture = useRef<BrowserGesture | null>(null);
-  const clear = useCallback(() => { imageEpoch.current++; latestFrame.current = null; setFrame(null); setDisplayedId(0); displayed.current = null; updateFocus(null); gesture.current = null; canTap.current = false; lastTap.current = null; updateCursor({ x: 0.5, y: 0.5 }); updateZoom({ scale: 1, x: 0, y: 0 }); }, [updateCursor, updateZoom, updateFocus]);
+  const clear = useCallback(() => { imageEpoch.current++; latestFrame.current = queuedFrame.current = null; setFrame(null); setHasDisplay(false); displayed.current = null; updateFocus(null); gesture.current = null; canTap.current = false; lastTap.current = null; updateCursor({ x: 0.5, y: 0.5 }); updateZoom({ scale: 1, x: 0, y: 0 }); }, [updateCursor, updateZoom, updateFocus]);
   const invalidate = useCallback(() => {
     // Restore the last decoded source if a replacement image was still loading.
     if (latestFrame.current && latestFrame.current !== displayed.current) {
       imageEpoch.current++; setFrame(displayed.current); displayed.current = null;
     }
-    latestFrame.current = null; setDisplayedId(0); updateFocus(null);
+    latestFrame.current = queuedFrame.current = null; setHasDisplay(false); updateFocus(null);
     gesture.current = null; canTap.current = false; lastTap.current = null;
   }, [updateFocus]);
   useEffect(() => {
     if (!opened || !controller) return;
     const stop = controller.watch(request.requestId, (next) => {
       if (!next) { clear(); return; }
-      const shown = displayed.current;
+      const shown = displayed.current, loading = latestFrame.current;
+      // Changing the Image source mid-decode can cancel every load on a slow phone.
+      if (loading && loading !== shown && loading.width === next.width && loading.height === next.height && loading.data !== next.data) {
+        queuedFrame.current = next;
+        return;
+      }
+      queuedFrame.current = null;
       // Native Image does not load an unchanged URI again. Already displayed pixels need no new decode.
       if (shown && shown.data === next.data && shown.width === next.width && shown.height === next.height) {
-        latestFrame.current = next; displayed.current = next; setDisplayedId(next.frameId);
+        latestFrame.current = next; displayed.current = next; setHasDisplay(true);
         controller.ack(request.requestId, next.frameId); return;
       }
       if (shown && (shown.width !== next.width || shown.height !== next.height)) {
         closeDesktopKeyboard();
-        displayed.current = null; setDisplayedId(0); gesture.current = null; canTap.current = false;
+        displayed.current = null; setHasDisplay(false); gesture.current = null; canTap.current = false;
         lastTap.current = null; updateCursor({ x: 0.5, y: 0.5 });
         updateZoom({ scale: 1, x: 0, y: 0 });
       }
       latestFrame.current = next; setFrame(next);
     }, updateFocus, invalidate);
     if (!stop) { clear(); setOpened(false); setFullscreen(false); return; }
-    void controller.command(request.requestId, request.target.kind === "computer" ? "start" : "startRemote");
+    void controller.command(request.requestId, "startRemote");
     return stop;
-  }, [clear, controller?.command, controller?.watch, opened, request.requestId, request.target.kind, updateCursor, updateFocus, updateZoom, invalidate, closeDesktopKeyboard]);
+  }, [clear, controller?.command, controller?.watch, opened, request.requestId, updateCursor, updateFocus, updateZoom, invalidate, closeDesktopKeyboard]);
   useEffect(() => {
     const paused = request.status === "pending" && !request.viewState && (["starting", "active"].includes(previousStatus.current) || !!previousViewState.current);
     previousStatus.current = request.status; previousViewState.current = request.viewState;
@@ -168,8 +176,8 @@ function ManualCard({ request, initiallyOpened = false }: CardProps) {
   }, [clear, request.status, request.viewState]);
   const send = (input: BrowserControlInput) => {
     const drawn = displayed.current;
-    if (request.status !== "active" || request.viewState || !displayedId || !drawn || !controller) {
-      if (input.type === "contextmenu") controller?.diagnose?.(request.requestId, "contextmenu_rejected", { reason: request.status !== "active" ? "inactive" : request.viewState ? "loading" : !displayedId || !drawn ? "no_display" : "no_controller" });
+    if (request.status !== "active" || request.viewState || !hasDisplay || !drawn || !controller) {
+      if (input.type === "contextmenu") controller?.diagnose?.(request.requestId, "contextmenu_rejected", { reason: request.status !== "active" ? "inactive" : request.viewState ? "loading" : !hasDisplay || !drawn ? "no_display" : "no_controller" });
       return;
     }
     if (input.type === "down" || input.type === "contextmenu") closeDesktopKeyboard();
@@ -225,10 +233,11 @@ function ManualCard({ request, initiallyOpened = false }: CardProps) {
     if (previous?.dragging) send({ type: "up", ...cursorRef.current });
   };
   const switchFullscreen = (next: boolean) => {
-    cancelGesture(); imageEpoch.current++; displayed.current = null; setDisplayedId(0);
+    cancelGesture(); imageEpoch.current++; displayed.current = null; setHasDisplay(false);
+    if (latestFrame.current) setFrame(latestFrame.current);
     updateZoom({ scale: 1, x: 0, y: 0 }); setViewport({ width: 0, height: 0 }); setFullscreen(next);
   };
-  const ready = request.status === "active" && !request.viewState && displayedId > 0;
+  const ready = request.status === "active" && !request.viewState && hasDisplay;
   useEffect(() => { controller?.diagnose?.(request.requestId, "gesture_ready", { ready }); }, [controller?.diagnose, ready, request.requestId]);
   const keyboardRevision = ready && focus?.editable ? `desktop:${keyboardGeneration.current}` : null;
   const touchGesture = useMemo(() => {
@@ -357,7 +366,7 @@ function ManualCard({ request, initiallyOpened = false }: CardProps) {
         setViewport({ width, height: height || 0 });
       }
     }} style={[styles.screen, fullscreen ? styles.fullscreenViewport : { aspectRatio }, { borderColor: theme.colors.borderStrong }]}>
-      {frame ? <Image key={`${renderEpoch}:${frame.width}x${frame.height}`} accessibilityLabel="Macのメイン画面" source={{ uri: `data:image/jpeg;base64,${frame.data}` }}
+      {frame && imageSource ? <Image key={`${renderEpoch}:${frame.width}x${frame.height}`} accessibilityLabel="Macのメイン画面" source={imageSource}
         style={{ position: "absolute", left: imageLeft, top: imageTop, width: fittedWidth * zoom.scale, height: fittedHeight * zoom.scale }}
         resizeMode="stretch" onLoad={() => {
           if (imageEpoch.current !== renderEpoch) return;
@@ -366,7 +375,12 @@ function ManualCard({ request, initiallyOpened = false }: CardProps) {
             if (!latestFrame.current && !displayed.current) displayed.current = frame;
             return;
           }
-          displayed.current = frame; setDisplayedId(frame.frameId); controller.ack(request.requestId, frame.frameId);
+          displayed.current = frame; setHasDisplay(true); controller.ack(request.requestId, frame.frameId);
+          if (queuedFrame.current) {
+            latestFrame.current = queuedFrame.current;
+            queuedFrame.current = null;
+            setFrame(latestFrame.current);
+          }
         }} onError={() => {
           if (imageEpoch.current !== renderEpoch || latestFrame.current !== frame) return;
           clear(); controller.failDisplay(request.requestId, "render_failed");

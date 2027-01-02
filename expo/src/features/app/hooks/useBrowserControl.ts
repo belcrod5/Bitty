@@ -21,8 +21,8 @@ const terminal = new Set<BrowserControlStatus>(["completed", "cancelled", "expir
 
 const reopenable = new Set<BrowserControlStatus>(["completed", "failed", "expired", "control_status_unknown"]);
 
-function supportsChatRemote(entry: BrowserControlRequest, manager: RunnerWebSocketManager) {
-  return !entry.developmentUnlock && entry.target.kind !== "computer" && manager.getSnapshot().url.startsWith("wss://");
+function supportsRemotePIN(entry: BrowserControlRequest, manager: RunnerWebSocketManager) {
+  return !entry.developmentUnlock && manager.getSnapshot().url.startsWith("wss://");
 }
 
 function unlocking(entry: BrowserControlRequest) {
@@ -77,7 +77,7 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
   const update = useCallback((entry: BrowserControlRequest) => {
     if (terminal.has(entry.status)) {
       entry = { ...entry, pinKey: undefined, pinSent: entry.developmentUnlock && entry.pinSent,
-        canReopen: reopenable.has(entry.status) && supportsChatRemote(entry, manager) };
+        canReopen: entry.target.kind !== "computer" && reopenable.has(entry.status) && supportsRemotePIN(entry, manager) };
     }
     entries.current.set(entry.requestId, entry); setRequests([...entries.current.values()]);
     if (terminal.has(entry.status) || entry.status === "pending") {
@@ -95,7 +95,7 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
   const suspend = useCallback((requestId: string, uncertain = false, retry = true) => {
     const entry = entries.current.get(requestId); if (!entry || terminal.has(entry.status)) return;
     const controlId = controls.current.get(requestId), queue = queues.current.get(requestId);
-    if (entry.developmentUnlock || (entry.target.kind === "computer" && !retry)) {
+    if (entry.developmentUnlock || (entry.target.kind === "computer" && (!retry || !recoveries.current.has(requestId)))) {
       diagnose(requestId, "recovery_suspended", { status: entry.status, retry, resuming: false, attempts: recoveries.current.get(requestId)?.attempts || 0 });
       update({ ...entry, status: "cancelled", viewState: undefined, inputStatusUnknown: entry.inputStatusUnknown || uncertain && (queue?.sequence || 0) > 0 });
       try { manager.send({ channel: "control", op: "browser.control.command", payload: { requestId, action: "cancel" } }); } catch {}
@@ -159,8 +159,8 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
   const command = useCallback(async (requestId: string, action: "start" | "startRemote" | "pause" | "finish" | "cancel" | "submitPIN", sealed?: string) => {
     const entry = entries.current.get(requestId);
     if (!entry) return;
-    // Only an explicit chat tap can request a PIN. Automatic recovery always uses plain start.
-    const remote = action === "startRemote" && supportsChatRemote(entry, manager);
+    // Only an explicit tap can request a PIN. Automatic recovery always uses plain start.
+    const remote = action === "startRemote" && supportsRemotePIN(entry, manager);
     const starting = action === "start" || action === "startRemote";
     const reopening = remote && entry.canReopen;
     if (terminal.has(entry.status) && !reopening) return;
@@ -198,7 +198,7 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
       if (commandGenerations.current.get(requestId) !== generation || terminal.has(entries.current.get(requestId)?.status as BrowserControlStatus)) return;
       const controlId = controls.current.get(requestId);
       if (starting && !controlId) { suspend(requestId); return; }
-      const waitsForLock = remote || action === "submitPIN" || (entry.developmentUnlock && starting) || (action === "finish" && entry.target.kind !== "computer");
+      const waitsForLock = remote || action === "submitPIN" || (entry.developmentUnlock && starting) || action === "finish";
       const response = await manager.request({ channel: "control", op: "browser.control.command", payload: {
         requestId, action: starting && !remote ? "start" : action,
         ...(reopening ? { target: entry.target } : {}),
@@ -309,7 +309,7 @@ export function useBrowserControl(manager: RunnerWebSocketManager, onDiagnostic?
     let backgroundTimer: ReturnType<typeof setTimeout> | undefined;
     const releaseExpired = (entry: BrowserControlRequest) => {
       // Backgrounding already paused the viewer. Finish its reservation so the chat card can reopen.
-      const action = supportsChatRemote(entry, manager) ? "finish" : "cancel";
+      const action = entry.target.kind !== "computer" && supportsRemotePIN(entry, manager) ? "finish" : "cancel";
       try { manager.send({ channel: "control", op: "browser.control.command", payload: { requestId: entry.requestId, action } }); } catch {}
     };
     const expireBackground = () => {

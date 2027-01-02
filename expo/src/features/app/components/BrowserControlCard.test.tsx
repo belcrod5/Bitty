@@ -34,7 +34,7 @@ test("Computer gesture can open its new viewer and active toolbar uses accessibl
   const f = fixture();
   const entry: BrowserControlRequest = { ...card, target: { kind: "computer" }, scope: "desktop", origin: "Mac全体" };
   const view = await render(<BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={entry} initiallyOpened /></BrowserControlContext.Provider>);
-  expect(f.controller.command).toHaveBeenCalledWith("one", "start");
+  expect(f.controller.command).toHaveBeenCalledWith("one", "startRemote");
   for (const label of ["文字入力", "全画面", "閉じる", "操作を完了"]) {
     const button = view.getByRole("button", { name: label });
     expect(StyleSheet.flatten(button.props.style)).toMatchObject({ width: 44, height: 44 });
@@ -191,6 +191,26 @@ test("already displayed identical frames acknowledge new IDs without another nat
   await fireEvent.press(view.getByLabelText("閉じる")); await act(async () => priorLoad()); expect(f.controller.ack).toHaveBeenCalledTimes(4);
   await view.unmount();
 });
+test("a second frame waits for native decoding and navigation discards queued pixels", async () => {
+  const f = fixture();
+  const view = await render(<BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...card, status: "active" }} initiallyOpened /></BrowserControlContext.Provider>);
+  const image = () => view.getByLabelText("Macのメイン画面");
+  await act(async () => { f.emit(frame); f.emit({ ...frame, frameId: 2, data: "Yg==" }); });
+  expect(image().props.source.uri).toContain(frame.data);
+  expect(f.controller.ack).not.toHaveBeenCalled();
+  await fireEvent(image(), "load");
+  expect(f.controller.ack.mock.calls).toEqual([["one", 1]]);
+  expect(image().props.source.uri).toContain("Yg==");
+  await fireEvent(image(), "load");
+  expect(f.controller.ack.mock.calls).toEqual([["one", 1], ["one", 2]]);
+  await act(async () => { f.emit({ ...frame, frameId: 3 }); f.emit({ ...frame, frameId: 4, data: "Yw==" }); });
+  const late = image().props.onLoad;
+  await act(async () => { f.emit(null); late(); });
+  expect(f.controller.ack).toHaveBeenCalledTimes(2);
+  expect(view.queryByLabelText("Macのメイン画面")).toBeNull();
+  await view.unmount();
+});
+
 test("identical frames before the first native load are not acknowledged early", async () => {
   const f = fixture(); const content = (status: BrowserControlRequest["status"]) => <BrowserControlContext.Provider value={f.controller}><BrowserControlCard request={{ ...card, status }} /></BrowserControlContext.Provider>;
   const view = await render(content("pending")); await fireEvent.press(view.getByText("リモート操作")); await view.rerender(content("active"));

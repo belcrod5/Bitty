@@ -471,6 +471,24 @@ test("Computer requests need only an authenticated visible Computer screen, neve
   assert.throws(() => f.service.cancel("owner", { requestId: card.requestId, context: f.body.context }));
 });
 
+test("only the original explicit Computer open can request a PIN and finish waits for re-lock", async (t) => {
+  const pinKey = "B".repeat(87) + "=", sealed = "A".repeat(120);
+  const f = fixture(t, { prepareDesktop: async (_, options) => {
+    assert.equal(options.remotePIN, true);
+    return { async start() { return pinKey; }, async submitPIN(value) { assert.equal(value, sealed); },
+      async close() { throw new Error("unconfirmed"); } };
+  } });
+  f.snapshot({ computerVisible: true });
+  const { requestId } = await computerRequest(f);
+  assert.equal((await f.command("startRemote", { requestId }, {})).status, "request_unavailable");
+  assert.deepEqual(await f.command("startRemote", { requestId }), { requestId, status: "active", pinKey });
+  assert.equal(sync(f, f.ws)[0].pinKey, undefined);
+  assert.equal((await f.command("submitPIN", { requestId, sealed })).status, "active");
+  assert.equal((await f.command("submitPIN", { requestId, sealed })).status, "invalid_command");
+  assert.deepEqual(await f.command("finish", { requestId }), { requestId, status: "failed", failureCode: "desktop_relock_unconfirmed" });
+  assert.equal((await f.command("startRemote", { requestId, controlId: randomUUID() })).status, "request_unavailable");
+});
+
 test("Computer metadata never takes over a live card; explicit Open stops owned cards and rejects old control IDs", async (t) => {
   const f = fixture(t); await f.service.request("owner", f.body); await f.command("start");
   f.snapshot({ computerVisible: true }); const card = await computerRequest(f);
