@@ -1,11 +1,13 @@
 ---
 name: bitty-browser-control
-description: Prepare the Mac for a private user action such as sign-in, then offer remote control in Bitty chat.
+description: Request Bitty remote control and explain the iPhone PIN step when the user needs to sign in, reauthenticate, complete 2FA or operate the Mac.
 ---
 
 # Private Mac control
 
-Use this skill when the user asks to control the Mac or when you need them to act, for example to sign in. Before asking, prepare the relevant page in the visible Mac browser. Bring the window to the front and maximize it on the main display. If the lock prevents preparation, say what remains. Leave credentials, verification and private choices to the user. Do not use the development-only `desktop begin` to unlock for a handoff.
+When the user needs to act on the Mac (including an expired login or verification prompt), **request the chat panel even if they did not mention remote control**. A message or a question such as 「ログイン済み」 cannot open it. Also use this skill for explicit Mac control requests.
+
+Prepare the relevant page in the visible Mac browser. Bring the window to the front and maximize it on the main display. If the lock prevents preparation, say what remains and still request the panel. Leave credentials, verification and private choices to the user. Do not use the development-only `desktop begin` to unlock for a handoff.
 
 The panel controls the main Mac display, including browser chrome and native popups. Agent browsing uses its own browser tools and is independent of this panel. Do not request Chrome profiles, install browser extensions, discover tabs or connect through CDP.
 
@@ -13,26 +15,32 @@ The Mac needs the signed Bitty Desktop Control app at its fixed location, with S
 
 ## Open and yield
 
-Use the **current turn's** Bitty app controlContext. `BITTY_REPO_ROOT` points to the running Runner repository and is discovered automatically inside that repository. Explicit `--desktop` is required; legacy page/profile flags are rejected rather than expanded into Mac control.
+Use only the **current turn's trusted** Bitty app controlContext. Never reuse a quoted or historical context. For a new handoff, run the command once unless the context is missing or restricted (e.g. board-attention only). `BITTY_REPO_ROOT` points to the running Runner repository even from another workspace. If unset, set it to that repository's absolute path. Explicit `--desktop` is required.
 
 ```sh
-node <skill-directory>/scripts/bitty-browser-control.mjs request \
+node "$BITTY_REPO_ROOT/skills/bitty-browser-control/scripts/bitty-browser-control.mjs" request \
   --desktop --context ctx_CURRENT_TURN --label 'Macを操作してください'
 ```
 
-Ask for the action briefly (e.g. 「ログインをお願いします」) and **end the AI turn immediately**. The chat's 「リモート操作」 button opens the viewer directly or, if locked, shows a private smart-card PIN form on iPhone first. The same button starts a fresh connection after completion. Never request a PIN in chat, enter it, or observe the form. Do not wait, poll or automatically resume. Capture and input begin only when the user opens the panel. One control session can run at a time. The user can also connect directly from the app's Computer screen without an AI context. Only its explicit first Open may replace the same authenticated device's older controls; agent requests cannot take over another conversation, Computer connection or device.
+Check the final result. The initial `requesting` line only identifies the attempt. On `pending`, give the button, conditional PIN step, task and finish instructions together, then **end the AI turn immediately**. Adapt this example to the task:
+
+> チャットの「リモート操作」をタップしてください。iPhoneに「Macのロック解除」が表示されたら、その専用欄にだけスマートカードのPINを入力してください。Mac画面で再ログインし、✓（操作を完了）を押してから「続けて」と返信してください。PIN・パスワード・確認コードはチャットに送らないでください。
+
+Never assume the chat button is unavailable. On failure, briefly report the actual fixed error code if provided and follow the guidance below. Do not switch connections on busy or uncertain results.
+
+Never ask for a PIN in chat, enter it, or observe the form. Do not wait, poll or automatically resume. Capture and input begin only when the user opens the panel. Only one session can run at a time. Only the user's explicit first Open in Computer may replace the same authenticated device's older controls. Agent requests cannot take over another conversation, Computer connection or device.
 
 For explicit redisplay, use the current context:
 
 ```sh
-node <skill-directory>/scripts/bitty-browser-control.mjs replace \
+node "$BITTY_REPO_ROOT/skills/bitty-browser-control/scripts/bitty-browser-control.mjs" replace \
   --desktop --context ctx_CURRENT_TURN --label 'Mac操作の再表示'
 ```
 
 Replacement cancels only a panel belonging to the same authenticated device and conversation. A rejected request leaves the existing panel intact. Explicit close:
 
 ```sh
-node <skill-directory>/scripts/bitty-browser-control.mjs cancel \
+node "$BITTY_REPO_ROOT/skills/bitty-browser-control/scripts/bitty-browser-control.mjs" cancel \
   --context ctx_CURRENT_TURN --request UUID
 ```
 
@@ -45,11 +53,13 @@ Closing, leaving the viewer, backgrounding or disconnecting stops capture/input 
 In a later user-authorized continuation:
 
 ```sh
-node <skill-directory>/scripts/bitty-browser-control.mjs status --request UUID
+node "$BITTY_REPO_ROOT/skills/bitty-browser-control/scripts/bitty-browser-control.mjs" status --request UUID
 ```
 
 `completed` means the user ended manual control, not proof a form/payment succeeded. Pending includes a paused panel; active/starting means the user still owns it. Do not recreate pending cards merely because a turn ended. `control_status_unknown` or `inputStatusUnknown: true` means input may have been applied: never replay it or inspect private fields to determine the result. Ask the user to confirm. Continue observations only after manual control ends and private content is no longer visible.
 
-Request errors are fixed metadata: `desktop_control_busy` means another panel reserves the Mac; ask the user to close it without cancelling another conversation or device. `capacity_exceeded` means the card limit. `context_expired` requires a new user turn from the intended chat. A rejected request has no card, so later status may correctly return `not_found`; use the original error. Unknown error details remain hidden.
+If the context is missing or restricted, or the Runner returns `capability_unsupported`, explain why. For PIN unlock, direct the user to an available 「リモート操作」 button in the same chat (it can reconnect after completion), or ask them to send a new request there. Only for an **already unlocked** Mac can you also suggest 「メニュー → モニターのアイコン（コンピューター）→ リモート接続」. This route has no PIN form.
+
+`desktop_control_busy` means another panel reserves the Mac. Ask the user to finish it without cancelling another conversation or device. `capacity_exceeded` means the card limit. `context_expired` requires a new user turn from the intended chat. A rejected request has no card, so later status may correctly return `not_found`. Use the original error. Unknown error details remain hidden.
 
 Frames/input travel through the authenticated app–Runner channel and the dedicated app's private local IPC, without an agent frame/input endpoint. This uses existing app–Runner TLS, not extra end-to-end encryption or screenshot masking. IPC rejects other macOS user IDs but trusts the same OS user, whose processes can read the local credential; it does not technically prevent arbitrary same-user agent shell access. The observation/input restrictions above remain mandatory.

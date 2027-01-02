@@ -23,6 +23,8 @@ When MCP configuration has just changed, the new namespace may require a new Cod
 
 Before submitting a login, check the visible website account against the user's intent. A new-profile or sign-up page is not proof that an existing account was found; do not complete registration as a substitute for login.
 
+When the user must sign in, reauthenticate or complete verification on the Mac, keep the task tab open and follow [bitty-browser-control](../bitty-browser-control/SKILL.md) to request the chat panel and explain the iPhone PIN step. Do not substitute a login question or send them straight to the Computer screen.
+
 ### Separate groups for new MCP launches
 
 During authorized setup, configure the profile's stdio command with its existing credential provider and trusted absolute `@playwright/mcp/cli.js` path. Keep `PLAYWRIGHT_MCP_EXTENSION_TOKEN` in the environment. Preserve any `--output-dir` and `--output-max-size` options after the label. The launcher ignores other MCP environment overrides except host and origin restrictions and URL redaction.
