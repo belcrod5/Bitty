@@ -70,7 +70,7 @@ type HistoryReadOptions = {
   cursor?: string;
   onCached?: (rows: RunnerSessionMessage[]) => void;
   isCurrentHydration?: () => boolean;
-  waitForRetry?: (delayMs: number) => Promise<void>;
+  waitForRetry?: (delayMs: number, ownerCheck?: Promise<void>) => Promise<void>;
 };
 
 type PreviewMetadata = Omit<CachedSessionPreview, "lastMessageContent">;
@@ -663,13 +663,10 @@ export function useSessionMessagesCacheController(options: {
       startup: new Promise<void>((resolve) => { allowStartup = resolve; }),
       reconnect: new Promise<void>((resolve) => { allowReconnect = resolve; }),
     };
-    // 初回取得は300msでキャッシュを迂回できる。所有者が確定済みのポップアップは
-    // 同じ確認結果をもう1秒待ち、未確認のまま履歴を再取得しない。
+    // 初回取得だけは300msでキャッシュを迂回できる。
     const startupTimer = setTimeout(allowStartup, 300);
-    const reconnectTimer = setTimeout(allowReconnect, 1300);
     const finish = () => {
       clearTimeout(startupTimer);
-      clearTimeout(reconnectTimer);
       allowStartup();
       allowReconnect();
     };
@@ -731,18 +728,24 @@ export function useSessionMessagesCacheController(options: {
       let retries = 0;
       try {
         for (;;) {
-          const pending = verification.current;
-          if (current.cacheScope === null && pending && readOptions.isCurrentHydration) {
-            await (ownerScope && readOptions.waitForRetry ? pending.reconnect : pending.startup);
-            if (!readOptions.isCurrentHydration()) throw makeCodedError("stale_cache_scope", "Panel dismissed");
-            if (active.current?.connection === current.connection) current = active.current;
-          }
-          // A request can learn its owner after startup. Never retry it as another or unverified owner.
-          ownerScope ??= current.cacheScope;
-          if (ownerScope && current.cacheScope !== ownerScope) {
-            throw makeCodedError("stale_cache_scope", current.cacheScope ? "History owner changed" : "History owner unverified");
-          }
           try {
+            const pending = verification.current;
+            if (current.cacheScope === null && pending && readOptions.isCurrentHydration) {
+              if (ownerScope && readOptions.waitForRetry) {
+                // 再接続中のポップアップは実行中の所有者確認を待つ。上限は /media のタイムアウトに合わせる。
+                await readOptions.waitForRetry(15_000, pending.reconnect);
+              } else {
+                await pending.startup;
+              }
+              if (!readOptions.isCurrentHydration()) throw makeCodedError("stale_cache_scope", "Panel dismissed");
+              if (active.current?.connection !== current.connection) throw makeCodedError("stale_cache_scope", "Runner connection changed");
+              current = active.current;
+            }
+            // A request can learn its owner after startup. Never retry it as another or unverified owner.
+            ownerScope ??= current.cacheScope;
+            if (ownerScope && current.cacheScope !== ownerScope) {
+              throw makeCodedError("stale_cache_scope", current.cacheScope ? "History owner changed" : "History owner unverified");
+            }
             return await current.controller.fetchRunnerSessionMessagesCached(sessionId, directory, readOptions);
           } catch (error) {
             if (!readOptions.isCurrentHydration?.()) throw error;
