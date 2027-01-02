@@ -8,7 +8,6 @@ import type {
 type UseSessionStartupRecoveryControllerArgs = {
   settingsLoaded: boolean;
   runnerWebSocketManager: RunnerWebSocketManager;
-  startupSessionRestoreAttemptedRef: MutableRefObject<boolean>;
   conversationMessagesRef: MutableRefObject<ConversationMessage[]>;
   codexWsUrl: string;
   normalizedLlmDirectoryForRequest: () => string;
@@ -30,7 +29,6 @@ type UseSessionStartupRecoveryControllerArgs = {
 export function useSessionStartupRecoveryController({
   settingsLoaded,
   runnerWebSocketManager,
-  startupSessionRestoreAttemptedRef,
   conversationMessagesRef,
   codexWsUrl,
   normalizedLlmDirectoryForRequest,
@@ -45,23 +43,22 @@ export function useSessionStartupRecoveryController({
   // authenticated runner HTTP endpoints, so it shares the WS bootstrap barrier:
   // it runs once the connection is ready and re-runs on each later ready
   // transition until one restore pass succeeds (no polling, no free retries).
-  const runnerWsConnectionState = useSyncExternalStore(
-    runnerWebSocketManager.subscribeSnapshot,
-    () => runnerWebSocketManager.getSnapshot().connectionState,
-    () => runnerWebSocketManager.getSnapshot().connectionState
-  );
-  const runnerWsReady = runnerWsConnectionState === "ready";
+  const getReadyGeneration = () => {
+    const { connectionState, generation } = runnerWebSocketManager.getSnapshot();
+    return connectionState === "ready" ? generation : null;
+  };
+  const generation = useSyncExternalStore(runnerWebSocketManager.subscribeSnapshot, getReadyGeneration, getReadyGeneration);
+  const startupRestoreGenerationRef = useRef<number | "existing" | null>(null);
   const startupSessionRestoreInFlightRef = useRef(false);
   useEffect(() => {
     if (!settingsLoaded) return;
-    if (startupSessionRestoreAttemptedRef.current) return;
+    if (startupRestoreGenerationRef.current !== null || startupSessionRestoreInFlightRef.current) return;
     if (conversationMessagesRef.current.length > 0) {
-      startupSessionRestoreAttemptedRef.current = true;
+      startupRestoreGenerationRef.current = "existing";
       return;
     }
     if (!codexWsUrl.trim()) return;
-    if (!runnerWsReady) return;
-    if (startupSessionRestoreInFlightRef.current) return;
+    if (generation === null) return;
     startupSessionRestoreInFlightRef.current = true;
     const directory = normalizedLlmDirectoryForRequest();
     const preferredSessionId = parseOptionalSessionId(selectedLlmSessionId || getLlmConversationSessionId());
@@ -91,7 +88,7 @@ export function useSessionStartupRecoveryController({
       // transition retries it; if it truly no longer exists, the latest-session
       // fallback above replaces the selection once it succeeds.
       if (restored) {
-        startupSessionRestoreAttemptedRef.current = true;
+        startupRestoreGenerationRef.current = generation;
       }
     })().catch((err) => {
       setLlmSessionRestoreError(err instanceof Error ? err.message : String(err));
@@ -100,7 +97,7 @@ export function useSessionStartupRecoveryController({
     });
   }, [
     codexWsUrl,
-    runnerWsReady,
+    generation,
     conversationMessagesRef,
     fetchLatestSessionForDirectory,
     getLlmConversationSessionId,
@@ -110,6 +107,6 @@ export function useSessionStartupRecoveryController({
     selectedLlmSessionId,
     setLlmSessionRestoreError,
     settingsLoaded,
-    startupSessionRestoreAttemptedRef,
   ]);
+  return startupRestoreGenerationRef;
 }

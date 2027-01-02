@@ -67,6 +67,22 @@ test("waits for the persisted theme before playing the splash animation", async 
   expect(onReady).toHaveBeenCalledTimes(1);
 });
 
+test("fades the standard splash immediately and uses its shorter fail-open deadline", async () => {
+  jest.useFakeTimers();
+  const screen = await render(
+    <VisualThemeProvider themeId="standard" onSelectTheme={() => undefined}>
+      <ThemeSplash ready />
+    </VisualThemeProvider>
+  );
+
+  expect(Animated.delay).not.toHaveBeenCalled();
+  expect(Animated.timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+    duration: 210, toValue: 0, useNativeDriver: false,
+  }));
+  await act(async () => jest.advanceTimersByTime(460));
+  expect(screen.queryByTestId("theme-splash", { includeHiddenElements: true })).toBeNull();
+});
+
 test("suppresses cyberpunk flashing when Reduce Motion is enabled", async () => {
   mockReduceMotion = true;
   const screen = await render(

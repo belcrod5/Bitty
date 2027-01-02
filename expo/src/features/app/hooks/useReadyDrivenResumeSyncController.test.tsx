@@ -61,7 +61,7 @@ function baseArgs(overrides: Partial<Parameters<typeof useReadyDrivenResumeSyncC
     streamTtsControlRef: { current: null },
     llmSessionRestoreInFlightRef: { current: false },
     llmSessionRestoreLoadingRef: { current: false },
-    startupSessionRestoreAttemptedRef: { current: true },
+    startupRestoreGenerationRef: { current: "existing" as const },
     normalizedLlmDirectoryForRequest: () => "/workspace",
     hasActiveClientTurnForSession: jest.fn().mockReturnValue(false),
     selectSpecificLlmSession: jest.fn().mockResolvedValue(true),
@@ -146,6 +146,37 @@ describe("useReadyDrivenResumeSyncController", () => {
     });
     await advance(READY_DEBOUNCE_MS);
     expect(args.selectSpecificLlmSession).toHaveBeenCalledTimes(2);
+  });
+
+  it("skips a startup restore completed during debounce, then syncs on reconnect", async () => {
+    const args = baseArgs({ startupRestoreGenerationRef: { current: null } });
+    const manager = args.runnerWebSocketManager as unknown as FakeRunnerWebSocketManager;
+    await renderHook(() => useReadyDrivenResumeSyncController(args));
+
+    await act(async () => manager.setState("ready", 1));
+    args.startupRestoreGenerationRef.current = 1;
+    await advance(READY_DEBOUNCE_MS);
+    expect(args.selectSpecificLlmSession).not.toHaveBeenCalled();
+
+    await act(async () => manager.setState("ready", 2));
+    await advance(READY_DEBOUNCE_MS);
+    expect(args.selectSpecificLlmSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("still hydrates the popup for the startup session", async () => {
+    const args = baseArgs({
+      startupRestoreGenerationRef: { current: 1 },
+      drawerSessionPopupPanelId: "popup",
+      panelRuntimeEntriesByIdRef: { current: { popup: panelEntry("session-1") } },
+    });
+    const manager = args.runnerWebSocketManager as unknown as FakeRunnerWebSocketManager;
+    await renderHook(() => useReadyDrivenResumeSyncController(args));
+
+    await act(async () => manager.setState("ready", 1));
+    await advance(READY_DEBOUNCE_MS);
+    expect(args.selectSpecificLlmSession).not.toHaveBeenCalled();
+    expect(args.hydratePanelFromSessionHistoryRef.current).toHaveBeenCalledTimes(1);
+    expect(args.markSessionReadAsync).toHaveBeenCalledTimes(1);
   });
 
   it("coalesces multiple ready generations inside the debounce window into one pass", async () => {
@@ -406,7 +437,7 @@ describe("useReadyDrivenResumeSyncController", () => {
       },
       selectedLlmSessionIdRef: { current: "" },
       llmConversationSessionIdRef: { current: "" },
-      startupSessionRestoreAttemptedRef: { current: false },
+      startupRestoreGenerationRef: { current: null },
     });
     const manager = args.runnerWebSocketManager as unknown as FakeRunnerWebSocketManager;
     await renderHook(() => useReadyDrivenResumeSyncController(args));

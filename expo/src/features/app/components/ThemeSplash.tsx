@@ -84,7 +84,12 @@ export function ThemeSplash({ ready, onReady }: ThemeSplashProps) {
       });
     } else {
       const flashDuration = motion.flashDurationMs * motion.flashCount * 2;
-      const fadeDuration = Math.max(120, motion.durationMs - flashDuration);
+      const fade = Animated.timing(opacity, {
+        toValue: 0,
+        duration: Math.max(120, motion.durationMs - flashDuration),
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: false,
+      });
       if (motion.flashCount > 0) {
         animation = Animated.parallel([
           Animated.loop(
@@ -104,27 +109,10 @@ export function ThemeSplash({ ready, onReady }: ThemeSplashProps) {
             ]),
             { iterations: motion.flashCount }
           ),
-          Animated.sequence([
-            Animated.delay(flashDuration),
-            Animated.timing(opacity, {
-              toValue: 0,
-              duration: fadeDuration,
-              easing: Easing.out(Easing.quad),
-              useNativeDriver: false,
-            }),
-          ]),
+          Animated.sequence([Animated.delay(flashDuration), fade]),
         ]);
       } else {
-        const holdDuration = Math.min(180, Math.floor(motion.durationMs / 3));
-        animation = Animated.sequence([
-          Animated.delay(holdDuration),
-          Animated.timing(opacity, {
-            toValue: 0,
-            duration: Math.max(120, motion.durationMs - holdDuration),
-            easing: Easing.out(Easing.quad),
-            useNativeDriver: false,
-          }),
-        ]);
+        animation = fade;
       }
     }
     animationRef.current = animation;

@@ -88,6 +88,7 @@ let mockServiceTiers = ["fast", "ultrafast"];
 const mockUpdatePanelSettings = jest.fn();
 let mockPanelBackendId = "codex";
 let mockPanelSessionId = "session-1";
+let mockPanelTitle = "Session";
 let mockPanelResponding = false;
 let mockPanelHydrating = false;
 let mockHistoryVerified: boolean | undefined;
@@ -350,7 +351,7 @@ jest.mock("../contexts/PanelRuntimeStoreContext", () => ({
       selectedSessionId: mockPanelSessionId,
       selectedDirectoryPath: "/workspace",
       selectedDirectoryDisplayName: "Workspace",
-      selectedSessionTitle: "Session",
+      selectedSessionTitle: mockPanelTitle,
       selectedSessionUpdatedAt: "",
       selectedSessionMarkerColor: "none",
       selectedThreadStatusType: "idle",
@@ -585,6 +586,7 @@ describe("ChatScreen voice input", () => {
     mockServiceTiers = ["fast", "ultrafast"];
     mockPanelBackendId = "codex";
     mockPanelSessionId = "session-1";
+    mockPanelTitle = "Session";
     mockPanelResponding = false;
     mockPanelHydrating = false;
     mockHistoryVerified = undefined;
@@ -997,7 +999,7 @@ describe("ChatScreen voice input", () => {
         mockLegendListProps.current?.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 600 } } });
       });
       await act(async () => { jest.advanceTimersByTime(500); });
-      expect(mockScrollToEnd).toHaveBeenCalled();
+      expect(mockScrollToEnd).toHaveBeenCalledTimes(1);
     } finally {
       await screen.unmount();
       jest.clearAllTimers();
@@ -1034,20 +1036,24 @@ describe("ChatScreen voice input", () => {
       screen = await render(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
       const list = mockActualLegendListRef!.current!;
       expect(listMounts).toBe(1);
-      expect(list.getState().sizeAtIndex(0)).toBe(100);
+      expect(mockLegendListProps.current?.initialScrollIndex).toBe(39);
+      await act(async () => { jest.advanceTimersByTime(20); });
+      expect(list.getState().sizeAtIndex(38)).toBe(100);
       await fireEvent(screen.getByTestId("actual-legend-list"), "layout", {
         nativeEvent: { layout: { x: 0, y: 0, width: 350, height: 600 } },
       });
-      await fireEvent(screen.getByTestId("chat-message-message-0"), "layout", {
+      await fireEvent(screen.getByTestId("chat-message-message-38"), "layout", {
         nativeEvent: { layout: { x: 0, y: 0, width: 350, height: 180 } },
       });
       expect(mockActualLegendListRef!.current).toBe(list);
       expect(listMounts).toBe(1);
-      expect(list.getState().sizeAtIndex(0)).toBe(180);
-      expect(list.getState().positionAtIndex(1)).toBe(180);
+      expect(list.getState().sizeAtIndex(38)).toBe(180);
+      expect(list.getState().positionAtIndex(39) - list.getState().positionAtIndex(38)).toBe(180);
       await act(async () => { jest.advanceTimersByTime(400); });
       await fireEvent.press(screen.getByLabelText("前のユーザーメッセージまでスクロール"));
       const scrollToEnd = jest.spyOn(list, "scrollToEnd");
+      mockPanelTitle = "Restored title";
+      await screen.rerender(<ChatScreen mode="mini_board_popup" panelId="panel-a" />);
       await fireEvent(screen.getByTestId("actual-legend-list"), "layout", {
         nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 600 } },
       });

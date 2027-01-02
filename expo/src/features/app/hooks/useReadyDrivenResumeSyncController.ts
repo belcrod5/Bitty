@@ -58,7 +58,7 @@ type UseReadyDrivenResumeSyncControllerArgs = {
   streamTtsControlRef: MutableRefObject<StreamTtsControlState | null>;
   llmSessionRestoreInFlightRef: MutableRefObject<boolean>;
   llmSessionRestoreLoadingRef: MutableRefObject<boolean>;
-  startupSessionRestoreAttemptedRef: MutableRefObject<boolean>;
+  startupRestoreGenerationRef: MutableRefObject<number | "existing" | null>;
   normalizedLlmDirectoryForRequest: () => string;
   // このクライアントのreply request(turn.tsのHTTP/relayターン)がin-flight
   // (lifecycle=active/suspended)なセッションか。
@@ -126,7 +126,7 @@ export function useReadyDrivenResumeSyncController({
   streamTtsControlRef,
   llmSessionRestoreInFlightRef,
   llmSessionRestoreLoadingRef,
-  startupSessionRestoreAttemptedRef,
+  startupRestoreGenerationRef,
   normalizedLlmDirectoryForRequest,
   hasActiveClientTurnForSession,
   selectSpecificLlmSession,
@@ -333,8 +333,12 @@ export function useReadyDrivenResumeSyncController({
     const turnInFlightSessionIds = Array.from(new Set(
       [selectedSessionId, ...panelEntries.map((entry) => entry.sessionId)].filter(Boolean)
     )).filter(hasActiveClientTurnForSession);
+    // 起動復元が debounce 中に終わっても、同じ接続で選択セッションを二重取得しない。
+    // 同じセッションを表示するパネルは独立して同期する。
+    const startupGeneration = startupRestoreGenerationRef.current;
+    const syncSelection = startupGeneration !== null && startupGeneration !== generation;
     const plan = planResumeSyncTargets({
-      selectedSessionId,
+      selectedSessionId: syncSelection ? selectedSessionId : "",
       selectedBackendId,
       observerThreadId: parseOptionalSessionId(codexRelayObserverRef.current?.threadId),
       popupPanelId: inputs.drawerSessionPopupPanelId,
@@ -376,16 +380,9 @@ export function useReadyDrivenResumeSyncController({
       const targetIdentity = target.backendId === "codex"
         ? target.sessionId
         : JSON.stringify([target.backendId, target.sessionId]);
-      if (target.selected) {
-        if (!startupSessionRestoreAttemptedRef.current) {
-          // 起動時リストアが未完了の間は useSessionStartupRecoveryController が
-          // ready遷移ごとの復元を担うため、二重restoreを避ける。
-          continue;
-        }
-        if (llmSessionRestoreInFlightRef.current || llmSessionRestoreLoadingRef.current) {
-          scheduleRestoreBusyRetry(reason, generation);
-          continue;
-        }
+      if (target.selected && (llmSessionRestoreInFlightRef.current || llmSessionRestoreLoadingRef.current)) {
+        scheduleRestoreBusyRetry(reason, generation);
+        continue;
       }
       if (!resyncRateLimiter.canResync(targetIdentity, now)) {
         logSessionDiag("resume_sync_rate_limited", {
@@ -417,7 +414,7 @@ export function useReadyDrivenResumeSyncController({
     // 選択セッションが無い場合は最新セッションへフォールバック(旧resume経路の互換)。
     if (
       !selectedSessionId &&
-      startupSessionRestoreAttemptedRef.current &&
+      syncSelection &&
       !replyLoadingRef.current &&
       streamSocketRef.current === null &&
       streamTtsControlRef.current === null &&
@@ -476,7 +473,7 @@ export function useReadyDrivenResumeSyncController({
     selectSpecificLlmSession,
     selectedLlmSessionIdRef,
     selectedBackendId,
-    startupSessionRestoreAttemptedRef,
+    startupRestoreGenerationRef,
     streamSocketRef,
     streamTtsControlRef,
   ]);

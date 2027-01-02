@@ -40,7 +40,7 @@ import { KeyboardAvoidingView } from "../keyboardController";
 import { WebView } from "react-native-webview";
 import type { ConversationMessage } from "../types/appTypes";
 import { useBrowserControlRequests, useBrowserControlTyping } from "../contexts/BrowserControlContext";
-import { browserControlTimeline, type BrowserControlTimelineCard } from "../utils/browserControlTimeline";
+import { browserControlTimeline } from "../utils/browserControlTimeline";
 import { BrowserControlCard } from "../components/BrowserControlCard";
 import type { DirectoryMarkerColor } from "../types/directorySessions";
 import { useAppStyles } from "../styles";
@@ -124,11 +124,6 @@ type ChatScreenProps = {
   showPopupMessagesSkeleton?: boolean;
   visible?: boolean;
 };
-type ChatScrollDiagnosticState = {
-  contentHeight: number;
-  viewportHeight: number;
-  contentSizeHeight: number;
-};
 
 const LEGACY_MAIN_PANEL_ID = "main";
 
@@ -146,7 +141,6 @@ function isPanelScopedChatView(mode: ChatScreenMode, panelIdRaw: unknown) {
 const CHAT_ESTIMATED_ITEM_SIZE = 120;
 const HISTORY_START_THRESHOLD = 0.1;
 const CHAT_INITIAL_SCROLL_SETTLE_MS = 350;
-const CHAT_BOTTOM_SETTLE_RETRY_DELAYS_MS = [96, 220] as const;
 const CHAT_BOTTOM_RESUME_THRESHOLD_PX = 4;
 const VOICE_PANEL_FADE_MS = 220;
 const voicePanelFadeIn = FadeIn.duration(VOICE_PANEL_FADE_MS);
@@ -518,9 +512,9 @@ export function ChatScreen({
     }
     startNewSession({ directory: selectedDirectoryPathForView });
   }, [isPanelRuntimeView, panelId, selectedDirectoryPathForView, startNewPanelSession, startNewSession]);
-  const allConversationMessagesForView = isPanelSnapshotView
+  const allConversationMessagesForView = useMemo(() => isPanelSnapshotView
     ? [...miniInheritedSourceMessages, ...miniSourceMessages]
-    : conversationMessages;
+    : conversationMessages, [isPanelSnapshotView, miniInheritedSourceMessages, miniSourceMessages, conversationMessages]);
   const previewingHistory = isPanelRuntimeView && panelHydrating && panelSnapshot.historyVerified === false
     && allConversationMessagesForView.length > 0;
   const [directoryMenuOpen, setDirectoryMenuOpen] = useState(false);
@@ -549,19 +543,12 @@ export function ChatScreen({
   const popupChatListRef = useRef<LegendListRef | null>(null);
   const didInitialScrollRef = useRef(false);
   const initialSettlingRef = useRef(false);
-  const bottomScrollRafRefs = useRef<ReturnType<typeof requestAnimationFrame>[]>([]);
-  const bottomScrollTimeoutRefs = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const bottomScrollFrameRef = useRef<ReturnType<typeof requestAnimationFrame> | null>(null);
   const initialSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isAtBottomRef = useRef(true);
   const chatAutoScrollPausedRef = useRef(false);
   const chatScrollDragActiveRef = useRef(false);
-  const lastConversationMessageForViewRef = useRef<ConversationMessage | BrowserControlTimelineCard | null>(null);
-  const lastConversationMessageIndexForViewRef = useRef(-1);
-  const chatScrollDiagnosticRef = useRef<ChatScrollDiagnosticState>({
-    contentHeight: 0,
-    viewportHeight: 0,
-    contentSizeHeight: 0,
-  });
+  const chatContentHeightRef = useRef(0);
   const previousMessageCountRef = useRef(0);
   const previousLastMessageIdRef = useRef("");
   const pendingOlderHistoryRef = useRef(false);
@@ -809,8 +796,6 @@ export function ChatScreen({
     panelSnapshot.selectedSessionId,
     selectedLlmSessionId,
   ]);
-  lastConversationMessageForViewRef.current = timelineItems[timelineItems.length - 1] ?? null;
-  lastConversationMessageIndexForViewRef.current = timelineItems.length - 1;
   const chatListRefForView = isMiniBoardPopupMode ? popupChatListRef : embeddedChatListRef;
   const handleChatTouchStartForView = isMiniBoardPopupMode ? undefined : onChatTouchStart;
   const handleChatTouchEndForView = isMiniBoardPopupMode ? undefined : onChatTouchEnd;
@@ -824,11 +809,8 @@ export function ChatScreen({
   const conversationScrollResetKey = [
     isMiniBoardPopupMode ? "popup" : "full",
     panelId,
-    isPanelSnapshotView
-      ? String(panelSnapshot.selectedSessionId || "").trim()
-      : "",
+    chatIdentity,
     selectedDirectoryPathForView,
-    selectedSessionTitleForView,
   ].join("|");
   const latestMessageForLayout = conversationMessagesForView[conversationMessagesForView.length - 1] ?? null;
   const chatListLayoutVersion = [
@@ -838,11 +820,11 @@ export function ChatScreen({
     latestMessageForLayout?.role || "",
     String(latestMessageForLayout?.content || "").length,
   ].join("|");
-  const clearPendingBottomScrollFrames = useCallback(() => {
-    bottomScrollRafRefs.current.forEach((frame) => cancelAnimationFrame(frame));
-    bottomScrollRafRefs.current = [];
-    bottomScrollTimeoutRefs.current.forEach((timer) => clearTimeout(timer));
-    bottomScrollTimeoutRefs.current = [];
+  const clearPendingBottomScrollFrame = useCallback(() => {
+    if (bottomScrollFrameRef.current !== null) {
+      cancelAnimationFrame(bottomScrollFrameRef.current);
+      bottomScrollFrameRef.current = null;
+    }
   }, []);
   const cancelPendingChatBottomSettling = useCallback(() => {
     initialSettlingRef.current = false;
@@ -850,74 +832,20 @@ export function ChatScreen({
       clearTimeout(initialSettleTimerRef.current);
       initialSettleTimerRef.current = null;
     }
-    clearPendingBottomScrollFrames();
-  }, [clearPendingBottomScrollFrames]);
+    clearPendingBottomScrollFrame();
+  }, [clearPendingBottomScrollFrame]);
   const pauseChatAutoScrollForInteraction = useCallback(() => {
     chatAutoScrollPausedRef.current = true;
     cancelPendingChatBottomSettling();
   }, [cancelPendingChatBottomSettling]);
-  const queueBottomScrollFrame = useCallback((callback: () => void) => {
-    const frame = requestAnimationFrame(() => {
-      bottomScrollRafRefs.current = bottomScrollRafRefs.current.filter((queuedFrame) => queuedFrame !== frame);
-      callback();
-    });
-    bottomScrollRafRefs.current.push(frame);
-  }, []);
-  const queueBottomScrollRetry = useCallback((delayMs: number, callback: () => void) => {
-    const timer = setTimeout(() => {
-      bottomScrollTimeoutRefs.current = bottomScrollTimeoutRefs.current.filter((queuedTimer) => queuedTimer !== timer);
-      callback();
-    }, delayMs);
-    bottomScrollTimeoutRefs.current.push(timer);
-  }, []);
-  const scrollChatListToLastMessageTarget = useCallback((animated = false) => {
-    const list = chatListRefForView.current;
-    if (!list) return;
-    const lastMessage = lastConversationMessageForViewRef.current;
-    const lastIndex = lastConversationMessageIndexForViewRef.current;
-    if (!lastMessage || lastIndex < 0) return;
-    try {
-      list.scrollItemIntoView({ item: lastMessage, animated });
-      return;
-    } catch {
-      // Fall back to index targeting when item lookup is not available yet.
-    }
-    try {
-      list.scrollToIndex({
-        index: lastIndex,
-        animated,
-        viewPosition: 1,
-      });
-    } catch {
-      list.scrollToEnd({ animated });
-    }
-  }, [chatListRefForView]);
-  const scrollChatListToMeasuredBottom = useCallback((animated = false) => {
-    const list = chatListRefForView.current;
-    if (!list) return;
-    const diagnostic = chatScrollDiagnosticRef.current;
-    const contentHeight = Math.max(diagnostic.contentHeight, diagnostic.contentSizeHeight);
-    const viewportHeight = diagnostic.viewportHeight || currentChatViewportSize.height;
-    if (contentHeight <= 0 || viewportHeight <= 0) return;
-    list.scrollToOffset({
-      offset: Math.max(0, contentHeight - viewportHeight + 2),
-      animated,
-    });
-  }, [chatListRefForView, currentChatViewportSize.height]);
   const scrollChatListToBottom = useCallback((animated = false) => {
-    clearPendingBottomScrollFrames();
-    queueBottomScrollFrame(() => {
+    clearPendingBottomScrollFrame();
+    bottomScrollFrameRef.current = requestAnimationFrame(() => {
+      bottomScrollFrameRef.current = null;
+      if (!animated && chatAutoScrollPausedRef.current) return;
       chatListRefForView.current?.scrollToEnd({ animated });
-      scrollChatListToLastMessageTarget(animated);
-      scrollChatListToMeasuredBottom(animated);
     });
-  }, [
-    chatListRefForView,
-    clearPendingBottomScrollFrames,
-    queueBottomScrollFrame,
-    scrollChatListToLastMessageTarget,
-    scrollChatListToMeasuredBottom,
-  ]);
+  }, [chatListRefForView, clearPendingBottomScrollFrame]);
   const resumeChatAutoScroll = useCallback(() => {
     if (browserControlActive) return;
     chatAutoScrollPausedRef.current = false;
@@ -1014,47 +942,6 @@ export function ChatScreen({
   }, [chatFindCurrentIndex, chatFindMatches.length]);
 
   const chatListRevision = `${chatListLayoutVersion}|find:${chatFindOpen ? activeChatFindMatch?.messageId || "" : ""}:${activeChatFindMatch?.offset ?? -1}|browser:${browserInputs.map((request) => `${request.requestId}:${request.status}`).join(",")}`;
-  const scrollChatListToBottomSettled = useCallback((animated = false) => {
-    clearPendingBottomScrollFrames();
-    const scrollToBottomOnNextFrame = (nextAnimated: boolean) => {
-      queueBottomScrollFrame(() => {
-        if (chatAutoScrollPausedRef.current) return;
-        chatListRefForView.current?.scrollToEnd({ animated: nextAnimated });
-        scrollChatListToLastMessageTarget(nextAnimated);
-        scrollChatListToMeasuredBottom(nextAnimated);
-      });
-    };
-    queueBottomScrollFrame(() => {
-      if (chatAutoScrollPausedRef.current) return;
-      chatListRefForView.current?.scrollToEnd({ animated });
-      scrollChatListToLastMessageTarget(animated);
-      scrollChatListToMeasuredBottom(animated);
-      queueBottomScrollFrame(() => {
-        if (chatAutoScrollPausedRef.current) return;
-        chatListRefForView.current?.scrollToEnd({ animated: false });
-        scrollChatListToLastMessageTarget(false);
-        scrollChatListToMeasuredBottom(false);
-        queueBottomScrollFrame(() => {
-          if (chatAutoScrollPausedRef.current) return;
-          chatListRefForView.current?.scrollToEnd({ animated: false });
-          scrollChatListToLastMessageTarget(false);
-          scrollChatListToMeasuredBottom(false);
-        });
-      });
-    });
-    CHAT_BOTTOM_SETTLE_RETRY_DELAYS_MS.forEach((delayMs) => {
-      queueBottomScrollRetry(delayMs, () => {
-        scrollToBottomOnNextFrame(false);
-      });
-    });
-  }, [
-    chatListRefForView,
-    clearPendingBottomScrollFrames,
-    queueBottomScrollFrame,
-    queueBottomScrollRetry,
-    scrollChatListToLastMessageTarget,
-    scrollChatListToMeasuredBottom,
-  ]);
   const updateChatViewportSizeForView = useCallback((widthRaw: number, heightRaw: number) => {
     const width = Number.isFinite(widthRaw) ? widthRaw : 0;
     const height = Number.isFinite(heightRaw) ? heightRaw : 0;
@@ -1070,8 +957,8 @@ export function ChatScreen({
   const maybeSettleChatListToBottom = useCallback(() => {
     if (chatAutoScrollPausedRef.current) return;
     if (!initialSettlingRef.current) return;
-    scrollChatListToBottomSettled(false);
-  }, [scrollChatListToBottomSettled]);
+    scrollChatListToBottom(false);
+  }, [scrollChatListToBottom]);
   const getConversationMessageItemType = useCallback((message: ConversationMessage) => {
     if (message.kind === "internal_context" || message.kind === "unclassified_context" || message.kind === "sidechain") {
       return "internal_context";
@@ -1113,8 +1000,6 @@ export function ChatScreen({
     const viewportHeight = Number(event?.nativeEvent?.layoutMeasurement?.height || 0);
     if (offsetY > viewportHeight * HISTORY_START_THRESHOLD) pendingOlderHistoryRef.current = false;
     const distanceToBottom = Math.max(0, contentHeight - (offsetY + viewportHeight));
-    chatScrollDiagnosticRef.current.contentHeight = contentHeight;
-    chatScrollDiagnosticRef.current.viewportHeight = viewportHeight;
     const isAtBottom = distanceToBottom <= CHAT_BOTTOM_RESUME_THRESHOLD_PX;
     isAtBottomRef.current = isAtBottom;
     shouldKeepAutoScrollPaused(isAtBottom);
@@ -1123,9 +1008,9 @@ export function ChatScreen({
     }
   }, [handleChatScroll, isMiniBoardPopupMode, shouldKeepAutoScrollPaused]);
   const handleChatContentSizeChangeForView = useCallback((_widthRaw: number, heightRaw: number) => {
-    const previousHeight = chatScrollDiagnosticRef.current.contentSizeHeight;
+    const previousHeight = chatContentHeightRef.current;
     const nextHeight = Number(heightRaw || 0);
-    chatScrollDiagnosticRef.current.contentSizeHeight = nextHeight;
+    chatContentHeightRef.current = nextHeight;
     updateYouTubeInlineLayoutFromAnchor();
     if (
       nextHeight > previousHeight &&
@@ -1138,9 +1023,6 @@ export function ChatScreen({
     }
     maybeSettleChatListToBottom();
   }, [maybeSettleChatListToBottom, scrollChatListToBottom, updateYouTubeInlineLayoutFromAnchor]);
-  const handleChatItemSizeChangedForView = useCallback(() => {
-    maybeSettleChatListToBottom();
-  }, [maybeSettleChatListToBottom]);
   useEffect(() => {
     if (!isMiniBoardPopupMode) return;
     if (miniBoardMountLoggedRef.current) return;
@@ -1532,20 +1414,15 @@ export function ChatScreen({
   }, []);
   useEffect(() => {
     didInitialScrollRef.current = false;
-    initialSettlingRef.current = false;
+    cancelPendingChatBottomSettling();
     isAtBottomRef.current = true;
     resetChatScrollNavigation();
     chatAutoScrollPausedRef.current = false;
     chatScrollDragActiveRef.current = false;
     previousMessageCountRef.current = 0;
     previousLastMessageIdRef.current = "";
-    chatScrollDiagnosticRef.current.contentSizeHeight = 0;
-    if (initialSettleTimerRef.current !== null) {
-      clearTimeout(initialSettleTimerRef.current);
-      initialSettleTimerRef.current = null;
-    }
-    clearPendingBottomScrollFrames();
-  }, [clearPendingBottomScrollFrames, conversationScrollResetKey, resetChatScrollNavigation]);
+    chatContentHeightRef.current = 0;
+  }, [cancelPendingChatBottomSettling, conversationScrollResetKey, resetChatScrollNavigation]);
   useEffect(() => {
     if (showMessagesSkeletonForView || timelineItems.length <= 0) return;
     if (didInitialScrollRef.current) return;
@@ -1554,7 +1431,7 @@ export function ChatScreen({
     isAtBottomRef.current = true;
     previousMessageCountRef.current = timelineItems.length;
     previousLastMessageIdRef.current = timelineItems[timelineItems.length - 1]?.id || "";
-    scrollChatListToBottomSettled(false);
+    scrollChatListToBottom(false);
     if (initialSettleTimerRef.current !== null) {
       clearTimeout(initialSettleTimerRef.current);
     }
@@ -1562,7 +1439,7 @@ export function ChatScreen({
       initialSettlingRef.current = false;
       initialSettleTimerRef.current = null;
     }, CHAT_INITIAL_SCROLL_SETTLE_MS);
-  }, [timelineItems.length, conversationScrollResetKey, scrollChatListToBottomSettled, showMessagesSkeletonForView]);
+  }, [timelineItems.length, conversationScrollResetKey, scrollChatListToBottom, showMessagesSkeletonForView]);
   useEffect(() => {
     const currentMessageCount = timelineItems.length;
     const previousMessageCount = previousMessageCountRef.current;
@@ -1591,12 +1468,7 @@ export function ChatScreen({
   useEffect(() => {
     if (browserControlActive) pauseChatAutoScrollForInteraction();
   }, [browserControlActive, conversationScrollResetKey, pauseChatAutoScrollForInteraction]);
-  useEffect(() => () => {
-    if (initialSettleTimerRef.current !== null) {
-      clearTimeout(initialSettleTimerRef.current);
-    }
-    clearPendingBottomScrollFrames();
-  }, [clearPendingBottomScrollFrames]);
+  useEffect(() => cancelPendingChatBottomSettling, [cancelPendingChatBottomSettling]);
   const getPathLabel = useCallback((pathRaw: unknown) => {
     const normalized = normalizeRunnerPath(pathRaw);
     const fallbackLabel = String(selectedDirectoryDisplayNameForView || "").trim() || "Directory";
@@ -2456,6 +2328,7 @@ export function ChatScreen({
               renderItem={({ item }) => "browserInput" in item ? <BrowserControlCard key={item.id} request={item.browserInput} />
                 : renderConversationMessage({ item, index: messageIndexById.get(item.id) ?? 0 })}
               keyExtractor={(message) => message.id}
+              initialScrollIndex={timelineItems.length ? timelineItems.length - 1 : undefined}
               maintainVisibleContentPosition
               onStartReached={requestOlderSessionHistory}
               onStartReachedThreshold={HISTORY_START_THRESHOLD}
@@ -2489,7 +2362,7 @@ export function ChatScreen({
               }}
               scrollEventThrottle={16}
               onContentSizeChange={handleChatContentSizeChangeForView}
-              onItemSizeChanged={handleChatItemSizeChangedForView}
+              onItemSizeChanged={maybeSettleChatListToBottom}
               ListEmptyComponent={!historyPending && timelineItems.length === 0 && !pinnedQuestion && !replyLoadingForView ? (
                 <Text style={styles.chatEmpty}>まだ会話がありません。下の入力欄から送信してください。</Text>
               ) : null}
